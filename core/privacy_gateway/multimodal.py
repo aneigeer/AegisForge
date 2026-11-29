@@ -119,8 +119,8 @@ class TextModalityHandler:
         return 0.1
 
     def mask(self, payload: str) -> tuple[str, dict[str, str]]:
-        # 复用 M07 公开入口：非 SQL 载荷自动走实体识别替换
-        return self._redactor.redact_outbound(payload)
+        # 显式 TEXT 模态走纯自由文本脱敏，避免英文缩写撇号+SQL动词触发 SqlSyntaxValidationError
+        return self._redactor.redact_free_text(payload)
 
     def unmask(self, payload: str, mapping: Mapping[str, str]) -> str:
         return self._redactor.restore_inbound(payload, dict(mapping))
@@ -256,9 +256,18 @@ class MultimodalPrivacyGateway:
     ) -> MaskOutcome:
         chosen = modality or self.detect_modality(payload)
         handler = self.handler(chosen)
-        masked_text, mapping = handler.mask(payload)
-        # 脱敏后必须仍是合法结构，否则说明节点替换破坏了语法
-        handler.validate(masked_text)
+        try:
+            masked_text, mapping = handler.mask(payload)
+            # 脱敏后必须仍是合法结构，否则说明节点替换破坏了语法
+            handler.validate(masked_text)
+        except (ModalityStructureError, ValueError):
+            if modality is not None or chosen == MODALITY_TEXT:
+                raise
+            # 自动模态探测将自然语言误判为 SQL/YAML 时，安全回退到纯文本模态
+            chosen = MODALITY_TEXT
+            handler = self.handler(chosen)
+            masked_text, mapping = handler.mask(payload)
+            handler.validate(masked_text)
 
         ttl = int(self.default_ttl_seconds if ttl_seconds is None else ttl_seconds)
         persisted = False

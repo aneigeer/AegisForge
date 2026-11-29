@@ -104,12 +104,17 @@ _HOMOGLYPH_MAP: dict[str, str] = {
     "\u03a4": "T",  # Τ
     "\u03a7": "X",  # Χ
     "\u03b1": "a",  # α
+    "\u03b5": "e",  # ε
+    "\u03b9": "i",  # ι
+    "\u03ba": "k",  # κ
     "\u03bf": "o",  # ο
     "\u03c1": "p",  # ρ
+    "\u03c5": "u",  # υ
+    "\u03c9": "w",  # ω
 }
 
 _HOMOGLYPH_TABLE = str.maketrans(_HOMOGLYPH_MAP)
-_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{16,4096})(?![A-Za-z0-9+/=_-])")
+_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])([A-Za-z0-9+/_-]{14,4094}={0,2})(?![A-Za-z0-9+/=_-])")
 _HEX_ONLY_RE = re.compile(r"^[0-9a-fA-F]+$")
 _URL_PCT_RE = re.compile(r"%[0-9a-fA-F]{2}")
 

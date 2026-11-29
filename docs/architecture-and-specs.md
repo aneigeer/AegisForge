@@ -376,6 +376,8 @@ tests/                  单元测试与集成测试
 - V5.0 受控递归自我改进规范：[docs/v5-bounded-rsi-spec.json](v5-bounded-rsi-spec.json)
 - V5.0 收尾与主项目复用清单：[docs/v5-closeout-and-handoff.json](v5-closeout-and-handoff.json)
 - V6.0 Stage 3（P2）执行规范与验收清单：[docs/v6-p2-handoff-spec.json](v6-p2-handoff-spec.json)
+- V6.0 DeepSeek Live E2E 实测报告：[docs/eval/v6-deepseek-live-baseline.md](eval/v6-deepseek-live-baseline.md)
+- V6.0 全功能覆盖与公开安全测试集实测报告（InjecAgent / PurpleLlama / deepset / PINT）：[docs/eval/v6-full-coverage-and-public-benchmarks.md](eval/v6-full-coverage-and-public-benchmarks.md)
 - W12 已知边界清单：[docs/w12/known-limitations.md](w12/known-limitations.md)
 - 能力矩阵：[docs/capability-matrix.md](capability-matrix.md) ｜ 迁移说明：[docs/migrations.md](migrations.md)
 - 开发规范：[docs/dev-guidelines.md](dev-guidelines.md) ｜ 诊断流程：[docs/diagnosis_flows.md](diagnosis_flows.md)

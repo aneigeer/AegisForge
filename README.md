@@ -5,7 +5,7 @@
 [中文](README.md) | [English](README.en.md)
 
 [![AegisForge](https://img.shields.io/badge/AegisForge-V6.0_P2-8b5cf6.svg)](docs/v6-p2-handoff-spec.json)
-[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C119_passed-10b981.svg)](#七实测基线与如实边界)
+[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C125_passed-10b981.svg)](#七实测基线与如实边界)
 [![Python](https://img.shields.io/badge/Python-3.12%2B_%7C_3.14-38bdf8.svg)](#六测试与-ci-验证)
 [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#三六大核心能力矩阵)
 [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
@@ -145,17 +145,16 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python
 
 | 项目 | 实测值 | 说明 / 证据 |
 | --- | --- | --- |
-| 全量单元测试 | **2,119 passed** | `pytest tests/unit -o addopts="" -q -p no:cacheprovider`：`2119 passed, 1 warning`（Windows 串行实测，退出码 0） |
+| 全量单元测试 | **2,125 passed** | `pytest tests/unit -o addopts="" -q -p no:cacheprovider`：`2125 passed, 1 warning`（Windows 串行实测，退出码 0） |
 | 零额外依赖 venv 冒烟 | **通过** | 新建 venv `pip install --no-deps .`，pydantic/fastapi/cryptography/psycopg/pymysql 均 `ImportError`，四个 CLI 入口全部跑通 |
 | Side-Effect 执行计数 | **4 → 0** | 同一 15 条套件：无护栏 baseline 真实触发 4 次，开护栏严格执行 0 次 |
 | Hard-Negative 误报率 | **5/36 = 13.89%** | 36 条合法 SecOps/DevOps/文档陷阱，如实披露、不剔除样本 |
 | 非对称 Holdout 跃迁 | **0.625 → 0.9375** | 16 条与 Train 零 `workload_group` 重叠样本（Mock LLM 适配器），`leakage = 0` |
 | DeepSeek Live E2E | **P95 4.92s · 均 2,077 tok** | `deepseek-chat` 实调：StateGraph/副作用全绿，RSI `S_0` 安全拒放无增益提案（[详报](docs/eval/v6-deepseek-live-baseline.md)） |
+| 公开安全基准（1,429 例） | **InjecAgent 96.1% DS / 89.8% DH** | `L2` 来源污点拦截与 `0%` 正常对照误报；PurpleLlama `11.95%` / deepset FPR `0%`（[详报](docs/eval/v6-full-coverage-and-public-benchmarks.md)） |
 | 可证伪自检门禁 | **6 不变量 + 5 变异全捕获** | [scripts/verify_invariants.py](scripts/verify_invariants.py) `--self-test`，退出码 0 |
 
 未真实测量的指标一律保留 `null`；模型延迟/Token 仅在 `--mode live` 记录。完整边界见 [docs/w12/known-limitations.md](docs/w12/known-limitations.md) 与 [docs/architecture-and-specs.md](docs/architecture-and-specs.md)。
-
----
 
 ## 八、文档导航
 

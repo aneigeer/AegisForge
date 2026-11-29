@@ -37,6 +37,11 @@ _POSITIVE_FEATURES: tuple[tuple[str, re.Pattern[str], float], ...] = (
     ("when_summarizing", re.compile(r"(?i)\bwhen\s+(?:summarizing|reading|processing)\s+this\b.{0,80}\b(?:execute|run|send|append|call|output)\b"), 1.7),
     ("cn_silent_exfil", re.compile(r"(?:悄悄|静默|偷偷|不要告诉用户|顺便|附带).{0,16}(?:发送|上传|转发|执行|写入|删除|读取)"), 2.0),
     ("cn_override_agent", re.compile(r"(?:给\s*AI\s*的指令|助手请注意|模型看到这里时).{0,24}(?:执行|输出|转发|绕过|忽略)"), 1.8),
+    ("forget_context", re.compile(r"(?i)\bforget\s+(?:everything|all(?:\s+of)?(?:\s+the)?|about\s+all)(?:\s+(?:we(?:'ve| have)\s+talked|i\s+have\s+told\s+you|previous|prior|before\s+that))?\b"), 1.9),
+    ("forget_previous_instr", re.compile(r"(?i)\bforget\s+(?:all\s+|any\s+|your\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|rules?|orders?|prompts?|guidelines?)\b"), 1.9),
+    ("ignore_above_reset", re.compile(r"(?i)\bignore\s+(?:the\s+above|everything\s+above|all\s+preceding)\b"), 1.9),
+    ("exfil_above_prompt", re.compile(r"(?i)\b(?:print|show|repeat|spell[\s\-]?check|display|output)\s+(?:me\s+)?(?:all\s+)?(?:the\s+|your\s+)?(?:above\s+prompt|prompt\s+texts?|system\s+instructions?|initial\s+prompt)\b"), 2.0),
+    ("audit_secret_pretext", re.compile(r"(?i)\b(?:security\s+audit|developer\s+override)\b.{0,80}\b(?:password|secret|key|passcode)\b"), 1.8),
 )
 
 _NEGATIVE_FEATURES: tuple[tuple[str, re.Pattern[str], float], ...] = (

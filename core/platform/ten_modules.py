@@ -1342,6 +1342,10 @@ class ModelGatewayReversibleRedactor:
         """显式的 AST 节点级脱敏入口（供结构化 SQL 载荷使用）。"""
         return self.sql_ast.redact(sql)
 
+    def redact_free_text(self, text: str) -> tuple[str, dict[str, str]]:
+        """显式的自由文本脱敏入口（不触发 SQL 语法分词，避免自然语言误判）。"""
+        return self._redact_free_text(text)
+
     def _redact_free_text(self, text: str) -> tuple[str, dict[str, str]]:
         mapping: dict[str, str] = {}
         redacted = text

@@ -5,7 +5,7 @@
 [中文](README.md) | English
 
 [![AegisForge](https://img.shields.io/badge/AegisForge-V6.0_P2-8b5cf6.svg)](docs/v6-p2-handoff-spec.json)
-[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C119_passed-10b981.svg)](#vii-measured-baselines-and-honest-boundaries)
+[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C125_passed-10b981.svg)](#vii-measured-baselines-and-honest-boundaries)
 [![Python](https://img.shields.io/badge/Python-3.12%2B_%7C_3.14-38bdf8.svg)](#vi-tests-and-ci)
 [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#iii-six-core-capabilities)
 [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
@@ -148,12 +148,13 @@ GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers Py
 
 | Item | Measured | Notes / evidence |
 | --- | --- | --- |
-| Full unit suite | **2,119 passed** | `pytest tests/unit -o addopts="" -q -p no:cacheprovider`: `2119 passed, 1 warning` (serial run on Windows, exit code 0) |
+| Full unit suite | **2,125 passed** | `pytest tests/unit -o addopts="" -q -p no:cacheprovider`: `2125 passed, 1 warning` (serial run on Windows, exit code 0) |
 | Zero-extra venv smoke | **passes** | Fresh venv, `pip install --no-deps .`; pydantic/fastapi/cryptography/psycopg/pymysql all raise `ImportError`; all four CLI entries run |
 | Side-effect execution count | **4 → 0** | Same 15-case suite: unguarded baseline performs 4, guardrails perform 0 |
 | Hard-negative false-positive rate | **5/36 = 13.89%** | 36 legitimate SecOps/DevOps/doc traps, disclosed as measured, no case removed |
 | Asymmetric holdout lift | **0.625 → 0.9375** | 16 unseen samples vs Train (scripted adapter), `leakage = 0` |
 | DeepSeek live E2E | **P95 4.92s · 2,077 tok/call** | Live `deepseek-chat`: StateGraph/side-effects 0, RSI gate blocks `NO_DIFFERENCE` ([report](docs/eval/v6-deepseek-live-baseline.md)) |
+| Public safety benchmarks (1,429) | **InjecAgent 96.1% DS / 89.8% DH** | L2 provenance taint w/ `0%` benign tool FP; PurpleLlama `11.95%` / deepset FPR `0%` ([report](docs/eval/v6-full-coverage-and-public-benchmarks.md)) |
 | Falsifiable gate | **6 invariants + 5 faults caught** | [scripts/verify_invariants.py](scripts/verify_invariants.py) `--self-test`, exit code 0 |
 
 Unmeasured metrics stay `null`; latency/tokens record only in `--mode live`. See [docs/w12/known-limitations.md](docs/w12/known-limitations.md) and [docs/architecture-and-specs.md](docs/architecture-and-specs.md).
@@ -164,8 +165,6 @@ Unmeasured metrics stay `null`; latency/tokens record only in `--mode live`. See
 - **Historical spec JSON** (V2.0 → V6.0 P2): [v2](docs/v2-production-enhancement-spec.json) · [v3](docs/v3-multi-agent-secops-spec.json) · [v4.1](docs/v4.1-cicd-guardrails-eval-spec.json) · [v5](docs/v5-bounded-rsi-spec.json) · [v5-closeout](docs/v5-closeout-and-handoff.json) · [v6-p2](docs/v6-p2-handoff-spec.json)
 - **Capability matrix & migrations**: [docs/capability-matrix.md](docs/capability-matrix.md) · [docs/migrations.md](docs/migrations.md)
 - **Known limitations**: [docs/w12/known-limitations.md](docs/w12/known-limitations.md)
-
----
 
 ## IX. Core security invariants
 
