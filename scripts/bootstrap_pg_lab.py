@@ -18,7 +18,18 @@ import sys
 from pathlib import Path
 
 import psycopg
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - CI 或精简环境可不安装 python-dotenv
+    def load_dotenv(path: Path | None = None) -> bool:
+        if path and path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+        return True
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 

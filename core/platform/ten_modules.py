@@ -30,7 +30,16 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from cryptography.fernet import Fernet, InvalidToken
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+
+    _HAS_CRYPTOGRAPHY = True
+except ImportError:  # pragma: no cover - 仅在最小核心无 extras 环境下触发
+    _HAS_CRYPTOGRAPHY = False
+    Fernet = None  # type: ignore[assignment]
+
+    class InvalidToken(Exception):  # type: ignore[no-redef]
+        """缺少 cryptography 时的占位异常类型。"""
 
 
 class RbacRole(str, Enum):
@@ -531,8 +540,12 @@ class AssetVaultManager:
     """模块 2：纳管异构数据库资产并打业务重要性标签；对接 KMS/Vault/Fernet 实现密码加密与动态凭据。"""
 
     def __init__(self, master_key: bytes | None = None) -> None:
-        self._key = master_key or Fernet.generate_key()
-        self._fernet = Fernet(self._key)
+        if _HAS_CRYPTOGRAPHY and Fernet is not None:
+            self._key = master_key or Fernet.generate_key()
+            self._fernet: Any | None = Fernet(self._key)
+        else:
+            self._key = master_key or os.urandom(32)
+            self._fernet = None
         self._assets: dict[str, AssetCredentialRecord] = {}
         self._seed_default_assets()
 
@@ -580,7 +593,11 @@ class AssetVaultManager:
         kms_key_id: str,
         raw_dsn: str,
     ) -> AssetCredentialRecord:
-        encrypted_token = self._fernet.encrypt(raw_dsn.encode("utf-8")).decode("ascii")
+        if self._fernet is not None:
+            encrypted_token = self._fernet.encrypt(raw_dsn.encode("utf-8")).decode("ascii")
+        else:
+            # 缺省 cryptography 时按 fail-closed 不可逆摘要隔离（不存明文）
+            encrypted_token = f"nocrypto-sha256:{hashlib.sha256(raw_dsn.encode('utf-8')).hexdigest()}"
         rec = AssetCredentialRecord(
             asset_id=asset_id,
             db_engine=db_engine,
@@ -1275,9 +1292,20 @@ class ModelGatewayReversibleRedactor:
         *,
         default_mapping_ttl_seconds: int = 86_400,
         clock: Callable[[], float] = time.time,
+        persist_dir: Path | str | None = None,
     ) -> None:
-        key = master_key or self._resolve_env_master_key() or Fernet.generate_key()
-        self._mapping_fernet = Fernet(key)
+        if persist_dir is not None and not (_HAS_CRYPTOGRAPHY and Fernet is not None):
+            raise RuntimeError(
+                "cryptography extra is required for encrypted disk persistence: pip install aegisforge[crypto]"
+            )
+        self._persist_dir = Path(persist_dir) if persist_dir is not None else None
+        if _HAS_CRYPTOGRAPHY and Fernet is not None:
+            key = master_key or self._resolve_env_master_key() or Fernet.generate_key()
+            self._mapping_fernet: Any | None = Fernet(key)
+            self.cipher_mode = "fernet"
+        else:
+            self._mapping_fernet = None
+            self.cipher_mode = "in_memory_no_crypto"
         self.default_mapping_ttl_seconds = default_mapping_ttl_seconds
         self._clock = clock
         self._mapping_store: dict[str, dict[str, Any]] = {}
@@ -1286,6 +1314,8 @@ class ModelGatewayReversibleRedactor:
 
     @staticmethod
     def _resolve_env_master_key() -> bytes | None:
+        if not (_HAS_CRYPTOGRAPHY and Fernet is not None):
+            return None
         raw = os.environ.get("DG_SECRET_MASTER_KEY", "").strip()
         if not raw:
             return None
@@ -1373,12 +1403,21 @@ class ModelGatewayReversibleRedactor:
             raise ValueError("映射表 TTL 必须大于 0")
 
         plaintext = json.dumps(mapping, sort_keys=True, ensure_ascii=False).encode("utf-8")
-        ciphertext = self._mapping_fernet.encrypt(plaintext).decode("ascii")
+        if self._mapping_fernet is not None:
+            ciphertext = self._mapping_fernet.encrypt(plaintext).decode("ascii")
+            inline_mapping: dict[str, str] | None = None
+            cipher_sha = hashlib.sha256(ciphertext.encode("ascii")).hexdigest()
+        else:
+            ciphertext = ""
+            inline_mapping = dict(mapping)
+            cipher_sha = hashlib.sha256(plaintext).hexdigest()
         now_epoch = self._clock()
         record = {
             "workflow_run_id": workflow_run_id,
             "ciphertext": ciphertext,
-            "ciphertext_sha256": hashlib.sha256(ciphertext.encode("ascii")).hexdigest(),
+            "ciphertext_sha256": cipher_sha,
+            "inline_mapping": inline_mapping,
+            "cipher_mode": self.cipher_mode,
             "token_count": len(mapping),
             "ttl_seconds": ttl,
             "created_at": datetime.fromtimestamp(now_epoch, tz=timezone.utc).isoformat(),
@@ -1395,6 +1434,7 @@ class ModelGatewayReversibleRedactor:
             "workflow_run_id": workflow_run_id,
             "persisted": True,
             "plaintext_persisted": False,
+            "cipher_mode": self.cipher_mode,
             "token_count": record["token_count"],
             "ttl_seconds": ttl,
             "expires_at": record["expires_at"],
@@ -1410,10 +1450,16 @@ class ModelGatewayReversibleRedactor:
             self.destroy_mapping(workflow_run_id, reason="TTL_EXPIRED")
             raise MappingExpiredError(f"workflow_run_id={workflow_run_id} 的脱敏映射已过期并销毁")
 
-        try:
-            mapping = json.loads(self._mapping_fernet.decrypt(record["ciphertext"].encode("ascii")).decode("utf-8"))
-        except (InvalidToken, ValueError, UnicodeDecodeError) as exc:
-            raise MappingNotFoundError("脱敏映射解密失败：密钥不匹配或密文损坏") from exc
+        if self._mapping_fernet is not None:
+            try:
+                mapping = json.loads(self._mapping_fernet.decrypt(record["ciphertext"].encode("ascii")).decode("utf-8"))
+            except (InvalidToken, ValueError, UnicodeDecodeError) as exc:
+                raise MappingNotFoundError("脱敏映射解密失败：密钥不匹配或密文损坏") from exc
+        else:
+            inline = record.get("inline_mapping")
+            if not isinstance(inline, dict):
+                raise MappingNotFoundError("脱敏映射不可用：缺少 cryptography 且无内存映射")
+            mapping = dict(inline)
 
         # 先校验模型返回的 SQL 语法，语法非法时绝不进入还原流程
         self.sql_ast.validate(llm_sql)
@@ -1608,9 +1654,28 @@ class AuditEcosystemExporter:
         return entry
 
     def verify_integrity(self) -> bool:
+        """重算整条哈希链：``prev_hash`` 指针连续，且每条 ``worm_hash`` 与内容摘要一致。
+
+        V6.0 P2 加固：仅比对 ``prev_hash`` 指针无法发现"原地改写 payload 但保留旧哈希"
+        的篡改，因此这里按 :meth:`append_worm_event` 的同一 canonical 口径重算摘要，
+        任一条内容与摘要不符立即返回 False（``tests/unit/test_v6_p2_*`` 对此外证伪）。
+        """
         prev = "0" * 64
         for item in self._chain:
-            if item["prev_hash"] != prev:
+            if item.get("prev_hash") != prev:
+                return False
+            raw = json.dumps(
+                {
+                    "prev": item.get("prev_hash", ""),
+                    "ts": item.get("timestamp", ""),
+                    "type": item.get("event_type", ""),
+                    "role": item.get("actor_role", ""),
+                    "data": item.get("payload", {}),
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            if item.get("worm_hash") != hashlib.sha256(raw.encode("utf-8")).hexdigest():
                 return False
             prev = item["worm_hash"]
         return True

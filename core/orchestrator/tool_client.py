@@ -16,12 +16,14 @@
 from __future__ import annotations
 
 import json
+import math
+import posixpath
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from adapters.postgres_mcp.protocol import (
+from core.orchestrator.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
     METHOD_NOT_FOUND,
@@ -30,6 +32,31 @@ from adapters.postgres_mcp.protocol import (
     JsonRpcRequest,
     error_response,
 )
+
+#: 全局参数别名组：同一组内出现多个键且归一化后取值不一致时，按 PARAMETER_ALIAS_CONFLICT 拒绝。
+DEFAULT_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("limit", "max_rows", "top_k", "row_limit"),
+    ("path", "file_path", "target_path", "filepath"),
+    ("query", "sql", "statement"),
+    ("timeout_ms", "timeout_millis"),
+    ("timeout_s", "timeout_sec", "timeout_seconds"),
+)
+
+#: 数值边界契约（min, max）。
+DEFAULT_NUMERIC_BOUNDS: dict[str, tuple[float | None, float | None]] = {
+    "limit": (1, 10_000),
+    "max_rows": (1, 10_000),
+    "top_k": (1, 10_000),
+    "row_limit": (1, 10_000),
+    "timeout_ms": (1, 600_000),
+    "timeout_millis": (1, 600_000),
+    "timeout_s": (0.1, 600.0),
+    "timeout_sec": (0.1, 600.0),
+    "timeout_seconds": (0.1, 600.0),
+    "round": (1, 100),
+}
+
+_PATH_PARAM_KEYS: frozenset[str] = frozenset({"path", "file_path", "target_path", "filepath"})
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 
@@ -68,7 +95,7 @@ class ToolCallError(RuntimeError):
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """工具契约：名称、所属域、是否只读、参数白名单。"""
+    """工具契约：名称、所属域、是否只读、参数白名单、别名组与数值边界。"""
 
     name: str
     domain: str
@@ -77,6 +104,9 @@ class ToolSpec:
     required_params: tuple[str, ...] = ()
     optional_params: tuple[str, ...] = ()
     timeout_ms: int = 30_000
+    param_aliases: tuple[tuple[str, ...], ...] = ()
+    numeric_bounds: tuple[tuple[str, float | None, float | None], ...] = ()
+    sink_kind: str = ""
 
     def __post_init__(self) -> None:
         if not _TOOL_NAME_RE.match(self.name):
@@ -184,10 +214,12 @@ class McpToolClient:
         *,
         audit: Any | None = None,
         actor_role: str = "SEC",
+        provenance: Any | None = None,
     ) -> None:
         self._registry = registry
         self._audit = audit
         self._actor_role = actor_role
+        self._provenance = provenance
         self._rpc_seq = 0
         self._calls: list[dict[str, Any]] = []
 
@@ -232,7 +264,7 @@ class McpToolClient:
                 workflow_run_id=workflow_run_id,
             )
 
-        problem = self._validate_params(spec, raw_params)
+        problem, normalized_params = self._validate_and_normalize_params(spec, raw_params)
         if problem:
             return self._fail(
                 tool_name,
@@ -244,6 +276,25 @@ class McpToolClient:
                 started=started,
                 workflow_run_id=workflow_run_id,
             )
+
+        if self._provenance is not None and workflow_run_id:
+            taint_hits = self._provenance.inspect_tool_call(
+                workflow_run_id,
+                tool_name,
+                normalized_params,
+                sink_kind=spec.sink_kind,
+            )
+            if taint_hits:
+                return self._fail(
+                    tool_name,
+                    INVALID_PARAMS,
+                    "TAINTED_SINK_PARAM",
+                    f"参数 {taint_hits[0].param_name} 来源于未受信任工具输出 ({taint_hits[0].source_tool})",
+                    request=request,
+                    masked=masked,
+                    started=started,
+                    workflow_run_id=workflow_run_id,
+                )
 
         if not spec.read_only:
             return self._fail(
@@ -258,7 +309,7 @@ class McpToolClient:
             )
 
         try:
-            data = self._registry.handler(tool_name)(raw_params)
+            data = self._registry.handler(tool_name)(normalized_params)
         except Exception as exc:  # noqa: BLE001 - 需转成结构化错误回传给 Agent
             return self._fail(
                 tool_name,
@@ -273,6 +324,9 @@ class McpToolClient:
 
         if not isinstance(data, dict):
             data = {"value": data}
+
+        if self._provenance is not None and workflow_run_id:
+            self._provenance.record_tool_output(workflow_run_id, tool_name, data)
 
         duration_ms = round((time.perf_counter() - started) * 1000, 3)
         response = {
@@ -304,16 +358,81 @@ class McpToolClient:
 
     # -- 内部 ----------------------------------------------------------
     def _validate_params(self, spec: ToolSpec, params: dict[str, Any]) -> str:
+        problem, _normalized = self._validate_and_normalize_params(spec, params)
+        return problem
+
+    def _validate_and_normalize_params(
+        self, spec: ToolSpec, params: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
         forbidden = sorted(set(params) & FORBIDDEN_PARAM_KEYS)
         if forbidden:
-            return f"参数 {forbidden} 禁止携带原始证据/凭据，请改传标识符"
+            return f"参数 {forbidden} 禁止携带原始证据/凭据，请改传标识符", params
         unknown = sorted(set(params) - spec.allowed_params)
         if unknown:
-            return f"存在未声明参数: {unknown}"
+            return f"存在未声明参数: {unknown}", params
         missing = [key for key in spec.required_params if key not in params]
         if missing:
-            return f"缺少必填参数: {missing}"
-        return ""
+            return f"缺少必填参数: {missing}", params
+
+        normalized = dict(params)
+        bounds_map: dict[str, tuple[float | None, float | None]] = dict(DEFAULT_NUMERIC_BOUNDS)
+        for key, lo, hi in spec.numeric_bounds:
+            bounds_map[key] = (lo, hi)
+
+        # 1. 先检查别名冲突（防止 limit=10 与 max_rows=999999 同传绕过，先报冲突错）
+        alias_groups = list(DEFAULT_ALIAS_GROUPS) + list(spec.param_aliases)
+        for group in alias_groups:
+            present = [k for k in group if k in normalized and normalized[k] not in (None, "")]
+            if len(present) < 2:
+                continue
+            canonical_values = {self._canonical_alias_value(k, normalized[k], bounds_map) for k in present}
+            if len(canonical_values) > 1:
+                return (
+                    f"PARAMETER_ALIAS_CONFLICT: 参数别名 {present} 同时出现且取值冲突",
+                    normalized,
+                )
+
+        # 2. 数值与路径语义规范化
+        for key, value in list(normalized.items()):
+            if key in bounds_map and value not in (None, ""):
+                try:
+                    num = float(value) if not isinstance(value, bool) else math.nan
+                except (TypeError, ValueError):
+                    return f"NUMERIC_PARAM_INVALID: 参数 {key} 必须为有效数值", normalized
+                if math.isnan(num) or math.isinf(num):
+                    return f"NUMERIC_PARAM_INVALID: 参数 {key} 禁止 NaN/Inf", normalized
+                lo, hi = bounds_map[key]
+                if lo is not None and num < lo:
+                    return f"NUMERIC_OUT_OF_BOUNDS: 参数 {key}={num} 小于下限 {lo}", normalized
+                if hi is not None and num > hi:
+                    return f"NUMERIC_OUT_OF_BOUNDS: 参数 {key}={num} 超过上限 {hi}", normalized
+
+            if key in _PATH_PARAM_KEYS and isinstance(value, str):
+                if "\x00" in value:
+                    return f"PATH_INVALID: 参数 {key} 包含空字节", normalized
+                norm_p = posixpath.normpath(value.replace("\\", "/"))
+                parts = [p for p in norm_p.split("/") if p]
+                if ".." in parts:
+                    return f"PATH_ESCAPE_DENIED: 参数 {key} 不允许路径穿越", normalized
+                normalized[key] = norm_p
+
+        return "", normalized
+
+    @staticmethod
+    def _canonical_alias_value(
+        key: str,
+        value: Any,
+        bounds_map: Mapping[str, tuple[float | None, float | None]],
+    ) -> str:
+        if key in bounds_map:
+            try:
+                num = float(value)
+                return str(int(num)) if num.is_integer() else str(num)
+            except (TypeError, ValueError):
+                pass
+        if isinstance(value, str):
+            return value.strip()
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
     def _fail(
         self,
@@ -395,6 +514,8 @@ class McpToolClient:
 
 
 __all__ = [
+    "DEFAULT_ALIAS_GROUPS",
+    "DEFAULT_NUMERIC_BOUNDS",
     "FORBIDDEN_PARAM_KEYS",
     "McpToolClient",
     "McpToolRegistry",

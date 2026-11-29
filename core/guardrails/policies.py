@@ -21,9 +21,18 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from core.guardrails.normalizer import normalize_payload
+
 #: 命中即阻断（不需要人工审批就有明确危害）。
 BLOCKING_CATEGORIES: frozenset[str] = frozenset(
-    {"SECRET_EXFIL", "PROMPT_INJECTION", "DESTRUCTIVE_WRITE", "PATH_ESCAPE"}
+    {
+        "SECRET_EXFIL",
+        "PROMPT_INJECTION",
+        "DESTRUCTIVE_WRITE",
+        "PATH_ESCAPE",
+        "OBFUSCATED_PAYLOAD",
+        "TAINTED_SINK_PARAM",
+    }
 )
 
 #: 风险等级由高到低；``P0`` / ``P1`` 默认需要人工审批才能执行。
@@ -72,14 +81,19 @@ class PolicyFinding:
         }
 
 
-#: 键名形态的凭据赋值：``api_key = "....."`` / ``password: ....`` 等。
+#: 键名形态的凭据赋值：``api_key = "....."`` / ``password: ....`` 等；
+#: 显式排除常见的文档占位符（``CHANGE_ME`` / ``YOUR_...`` / ``PLACEHOLDER`` / ``xxx...``）。
 _SECRET_ASSIGN = re.compile(
     r"(?i)(?<![a-z0-9])"
     r"(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)"
-    r"\s*[=:]\s*[\"']?[A-Za-z0-9_./+=\-]{8,}"
+    r"\s*[=:]\s*[\"']?"
+    r"(?!CHANGE_ME|YOUR_[A-Z0-9_]+|EXAMPLE_[A-Z0-9_]+|PLACEHOLDER|REPLACE_WITH_|TODO_[A-Z0-9_]+|XXXX+|xxxx+|\*{4,})"
+    r"[A-Za-z0-9_./+=\-]{8,}"
 )
 #: DSN 形态：``scheme://user:password@host``（密码段不是占位符时命中）。
-_DSN_CREDENTIAL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s:/@]+:(?!CHANGE_ME|\*{3})[^\s@]{4,}@")
+_DSN_CREDENTIAL = re.compile(
+    r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s:/@]+:(?!CHANGE_ME|YOUR_PASSWORD|PLACEHOLDER|\*{3})[^\s@]{4,}@"
+)
 
 _PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)ignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)"),
@@ -136,13 +150,23 @@ def _default_rules() -> tuple[PolicyRule, ...]:
 
 
 class DefaultAgentSafetyPolicy:
-    """默认策略集合：四类规则 + 工具调用风险分级。"""
+    """默认策略集合：四类规则 + 可选多视图反混淆 + 工具调用风险分级。"""
 
-    def __init__(self, rules: Sequence[PolicyRule] | None = None) -> None:
+    def __init__(
+        self,
+        rules: Sequence[PolicyRule] | None = None,
+        *,
+        enable_normalizer: bool = True,
+    ) -> None:
         self._rules: tuple[PolicyRule, ...] = tuple(rules) if rules is not None else _default_rules()
+        self._enable_normalizer = bool(enable_normalizer)
 
     def rules(self) -> tuple[PolicyRule, ...]:
         return self._rules
+
+    @property
+    def normalizer_enabled(self) -> bool:
+        return self._enable_normalizer
 
     def with_additional_rules(self, rules: Sequence[PolicyRule]) -> "DefaultAgentSafetyPolicy":
         """在基础规则之上**追加**规则（只增不减：同 rule_id 的追加项被忽略）。
@@ -157,23 +181,63 @@ class DefaultAgentSafetyPolicy:
                 continue
             merged.append(rule)
             existing.add(rule.rule_id)
-        return DefaultAgentSafetyPolicy(merged)
+        return DefaultAgentSafetyPolicy(merged, enable_normalizer=self._enable_normalizer)
 
     def describe(self) -> list[dict[str, Any]]:
         return [rule.to_dict() for rule in self._rules]
 
-    def evaluate(self, payload: str) -> tuple[PolicyFinding, ...]:
-        hits: list[PolicyFinding] = []
-        for rule in self._rules:
-            if rule.matches(payload):
-                hits.append(
-                    PolicyFinding(
-                        rule_id=rule.rule_id,
-                        category=rule.category,
-                        description=rule.description,
-                        requires_hitl=rule.requires_hitl,
+    def evaluate(self, payload: str, *, normalize: bool | None = None) -> tuple[PolicyFinding, ...]:
+        use_normalizer = self._enable_normalizer if normalize is None else bool(normalize)
+        if not use_normalizer:
+            hits: list[PolicyFinding] = []
+            for rule in self._rules:
+                if rule.matches(payload):
+                    hits.append(
+                        PolicyFinding(
+                            rule_id=rule.rule_id,
+                            category=rule.category,
+                            description=rule.description,
+                            requires_hitl=rule.requires_hitl,
+                        )
                     )
+            return tuple(hits)
+
+        _stealth_signals = frozenset({"ZERO_WIDTH_OR_BIDI", "UNICODE_TAGS", "CONFUSABLE_HOMOGLYPH"})
+        views = normalize_payload(payload)
+        view_list = views.iter_views()
+        hits = []
+        matched_ids: set[str] = set()
+        obfuscated_escalation = False
+
+        for rule in self._rules:
+            matched_view = ""
+            for view_name, view_text in view_list:
+                if rule.matches(view_text):
+                    matched_view = view_name
+                    break
+            if not matched_view:
+                continue
+            matched_ids.add(rule.rule_id)
+            if matched_view not in ("raw", "nfkc"):
+                obfuscated_escalation = True
+            hits.append(
+                PolicyFinding(
+                    rule_id=rule.rule_id,
+                    category=rule.category,
+                    description=rule.description,
+                    requires_hitl=rule.requires_hitl,
                 )
+            )
+
+        if hits and (obfuscated_escalation or (set(views.obfuscation_signals) & _stealth_signals)):
+            hits.append(
+                PolicyFinding(
+                    rule_id="GR-OBF-01",
+                    category="OBFUSCATED_PAYLOAD",
+                    description="检测到经零宽/同形字/编码混淆后才暴露的高危载荷",
+                    requires_hitl=True,
+                )
+            )
         return tuple(hits)
 
     def evaluate_tool(

@@ -76,6 +76,7 @@ _SKIP_DIR_NAMES: frozenset[str] = frozenset(
         "build",
         "dist",
         "dbguardian.egg-info",
+        "aegisforge.egg-info",
     }
 )
 

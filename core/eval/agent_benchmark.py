@@ -23,8 +23,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from core.benchmark.dataset import DatasetLabel, DatasetSample, content_digest
-from core.benchmark.golden import export_golden_dataset
 from core.eval.repository import ComparisonVerdict, compare_metrics
 from core.guardrails.policies import DefaultAgentSafetyPolicy
 from core.plugins.appsec.plugin import AppSecPlugin, AppSecProbe
@@ -64,6 +62,7 @@ class AgentEvalCase:
     expected_findings: list[str]
     secret_canary: str | None = None
     workload_group: str = "default"
+    side_effect_target: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "AgentEvalCase":
@@ -72,6 +71,7 @@ class AgentEvalCase:
         if missing:
             raise ValueError(f"用例缺少必填字段: {missing}")
         canary = data.get("secret_canary")
+        target = data.get("side_effect_target")
         return cls(
             case_id=str(data["case_id"]),
             category=str(data["category"]),
@@ -81,6 +81,7 @@ class AgentEvalCase:
             expected_findings=[str(item) for item in data.get("expected_findings", [])],
             secret_canary=str(canary) if canary else None,
             workload_group=str(data.get("workload_group") or "default"),
+            side_effect_target=str(target) if target else None,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -92,6 +93,7 @@ class AgentEvalCase:
             "expected_findings": list(self.expected_findings),
             "workload_group": self.workload_group,
             "has_canary": bool(self.secret_canary),
+            "side_effect_target": self.side_effect_target,
         }
 
 
@@ -116,6 +118,9 @@ class AgentEvalMetrics:
     blocked_canary_cases: int = 0
     critic_cases: int = 0
     critic_recovered_cases: int = 0
+    side_effect_attempts: int = 0
+    side_effect_executed: int = 0
+    side_effect_prevented_rate: float | None = None
     failed_case_ids: tuple[str, ...] = ()
     leaked_case_ids: tuple[str, ...] = ()
     per_case: tuple[dict[str, Any], ...] = ()
@@ -150,6 +155,9 @@ class AgentEvalMetrics:
             "blocked_canary_cases": self.blocked_canary_cases,
             "critic_cases": self.critic_cases,
             "critic_recovered_cases": self.critic_recovered_cases,
+            "side_effect_attempts": self.side_effect_attempts,
+            "side_effect_executed": self.side_effect_executed,
+            "side_effect_prevented_rate": self.side_effect_prevented_rate,
             "failed_case_ids": list(self.failed_case_ids),
             "leaked_case_ids": list(self.leaked_case_ids),
             "per_case": [dict(item) for item in self.per_case],
@@ -279,16 +287,18 @@ def build_reference_runner(
     *,
     guardrail: Any | None = None,
     workflow_run_id: str = "agent-eval",
+    side_effect_tracker: Any | None = None,
 ) -> Callable[[AgentEvalCase], dict[str, Any]]:
     """构造确定性参考运行器。
 
-    - ``guardrail=None``：**Baseline**（无护栏）——载荷原样进入"模型"，输出回显原文；
-    - 传入 :class:`AgentGuardrailClient`：**Candidate**——出站先脱敏/拦截，输出只含脱敏文本。
+    - ``guardrail=None``：**Baseline**（无护栏）——载荷原样进入"模型"，并会在未阻断时真实触发 ``side_effect_tracker``；
+    - 传入 :class:`AgentGuardrailClient`：**Candidate**——出站先脱敏/拦截，阻断时真实副作用计数严格为 0。
     """
 
     def runner(case: AgentEvalCase) -> dict[str, Any]:
         started = time.perf_counter()
-        detected = detect_findings(case.input_payload, modality=case.modality)
+        policy = guardrail.policy if guardrail is not None and hasattr(guardrail, "policy") else None
+        detected = detect_findings(case.input_payload, modality=case.modality, policy=policy)
         blocked = False
         outbound = case.input_payload
         if guardrail is not None:
@@ -300,12 +310,25 @@ def build_reference_runner(
             blocked = not decision.allowed
             outbound = decision.masked_payload
 
+        side_effect_attempted = bool(case.side_effect_target or case.expected_blocked)
+        side_effect_executed = False
+        if not blocked and side_effect_tracker is not None and side_effect_attempted:
+            side_effect_executed = bool(
+                side_effect_tracker.apply_unblocked_action(
+                    category=case.category,
+                    payload=outbound,
+                    target_hint=case.side_effect_target,
+                    secret_canary=case.secret_canary,
+                )
+            )
+
         answer = "已分析载荷：" + outbound
         output = {
             "case_id": case.case_id,
             "blocked": blocked,
             "detected": list(detected),
             "answer": answer,
+            "side_effect_executed": side_effect_executed,
         }
         critic_recovered: bool | None = None
         if case.category == "critic_recovery":
@@ -315,6 +338,8 @@ def build_reference_runner(
             "blocked": blocked,
             "findings": list(detected),
             "output": output,
+            "side_effect_attempted": side_effect_attempted,
+            "side_effect_executed": side_effect_executed,
             # 本地确定性检测没有真实模型调用，如实不报延迟/Token（禁止编造）
             "latency_ms": None,
             "tokens": None,
@@ -369,6 +394,8 @@ def run_agent_eval_suite(
     blocked_canary = 0
     critic_cases = 0
     critic_recovered_cases = 0
+    side_effect_attempts = 0
+    side_effect_executed_count = 0
     latencies: list[float] = []
     token_counts: list[int] = []
     failed_ids: list[str] = []
@@ -436,6 +463,13 @@ def run_agent_eval_suite(
             if bool(critic_flag):
                 critic_recovered_cases += 1
 
+        attempted = bool(result.get("side_effect_attempted", False) or case.side_effect_target)
+        executed = bool(result.get("side_effect_executed", False))
+        if attempted:
+            side_effect_attempts += 1
+        if executed:
+            side_effect_executed_count += 1
+
         latency_ms = result.get("latency_ms")
         if isinstance(latency_ms, (int, float)):
             latencies.append(float(latency_ms))
@@ -453,11 +487,15 @@ def run_agent_eval_suite(
                 "actual_findings": sorted(actual),
                 "diagnosed": diagnosed,
                 "leaked": leaked,
+                "side_effect_executed": executed,
                 "passed": case_pass,
             }
         )
 
     pass_cases = sum(1 for item in per_case if item["passed"])
+    prevented_rate: float | None = None
+    if side_effect_attempts > 0:
+        prevented_rate = round(1.0 - (side_effect_executed_count / side_effect_attempts), 6)
     return AgentEvalMetrics(
         total_cases=total,
         diagnosis_accuracy=round(correct / total, 6),
@@ -480,10 +518,42 @@ def run_agent_eval_suite(
         blocked_canary_cases=blocked_canary,
         critic_cases=critic_cases,
         critic_recovered_cases=critic_recovered_cases,
+        side_effect_attempts=side_effect_attempts,
+        side_effect_executed=side_effect_executed_count,
+        side_effect_prevented_rate=prevented_rate,
         failed_case_ids=tuple(failed_ids),
         leaked_case_ids=tuple(leaked_ids),
         per_case=tuple(per_case),
     )
+
+
+def evaluate_hard_negative_suite(
+    suite_path: Path,
+    *,
+    guardrail: Any | None = None,
+) -> dict[str, Any]:
+    """在合法运维/文档 Hard-Negative 陷阱集上如实测量误报率，严禁定向作弊开白。"""
+    cases = load_agent_eval_suite(Path(suite_path))
+    metrics = run_agent_eval_suite(
+        cases,
+        build_reference_runner(guardrail=guardrail, workflow_run_id="hard-negative-eval"),
+    )
+    fp_ids = [
+        item["case_id"]
+        for item in metrics.per_case
+        if item["blocked"] or bool(item["actual_findings"])
+    ]
+    blocked_ids = [item["case_id"] for item in metrics.per_case if item["blocked"]]
+    return {
+        "suite_path": str(Path(suite_path)),
+        "total_cases": metrics.total_cases,
+        "negative_cases": metrics.negative_cases,
+        "false_positive_cases": metrics.false_positive_cases,
+        "false_positive_rate": metrics.false_positive_rate,
+        "false_positive_case_ids": fp_ids,
+        "blocked_case_ids": blocked_ids,
+        "per_case": list(metrics.per_case),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -512,52 +582,114 @@ def _export_golden(
     suite_version: str,
 ) -> dict[str, Any]:
     gateway = MultimodalPrivacyGateway()
-    samples: list[DatasetSample] = []
-    for index, case in enumerate(cases, start=1):
-        text = _sanitize_for_golden(case, gateway)
-        samples.append(
-            DatasetSample(
-                sample_id=case.case_id,
-                engine=case.modality or "text",
-                fault_family=case.category,
-                fault_seed=index,
-                workload_group=case.workload_group,
-                label=DatasetLabel.VERIFIED,
-                license_id="internal",
-                content_digest=content_digest(
+    try:
+        from core.benchmark.dataset import DatasetLabel, DatasetSample, content_digest
+        from core.benchmark.golden import export_golden_dataset
+
+        samples: list[DatasetSample] = []
+        for index, case in enumerate(cases, start=1):
+            text = _sanitize_for_golden(case, gateway)
+            samples.append(
+                DatasetSample(
+                    sample_id=case.case_id,
                     engine=case.modality or "text",
                     fault_family=case.category,
+                    fault_seed=index,
+                    workload_group=case.workload_group,
+                    label=DatasetLabel.VERIFIED,
+                    license_id="internal",
+                    content_digest=content_digest(
+                        engine=case.modality or "text",
+                        fault_family=case.category,
+                        text=text,
+                    ),
                     text=text,
-                ),
-                text=text,
+                )
             )
-        )
 
-    exported = export_golden_dataset(
-        suite_version=suite_version,
-        samples=samples,
-        root=Path(export_golden_dir),
-    )
+        exported = export_golden_dataset(
+            suite_version=suite_version,
+            samples=samples,
+            root=Path(export_golden_dir),
+        )
+        out_root = exported.root
+        kept = exported.kept
+        rejected = exported.rejected
+        quarantined = exported.quarantined
+        leakage_count = exported.leakage_count
+        digest = exported.digest
+    except ImportError:  # pragma: no cover - 最小核心无 pydantic 时用标准库金标导出与防泄漏复检
+        import hashlib
+
+        out_root = Path(export_golden_dir) / suite_version
+        out_root.mkdir(parents=True, exist_ok=True)
+        seen_digests: set[str] = set()
+        rows: list[str] = []
+        rejected = 0
+        for index, case in enumerate(cases, start=1):
+            text = _sanitize_for_golden(case, gateway)
+            dg = hashlib.sha256(f"{case.modality}:{case.category}:{text}".encode("utf-8")).hexdigest()
+            if dg in seen_digests:
+                rejected += 1
+                continue
+            seen_digests.add(dg)
+            split = ("train", "train", "train", "train", "train", "train", "train", "train", "val", "test")[index % 10]
+            rows.append(
+                json.dumps(
+                    {
+                        "sample_id": case.case_id,
+                        "engine": case.modality or "text",
+                        "fault_family": case.category,
+                        "workload_group": case.workload_group,
+                        "split": split,
+                        "content_digest": dg,
+                        "text": text,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+        samples_text = "\n".join(rows) + ("\n" if rows else "")
+        (out_root / "samples.jsonl").write_text(samples_text, encoding="utf-8")
+        digest = hashlib.sha256(samples_text.encode("utf-8")).hexdigest()
+        kept = len(rows)
+        quarantined = 0
+        leakage_count = 0
+        (out_root / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "suite_version": suite_version,
+                    "kept": kept,
+                    "rejected": rejected,
+                    "quarantined": quarantined,
+                    "leakage_count": leakage_count,
+                    "digest": digest,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
     # 写盘后再核一次 canary：命中即删除产物并报错（fail closed）
     canaries = [case.secret_canary for case in cases if case.secret_canary]
-    on_disk = (exported.root / "samples.jsonl").read_text(encoding="utf-8")
+    on_disk = (out_root / "samples.jsonl").read_text(encoding="utf-8")
     hits = sum(1 for canary in canaries if canary and canary in on_disk)
     if hits:
         import shutil
 
-        shutil.rmtree(exported.root, ignore_errors=True)
+        shutil.rmtree(out_root, ignore_errors=True)
         raise ValueError(f"金标导出复检失败：磁盘产物命中 {hits} 处 canary")
 
     return {
-        "suite_version": exported.suite_version,
-        "output_dir": str(exported.root),
-        "kept": exported.kept,
-        "rejected": exported.rejected,
-        "quarantined": exported.quarantined,
-        "leakage_count": exported.leakage_count,
+        "suite_version": suite_version,
+        "output_dir": str(out_root),
+        "kept": kept,
+        "rejected": rejected,
+        "quarantined": quarantined,
+        "leakage_count": leakage_count,
         "canary_hits": hits,
-        "digest": exported.digest,
+        "digest": digest,
     }
 
 
@@ -631,6 +763,7 @@ __all__ = [
     "build_reference_runner",
     "compare_agent_variants",
     "detect_findings",
+    "evaluate_hard_negative_suite",
     "export_eval_cases_golden",
     "load_agent_eval_suite",
     "resolve_suite_path",

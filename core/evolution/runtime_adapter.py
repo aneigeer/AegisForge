@@ -36,10 +36,14 @@ def _policy_rule_from_dict(rule: dict[str, Any]) -> PolicyRule:
     )
 
 
-def build_policy_from_bundle(bundle: AgentStrategyBundle) -> DefaultAgentSafetyPolicy:
+def build_policy_from_bundle(
+    bundle: AgentStrategyBundle,
+    *,
+    enable_normalizer: bool = False,
+) -> DefaultAgentSafetyPolicy:
     """把 bundle 的声明式规则叠加到基础安全策略之上（基础规则永不被替换）。"""
     assert_constitutional_safe(bundle)
-    base = DefaultAgentSafetyPolicy()
+    base = DefaultAgentSafetyPolicy(enable_normalizer=enable_normalizer)
     if not bundle.policy_rules:
         return base
     extra = [_policy_rule_from_dict(rule) for rule in bundle.policy_rules]

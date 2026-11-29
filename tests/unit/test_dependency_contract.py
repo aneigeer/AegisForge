@@ -19,8 +19,24 @@ def _pyproject() -> dict:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
 
+def _all_declared_dependencies() -> list[str]:
+    project = _pyproject()["project"]
+    deps = list(project.get("dependencies", []))
+    extras = project.get("optional-dependencies", {})
+    for values in extras.values():
+        deps.extend(values)
+    return deps
+
+
 def _dependencies() -> str:
-    return "\n".join(_pyproject()["project"]["dependencies"]).lower()
+    return "\n".join(_all_declared_dependencies()).lower()
+
+
+def test_core_dependencies_remain_lightweight() -> None:
+    """核心 SDK 不得把 FastAPI/Pydantic/数据库驱动塞进必装 dependencies。"""
+    core_deps = "\n".join(_pyproject()["project"].get("dependencies", [])).lower()
+    for heavy in ("fastapi", "uvicorn", "pydantic", "pymysql", "psycopg"):
+        assert heavy not in core_deps, f"重型依赖不应留在核心 dependencies 中: {heavy}"
 
 
 def test_python_requires_policy_is_lower_bound_only() -> None:
@@ -47,7 +63,7 @@ def test_python_floor_is_currently_supported_by_runtime() -> None:
 
 def test_dual_engine_dependencies_declared() -> None:
     deps = _dependencies()
-    for package in ("fastapi", "pydantic", "pymysql", "psycopg", "jsonschema", "httpx"):
+    for package in ("fastapi", "pydantic", "pymysql", "psycopg", "jsonschema", "httpx", "cryptography"):
         assert package in deps
 
 
@@ -59,8 +75,7 @@ def test_no_training_dependencies() -> None:
 
 def test_dependencies_do_not_pin_micro_versions() -> None:
     """依赖只约束必需的下限（以及会破坏 API 的主版本上限），不锁小版本。"""
-    deps = _pyproject()["project"]["dependencies"]
-    for item in deps:
+    for item in _all_declared_dependencies():
         # 允许 "pkg>=2.0,<3.0" 这种主版本上限；禁止 "pkg==x.y.z" 精确锁定
         assert "==" not in item, f"依赖不应精确锁定版本: {item}"
 

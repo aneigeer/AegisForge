@@ -91,6 +91,43 @@ jobs:
       - name: Integration tests (PostgreSQL tests skip when no DSN)
         run: python -m pytest tests/integration -q
 
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: CHANGE_ME_CI_PG_ROOT
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DG_PG_ADMIN_DSN: postgresql://postgres:CHANGE_ME_CI_PG_ROOT@127.0.0.1:5432/postgres
+      DG_PG_RO_PASSWORD: CHANGE_ME_CI_PG_RO
+      DG_PG_RW_PASSWORD: CHANGE_ME_CI_PG_RW
+      DG_PG_RO_DSN: postgresql://dg_ro_pg:CHANGE_ME_CI_PG_RO@127.0.0.1:5432/dg_lab_pg
+      DG_PG_RW_DSN: postgresql://dg_rw_pg:CHANGE_ME_CI_PG_RW@127.0.0.1:5432/dg_lab_pg
+      DG_RO_DSN: mysql://dg_ro:CHANGE_ME_CI_RO@127.0.0.1:3306/dg_lab?charset=utf8mb4
+      DG_RW_DSN: mysql://dg_rw:CHANGE_ME_CI_RW@127.0.0.1:3306/dg_lab?charset=utf8mb4
+      DG_CONTROL_DSN: mysql://dg_ctl:CHANGE_ME_CI_CONTROL@127.0.0.1:3306/dg_system?charset=utf8mb4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Bootstrap PostgreSQL lab
+        run: python scripts/bootstrap_pg_lab.py
+      - name: Run PostgreSQL integration tests
+        run: python -m pytest tests/integration/test_pg_connection.py tests/integration/test_postgres_mcp.py -q
+
   # 跨版本兼容性：仓库声明 requires-python >=3.12（供其他项目 pip install -e 复用），
   # 因此必须在下界解释器上真跑一遍全量单测，而不是只在 3.14 上验证。
   unit-python-floor:
@@ -114,3 +151,30 @@ jobs:
 
       - name: Compose config validation
         run: docker compose config > /dev/null
+
+  core-minimal-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install core package ONLY (zero extras)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-deps .
+
+      - name: Verify pure-stdlib core SDK, MCP proxy & aegisforge-gate CLI
+        run: |
+          python -c "from core.guardrails import AgentGuardrailClient; from core.mcp_proxy import McpSecurityProxy, verify_receipt; from core.scanners.repo_scanner import scan_repository; from core.eval.agent_benchmark import run_agent_eval_suite; from core.evolution import run_bounded_rsi_loop; c = AgentGuardrailClient(); d = c.guard_outbound('SELECT * FROM users WHERE phone=13800000000', workflow_run_id='ci-min'); assert d.allowed and '13800000000' not in d.masked_payload; print('CORE_SMOKE_OK', d.modality)"
+          aegisforge-gate --repo . --fail-on none
+          aegisforge-mcp-proxy --self-demo
+
+      - name: Offline demo & falsifiable invariant gate (zero extras)
+        run: |
+          aegisforge demo --json > /dev/null
+          python scripts/verify_invariants.py --self-test --json > /dev/null

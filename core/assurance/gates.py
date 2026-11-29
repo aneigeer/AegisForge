@@ -276,7 +276,7 @@ def _python_sources(root: Path) -> tuple[str, ...]:
     paths: list[str] = []
     for path in sorted(root.rglob("*.py")):
         relative = path.relative_to(root).as_posix()
-        if relative.startswith((".venv/", "dbguardian.egg-info/")) or "__pycache__" in relative:
+        if relative.startswith((".venv/", "build/", "dist/", "dbguardian.egg-info/", "aegisforge.egg-info/")) or "__pycache__" in relative:
             continue
         paths.append(relative)
     result = tuple(paths)

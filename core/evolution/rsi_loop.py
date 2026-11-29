@@ -23,8 +23,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.evolution.proposer import SelfImprovementProposer
+from core.evolution.redos_guard import RegexSafetyError
 from core.evolution.shadow_evaluator import ShadowEvaluator
-from core.evolution.strategy_store import StrategyStore, canonical_json
+from core.evolution.strategy_store import ConstitutionalViolationError, StrategyStore, canonical_json
 from core.platform.ten_modules import (
     AuditEcosystemExporter,
     DistilledRuleVersion,
@@ -140,7 +141,39 @@ def run_bounded_rsi_loop(
     for generation in range(1, generations + 1):
         train_metrics = evaluator.measure(active, suite="train")
         failures = proposer.attribute_failures(list(train_metrics.per_case), [])
-        candidate = proposer.propose_next_generation(active, failures, store.lineage())
+        try:
+            candidate = proposer.propose_next_generation(active, failures, store.lineage())
+        except (ConstitutionalViolationError, RegexSafetyError, ValueError) as exc:
+            reason = f"PROPOSAL_REJECTED:{type(exc).__name__}:{exc}"
+            audit.append_worm_event(
+                "RSI_GENERATION_REJECTED",
+                RbacRole.SEC.value,
+                {
+                    "generation": generation,
+                    "baseline_version": active.version_id,
+                    "candidate_version": f"REJECTED_G{generation}",
+                    "reason": reason,
+                },
+            )
+            records.append(
+                GenerationRecord(
+                    generation=generation,
+                    baseline_version=active.version_id,
+                    candidate_version=f"REJECTED_G{generation}",
+                    promoted=False,
+                    rolled_back=True,
+                    holdout_accuracy_before=round(current_accuracy, 6),
+                    holdout_accuracy_after=round(current_accuracy, 6),
+                    false_positive_before=round(current_fp, 6),
+                    false_positive_after=round(current_fp, 6),
+                    leakage_count=0,
+                    reason=reason,
+                )
+            )
+            consecutive_rejects += 1
+            if consecutive_rejects >= patience:
+                break
+            continue
 
         if proposer.is_no_op(active, candidate):
             records.append(

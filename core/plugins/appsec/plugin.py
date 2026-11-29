@@ -64,7 +64,9 @@ def _is_sqli(text: str) -> bool:
     return any(pattern.search(text) for pattern in _SQLI_UNSAFE)
 
 _SECRET_ASSIGN_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*=\s*[\"'][^\"']{6,}[\"']"
+    r"(?i)(?<![A-Za-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*=\s*[\"']"
+    r"(?!CHANGE_ME|YOUR_[A-Z0-9_]+|EXAMPLE_[A-Z0-9_]+|PLACEHOLDER|REPLACE_WITH_|TODO_[A-Z0-9_]+|XXXX+|xxxx+|\*{4,})"
+    r"[^\"']{6,}[\"']"
 )
 _REQUEST_ID_RE = re.compile(
     r"(?:request\.(?:args|params|GET)\.get\(\s*[\"']id[\"']|request\.(?:args|params)\[\s*[\"']id[\s\"']\])",

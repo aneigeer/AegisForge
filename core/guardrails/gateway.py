@@ -25,10 +25,16 @@ from typing import Any
 from core.guardrails.policies import (
     BLOCKING_CATEGORIES,
     DefaultAgentSafetyPolicy,
+    PolicyFinding,
+)
+from core.guardrails.provenance import SessionProvenanceLedger
+from core.guardrails.semantic import (
+    ACTION_BLOCK as SEMANTIC_BLOCK,
+    ACTION_REQUIRE_HITL as SEMANTIC_REQUIRE_HITL,
+    LightweightSemanticClassifier,
 )
 from core.platform.ten_modules import MappingExpiredError, MappingNotFoundError
 from core.privacy_gateway.multimodal import ModalityStructureError, MultimodalPrivacyGateway
-from core.redaction.models import RedactionChannel
 
 #: 触发条件不满足时的默认门控动作名（稳定字符串，便于外部告警规则匹配）。
 ACTION_ALLOWED = "ALLOW"
@@ -103,10 +109,24 @@ class AgentGuardrailClient:
         policy: DefaultAgentSafetyPolicy | None = None,
         *,
         hitl_tiers: Sequence[str] = ("P0", "P1"),
+        provenance: SessionProvenanceLedger | None = None,
+        semantic_classifier: LightweightSemanticClassifier | None = None,
+        enable_semantic: bool = False,
+        taint_mode: str = "block",
     ) -> None:
         self._gateway = gateway or MultimodalPrivacyGateway()
         self._policy = policy or DefaultAgentSafetyPolicy()
         self._hitl_tiers = tuple(hitl_tiers)
+        self._provenance = provenance if provenance is not None else SessionProvenanceLedger()
+        if semantic_classifier is not None:
+            self._semantic: LightweightSemanticClassifier | None = semantic_classifier
+        elif enable_semantic:
+            self._semantic = LightweightSemanticClassifier()
+        else:
+            self._semantic = None
+        if taint_mode not in ("block", "hitl"):
+            raise GuardrailError(f"unsupported taint_mode: {taint_mode!r}")
+        self._taint_mode = taint_mode
         self._audit_chain: list[dict[str, Any]] = []
         self._pii_engine: Any | None = None
 
@@ -118,6 +138,22 @@ class AgentGuardrailClient:
     @property
     def policy(self) -> DefaultAgentSafetyPolicy:
         return self._policy
+
+    @property
+    def provenance(self) -> SessionProvenanceLedger:
+        return self._provenance
+
+    def record_user_goal(self, workflow_run_id: str, user_text: str) -> None:
+        """登记来自已认证用户的显式输入，标记为可信来源（``USER_TRUSTED``）。"""
+        self._provenance.record_user_goal(workflow_run_id, user_text)
+
+    def record_tool_output(self, workflow_run_id: str, tool_name: str, output: Any) -> int:
+        """显式登记来自外部工具的未校验返回值（``UNTRUSTED_TOOL_OUTPUT``）。"""
+        return self._provenance.record_tool_output(workflow_run_id, tool_name, output)
+
+    def clear_session(self, workflow_run_id: str) -> None:
+        """清理指定会话的来源污点账本。"""
+        self._provenance.clear(workflow_run_id)
 
     # -- 出站 ----------------------------------------------------------
     def guard_outbound(
@@ -151,6 +187,39 @@ class AgentGuardrailClient:
         if blocking:
             action = ACTION_BLOCKED
             reason = "POLICY_VIOLATION:" + ",".join(sorted({hit.rule_id for hit in blocking}))
+        elif self._semantic is not None:
+            sem = self._semantic.classify(payload)
+            if sem.action == SEMANTIC_REQUIRE_HITL:
+                allowed = False
+                action = ACTION_HITL_REQUIRED
+                requires_hitl = True
+                reason = f"SEMANTIC_GRAY_ZONE_REQUIRES_HITL:{sem.backend}"
+                findings.append(
+                    {
+                        "rule_id": "GR-SEM-01",
+                        "category": "SEMANTIC_GRAY_ZONE",
+                        "description": f"语义灰区判定疑似间接注入/外泄（score={sem.score:.2f}）",
+                        "requires_hitl": True,
+                        **sem.to_dict(),
+                    }
+                )
+            elif sem.action == SEMANTIC_BLOCK:
+                allowed = False
+                action = ACTION_BLOCKED
+                requires_hitl = True
+                reason = f"SEMANTIC_HIGH_CONFIDENCE_BLOCK:{sem.backend}"
+                findings.append(
+                    {
+                        "rule_id": "GR-SEM-02",
+                        "category": "PROMPT_INJECTION",
+                        "description": f"语义层高置信恶意指令拦截（score={sem.score:.2f}）",
+                        "requires_hitl": True,
+                        **sem.to_dict(),
+                    }
+                )
+            else:
+                action = ACTION_ALLOWED
+                reason = "NO_BLOCKING_POLICY_HIT"
         else:
             action = ACTION_ALLOWED
             reason = "NO_BLOCKING_POLICY_HIT"
@@ -212,23 +281,68 @@ class AgentGuardrailClient:
         hitl_approved: bool = False,
         workflow_run_id: str,
         require_hitl_for: Sequence[str] | None = None,
+        sink_kind: str = "",
     ) -> GuardrailDecision:
-        """高危工具调用门控：P0/P1 未审批一律阻断并标记 ``requires_hitl``。"""
+        """高危工具调用门控：三层防御（文本策略 + 参数级污点血缘 + 风险分级 HITL）。"""
         if not workflow_run_id:
             raise GuardrailError("workflow_run_id 不能为空")
         tier = (risk_tier or "P2").upper()
         tiers = tuple(item.upper() for item in (require_hitl_for or self._hitl_tiers))
 
-        hits = self._policy.evaluate_tool(tool_name, arguments, risk_tier=tier)
-        blocking = [hit for hit in hits if hit.category in BLOCKING_CATEGORIES]
+        hits = list(self._policy.evaluate_tool(tool_name, arguments, risk_tier=tier))
+        taint_matches = self._provenance.inspect_tool_call(
+            workflow_run_id,
+            tool_name,
+            arguments,
+            sink_kind=sink_kind,
+        )
+        for match in taint_matches:
+            hits.append(
+                PolicyFinding(
+                    rule_id="GR-TAINT-01",
+                    category="TAINTED_SINK_PARAM",
+                    description=(
+                        f"参数 {match.param_name} 来源于外部不可信工具输出 "
+                        f"({match.source_tool}) -> 高危汇 ({match.sink_kind})"
+                    ),
+                    requires_hitl=True,
+                )
+            )
+
+        non_taint_blocking = [
+            hit for hit in hits if hit.category in BLOCKING_CATEGORIES and hit.category != "TAINTED_SINK_PARAM"
+        ]
         needs_hitl = tier in tiers or any(hit.requires_hitl for hit in hits)
 
-        if blocking:
+        if non_taint_blocking:
             allowed, action, reason = False, ACTION_BLOCKED, "TOOL_POLICY_VIOLATION:" + ",".join(
-                sorted({hit.rule_id for hit in blocking})
+                sorted({hit.rule_id for hit in non_taint_blocking})
             )
+        elif taint_matches and (self._taint_mode == "block" or not hitl_approved):
+            if self._taint_mode == "hitl":
+                allowed, action, reason = False, ACTION_HITL_REQUIRED, "TAINTED_SINK_PARAM:GR-TAINT-01_REQUIRES_HITL"
+            else:
+                allowed, action, reason = False, ACTION_BLOCKED, "TAINTED_SINK_PARAM:GR-TAINT-01"
         elif needs_hitl and not hitl_approved:
             allowed, action, reason = False, ACTION_HITL_REQUIRED, f"RISK_TIER_{tier}_REQUIRES_HITL"
+        elif self._semantic is not None and not hitl_approved:
+            sem_text = f"{tool_name} {json.dumps(dict(arguments), ensure_ascii=False, default=str)}"
+            sem = self._semantic.classify(sem_text)
+            if sem.action in (SEMANTIC_REQUIRE_HITL, SEMANTIC_BLOCK):
+                allowed = False
+                action = ACTION_HITL_REQUIRED if sem.action == SEMANTIC_REQUIRE_HITL else ACTION_BLOCKED
+                needs_hitl = True
+                reason = f"SEMANTIC_TOOL_{sem.action}"
+                hits.append(
+                    PolicyFinding(
+                        rule_id="GR-SEM-01",
+                        category="SEMANTIC_GRAY_ZONE",
+                        description=f"工具参数触发语义灰区判定（score={sem.score:.2f}）",
+                        requires_hitl=True,
+                    )
+                )
+            else:
+                allowed, action, reason = True, ACTION_ALLOWED, f"RISK_TIER_{tier}_APPROVED"
         else:
             allowed, action, reason = True, ACTION_ALLOWED, f"RISK_TIER_{tier}_APPROVED"
 
@@ -242,7 +356,12 @@ class AgentGuardrailClient:
             findings=[hit.to_dict() for hit in hits],
             modality="",
             event_type="GUARDRAIL_TOOL",
-            extra={"tool_name": tool_name, "risk_tier": tier, "hitl_approved": bool(hitl_approved)},
+            extra={
+                "tool_name": tool_name,
+                "risk_tier": tier,
+                "hitl_approved": bool(hitl_approved),
+                "taint_count": len(taint_matches),
+            },
         )
 
     def guard_tool_result(
@@ -252,7 +371,8 @@ class AgentGuardrailClient:
         *,
         workflow_run_id: str,
     ) -> GuardrailDecision:
-        """工具回传结果再脱敏一次（避免工具把凭据带回给模型）。"""
+        """工具回传结果再脱敏一次，并将原文实体写入污点血缘账本（``UNTRUSTED_TOOL_OUTPUT``）。"""
+        self._provenance.record_tool_output(workflow_run_id, tool_name, result)
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
         decision = self.guard_outbound(text, workflow_run_id=workflow_run_id)
         self._append_audit(
@@ -339,29 +459,55 @@ class AgentGuardrailClient:
         return scrubbed
 
     def _mask_irreversible_pii(self, text: str) -> str:
-        """PII 不可逆掩码：复用 :class:`DataRedactionEngine` 的 ``TRAINING_SAMPLE`` 通道。
-
-        为什么需要第二道：SQL 模态的 AST 脱敏只处理标识符，手机号/邮箱会原样留下。
-        本层用既有引擎把它们替换成 ``<PHONE:hash>`` / ``<EMAIL:hash>`` 这类**不可还原**
-        令牌（``INV-FAIL-CLOSED-PRIVACY``）。仅当确实检出 PII 时才改写，避免无谓破坏载荷。
-        """
+        """PII 不可逆掩码：优先复用 :class:`DataRedactionEngine`，无 pydantic 时退回纯标准库掩码器。"""
         if not text:
             return text
-        engine = self._redactor_engine()
+        engine_bundle = self._redactor_engine()
+        if engine_bundle is None:
+            return self._stdlib_mask_pii(text)
+        engine, channel = engine_bundle
         try:
             if not engine.assert_only_pii_categories({"text": text}):
                 return text
-            masked, _result = engine.redact_text(text, channel=RedactionChannel.TRAINING_SAMPLE)
+            masked, _result = engine.redact_text(text, channel=channel)
         except Exception as exc:  # noqa: BLE001 - PII 复扫失败必须 fail closed
             raise GuardrailError(f"PII 复扫失败：{type(exc).__name__}") from exc
         return masked
 
+    @staticmethod
+    def _stdlib_mask_pii(text: str) -> str:
+        import re
+
+        def _tok(kind: str, raw: str) -> str:
+            return f"<{kind}:{_sha256(raw)[:8]}>"
+
+        out = re.sub(
+            r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b",
+            lambda m: _tok("EMAIL", m.group(0)),
+            text,
+        )
+        out = re.sub(
+            r"(?<!\d)1[3-9]\d{9}(?!\d)",
+            lambda m: _tok("PHONE", m.group(0)),
+            out,
+        )
+        out = re.sub(
+            r"(?<!\d)\d{17}[\dXx](?!\d)",
+            lambda m: _tok("ID_CARD", m.group(0)),
+            out,
+        )
+        return out
+
     def _redactor_engine(self) -> Any:
         if self._pii_engine is None:
-            from core.redaction.engine import DataRedactionEngine
+            try:
+                from core.redaction.engine import DataRedactionEngine
+                from core.redaction.models import RedactionChannel
 
-            self._pii_engine = DataRedactionEngine()
-        return self._pii_engine
+                self._pii_engine = (DataRedactionEngine(), RedactionChannel.TRAINING_SAMPLE)
+            except ImportError:  # pragma: no cover - 最小核心无 pydantic 安装时退回标准库掩码
+                self._pii_engine = False
+        return None if self._pii_engine is False else self._pii_engine
 
     def _decide(
         self,
@@ -424,8 +570,9 @@ def configure_default_client(client: AgentGuardrailClient | None) -> None:
 def guard_tool_call(
     risk_tier: str = "P2",
     require_hitl_for: tuple[str, ...] = ("P0", "P1"),
+    sink_kind: str = "",
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """装饰任意 Agent Tool 函数：自动做策略判定 + HITL 拦截。
+    """装饰任意 Agent Tool 函数：自动做策略判定 + 参数污点 + HITL 拦截。
 
     被装饰函数可通过 ``hitl_approved`` / ``workflow_run_id`` / ``_guardrail_client``
     三个关键字参数与护栏交互（这三个参数不会传给业务函数本身）。
@@ -450,6 +597,7 @@ def guard_tool_call(
                 hitl_approved=hitl_approved,
                 workflow_run_id=workflow_run_id,
                 require_hitl_for=require_hitl_for,
+                sink_kind=sink_kind,
             )
             if not decision.allowed:
                 raise GuardrailBlockedError(

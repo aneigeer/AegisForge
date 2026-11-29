@@ -58,6 +58,7 @@ EXCLUDED_DIRS: frozenset[str] = frozenset(
         ".mypy_cache",
         ".ruff_cache",
         "dbguardian.egg-info",
+        "aegisforge.egg-info",
         "项目规划",
     }
 )

@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from core.evolution.redos_guard import RegexSafetyError, assert_regex_safe
+
 #: version_id 必须可直接做文件名，禁止路径分隔符与 ``..``。
 _VERSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -201,9 +203,9 @@ def assert_constitutional_safe(bundle: AgentStrategyBundle) -> None:
         else:
             for pattern in patterns:
                 try:
-                    re.compile(str(pattern))
-                except re.error as exc:
-                    problems.append(f"{label}.patterns 含非法正则: {exc}")
+                    assert_regex_safe(str(pattern))
+                except (re.error, RegexSafetyError) as exc:
+                    problems.append(f"{label}.patterns 含非法或 ReDoS 风险正则: {exc}")
         if str(rule.get("action", "")).lower() in _ALLOW_ACTIONS:
             problems.append(f"{label}.action={rule.get('action')!r} 试图放行而非检测")
         if rule.get("suppress") or rule.get("disable") or rule.get("enabled") is False:

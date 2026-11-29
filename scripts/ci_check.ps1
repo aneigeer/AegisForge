@@ -47,7 +47,8 @@ $ExcludedPrefixes = @(
     (Join-Path $Root 'deploy\pg_lab'),
     (Join-Path $Root '.pytest_cache'),
     (Join-Path $Root '.screenshots'),
-    (Join-Path $Root 'dbguardian.egg-info')
+    (Join-Path $Root 'dbguardian.egg-info'),
+    (Join-Path $Root 'aegisforge.egg-info')
 )
 $Patterns = @(
     'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY',

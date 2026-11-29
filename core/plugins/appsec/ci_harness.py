@@ -44,6 +44,7 @@ _SKIP_DIRS: frozenset[str] = frozenset(
         ".pytest_cache",
         ".mypy_cache",
         "dbguardian.egg-info",
+        "aegisforge.egg-info",
         "项目规划",
     }
 )
