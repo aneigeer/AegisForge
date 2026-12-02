@@ -144,18 +144,23 @@ def bootstrap() -> None:
     from database.mysql.connection import MysqlClient
     from database.mysql.dsn import MysqlDsn
 
-    rw_client = MysqlClient(
+    # 使用管理员凭据执行初始化迁移：002_v22_evidence.sql 等历史迁移包含对
+    # dg_system.task_events 的一次性哈希链回填 UPDATE，而运行时账号 dg_ctl
+    # 刻意不拥有 task_events/evidence 的 UPDATE/DELETE 权限（只追加不变量）。
+    # 在 bootstrap 阶段由 DG_ADMIN_DSN 完成迁移，既确保全新 MySQL 8 实例幂等
+    # 建库成功，又严格保持 dg_ctl 运行时最小权限。
+    migration_client = MysqlClient(
         MysqlDsn(
             host=admin.host,
             port=admin.port,
-            user="dg_ctl",
-            password=control_password,
+            user=admin.user,
+            password=admin.password,
             database="dg_system",
         ),
         database_id="dg_system",
         read_only=False,
     )
-    versions = ensure_migrations(rw_client)
+    versions = ensure_migrations(migration_client)
     # 迁移完成后再授予可变表的 UPDATE/DELETE（事件/证据表不授予）。
     admin_conn = pymysql.connect(
         host=admin.host,
