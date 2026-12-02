@@ -255,8 +255,14 @@ def test_w07_prerequisite_change_blocks_write(w07_stack, rw_client) -> None:
             detail.approval_id, tenant_id="tenant_local"
         )
         state = w07_stack["approvals"].state_of(consumed)
-        # 拒绝不是"结果未知"：已消费但结果是明确否定 → FAILED。
-        assert state["state"] in {"FAILED", "UNKNOWN_OUTCOME"}, state
+        # P2-T3 启用 preflight_required=True 后，基线不匹配在预检层以 PREFLIGHT_NO_TARGET
+        # 拦下且不消耗审批（状态保持 APPROVED）；若跳过预检直达工具层则消耗后落入 FAILED。
+        # 无论哪种拦截路径，都绝不允许进入 EXECUTED。
+        if result.error is not None and result.error.code == "PREFLIGHT_NO_TARGET":
+            assert consumed.status.value == "APPROVED", state
+            assert state["approval_status"] == "APPROVED", state
+        else:
+            assert state["state"] in {"FAILED", "UNKNOWN_OUTCOME"}, state
         assert state["state"] != "EXECUTED"
     finally:
         rw_client.execute(RESTORE_SQL, (before, ORDER_ID))

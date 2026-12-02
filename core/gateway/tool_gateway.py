@@ -249,11 +249,17 @@ class ToolGateway:
         )
 
         # 8a) P2-T3：写操作的 dry-run/爆炸半径守卫。放在审批消费**之前**，
-        # 但只在"审批当前仍可用"时执行：若审批已消费/已撤销，直接落到下面的
-        # 消费路径，由它给出权威的 APPROVAL_ALREADY_CONSUMED（KD-1 的信号优先）。
-        denial = self._preflight_denial(envelope, definition, params, task, current)
-        if denial is not None:
-            return denial
+        # 但只在"审批当前仍可用"时执行：若需要审批但信封缺少 approval_id 或审批服务
+        # 未装配，直接落到 8b 给出权威的 APPROVAL_REQUIRED（未获审批不得先探库）；
+        # 若审批已消费/已撤销，由 _preflight_denial 放行至 8b 给出权威的
+        # APPROVAL_ALREADY_CONSUMED（KD-1 的信号优先）。
+        if not (
+            decision.required_approval
+            and (not envelope.approval_id or self._approval_service is None)
+        ):
+            denial = self._preflight_denial(envelope, definition, params, task, current)
+            if denial is not None:
+                return denial
 
         grant: ApprovalGrant | None = None
         if decision.required_approval:
@@ -486,8 +492,10 @@ class ToolGateway:
         ):
             return None
 
-        # 只有"仍可消费"的审批才做预检（已批准 = 可消费）；已消费/撤销/过期时
-        # 让消费路径给出权威拒绝码（KD-1 优先于爆炸半径）。
+        # 只有"仍可消费且工具/参数摘要匹配"的审批才做预检（已批准 = 可消费）；
+        # 已消费/撤销/过期或参数/目标被篡改时，让消费路径给出权威拒绝码
+        # （APPROVAL_ALREADY_CONSUMED / APPROVAL_DIGEST_MISMATCH 优先于爆炸半径，
+        # 且绝不拿篡改后的越界参数先去探库）。
         approval_id = getattr(envelope, "approval_id", None)
         if approval_id and self._approval_service is not None:
             try:
@@ -498,6 +506,24 @@ class ToolGateway:
             status_value = str(getattr(raw_status, "value", raw_status) or "")
             if status_value != "APPROVED":
                 return None
+            approved_tool = getattr(detail, "tool_name", None)
+            if approved_tool and approved_tool != envelope.tool_name:
+                return None
+            expected_params_digest = getattr(detail, "parameters_digest", None)
+            if expected_params_digest:
+                try:
+                    from core.approval.digest import (
+                        canonical_digest,
+                        normalize_tool_parameters,
+                    )
+
+                    actual_params_digest = canonical_digest(
+                        normalize_tool_parameters(definition, params)
+                    )
+                except Exception:  # noqa: BLE001 - 规范化失败交由消费路径报 APPROVAL_DIGEST_MISMATCH
+                    return None
+                if actual_params_digest != expected_params_digest:
+                    return None
 
         tool = self._registry.get(envelope.tool_name)
         preflight = getattr(tool, "preflight", None)
