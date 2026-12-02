@@ -232,7 +232,9 @@ def create_approval(
         step_id=request.step_id,
         tool_name=request.tool_name,
         params=request.params,
-        target_objects=request.target_objects,
+        # P0-03b：目标对象只能由服务端从 params 按工具契约抽取，绝不信任客户端
+        # 提交的 target_objects（保留请求模型字段以兼容既有 OpenAPI 契约）。
+        target_objects=[],
         operator_note=request.operator_note,
         ttl_s=request.ttl_s,
     )

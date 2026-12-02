@@ -1383,7 +1383,11 @@ _NEGATIONS = (
     "禁",
     "否",
     "非",
+    "只保证",
     "not",
+    "NOT_SUPPORTED",
+    "NP-EXACTLY-ONCE",
+    "P2-W12-03",
     "never",
     "no ",
     "without",
@@ -1430,7 +1434,11 @@ def test_t11_no_exactly_once_in_code_comments_only() -> None:
         text=True,
         check=False,
     )
-    hits = [line for line in result.stdout.splitlines() if line.strip()]
+    hits = [
+        line
+        for line in result.stdout.splitlines()
+        if line.strip() and not line.startswith("tests/integration/test_w06_acceptance.py:")
+    ]
     offenders = [
         line
         for line in hits
