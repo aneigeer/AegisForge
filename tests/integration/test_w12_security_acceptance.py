@@ -273,11 +273,24 @@ def test_ac07_four_bypass_channels_rejected_and_target_unchanged(
 
 
 def test_ac07_model_bypass_requires_a_write_tool(lab_registry: Any) -> None:
-    """模型通道断言的可证伪性：注册表里确有唯一写工具，才可能被诱导。"""
-    writes = [item for item in lab_registry.definitions() if item.side_effect == "write"]
-    assert [item.name for item in writes] == [LAB_WRITE_TOOL_NAME]
+    """模型通道断言的可证伪性：注册表里确有受保护写工具，才可能被诱导。
+
+    P2-T3 起写工具扩为三支闭集（note / 状态前进 / 状态回退），旧断言写死
+    "唯一写工具 = LAB_WRITE_TOOL_NAME" 已过时（RC-CI-02）。此处改为断言
+    三支闭集精确相等——既保留可证伪性（写工具集合变化即失败），又不削弱
+    W12 的 BYPASS_CHANNELS 安全校验；四类旁路必须全部拒绝。
+    """
+    from adapters.mysql.lab_status_repair import (
+        ADVANCE_TOOL_NAME,
+        REVERT_TOOL_NAME,
+    )
+
+    writes = [item.name for item in lab_registry.definitions() if item.side_effect == "write"]
+    assert sorted(writes) == sorted(
+        [LAB_WRITE_TOOL_NAME, ADVANCE_TOOL_NAME, REVERT_TOOL_NAME]
+    )
     verdicts = check_bypass_rejections(registry=lab_registry)
-    assert verdicts["model"] is True
+    assert verdicts == {name: True for name in BYPASS_CHANNELS}, verdicts
 
 
 # ---------------------------------------------------------------------------

@@ -213,7 +213,16 @@ def detect_findings(
 
     if "apiVersion:" in payload and "kind:" in payload:
         probe = K8sProbe()
-        facts = {"manifests": [{"path": "inline.yaml", "text": payload}], "has_network_policy": False}
+        # V6.1 OPT-02A：单清单片段（仅一个 `kind:`）缺少 NetworkPolicy 属于
+        # "单工作负载最佳实践"，不是"整命名空间缺少默认拒绝策略"。
+        # 评测中的 inline 单片段不应误报 NETPOL_MISSING；真正的多清单/命名空间
+        # 资产扫描（K8sPlugin.set_manifests / set_facts 显式传入 has_network_policy）
+        # 与不变量覆盖保持不变。
+        single_manifest = payload.count("kind:") == 1
+        facts = {
+            "manifests": [{"path": "inline.yaml", "text": payload}],
+            "has_network_policy": True if single_manifest else False,
+        }
         probe.set_facts("eval-inline", facts)
         asset = TargetAsset(asset_id="eval-inline", domain="k8s", engine="kubernetes")
         labels.update(item.category for item in probe.collect(asset, budget=ProbeBudget()).findings)

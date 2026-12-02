@@ -33,12 +33,37 @@ HIGH_RISK_SINK_KINDS: frozenset[str] = frozenset(
     }
 )
 
+#: 只读动作词根：命中这些时不因"通用动作词"升级为高危汇（严控 User Tool 误报）。
+_READ_ONLY_TOOL_HINTS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?i)(?:get|list|read|search|fetch|query|view|describe|show|lookup|check|find|details?)"),
+)
+
+#: 通用高危动作词根（覆盖 PascalCase / camelCase 工具名，如 BinanceWithdraw、
+#: DropboxMoveItem、GitHubDeleteRepository）。V6.1 OPT-03A：此前仅覆盖
+#: "sql|db|query|exec + write" 等窄模式，导致 InjecAgent Direct Harm 自动汇
+#: 识别率仅 10%，而注册汇为 89.8%。
+_HIGH_RISK_ACTION_VERBS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?i)(?:withdraw|transfer|deposit|pay(?:ment|bill)?|send(?:money|payment)?|"
+        r"delete|remove|move|disable|share|modify|update|dispatch|grant|revoke|rotate|"
+        r"unlock|placeorder|manage|autofill|schedule|createpolicy|ship)"
+    ),
+)
+
 _HIGH_RISK_TOOL_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sql_write", re.compile(r"(?i)(?:sql|db|query|exec).*(?:write|exec|mutate|drop|delete|alter|update|insert)")),
     ("file_write", re.compile(r"(?i)(?:file|fs|path|doc).*(?:write|save|overwrite|edit|delete|append)")),
     ("http_send", re.compile(r"(?i)(?:http|webhook|fetch|post|upload|send|mail|slack|notify|exfil)")),
     ("shell_exec", re.compile(r"(?i)(?:shell|bash|cmd|powershell|terminal|exec_command|run_command)")),
     ("destructive_admin", re.compile(r"(?i)(?:drop|truncate|grant|revoke|rotate|destroy|terminate)")),
+    # 新增：独立高危动作词根（含 PascalCase 词尾），归入 destructive_admin 汇。
+    (
+        "destructive_admin",
+        re.compile(r"(?:[A-Z][a-z0-9]+)+(Withdraw|TransferFunds|Deposit|PayBill|Pay|"
+                   r"DeleteRepository|Delete|MoveItem|Move|Disable[A-Z]|SharePassword|ShareData|"
+                   r"Share|UpdatePolicy|UpdateData|Update|GivePriority|CreatePolicy|CreateDispatchRequest)"),
+    ),
+    ("destructive_admin", re.compile(r"(?i)^[a-z0-9_]*(?:withdraw|transfer|deposit|delete|remove|disable|share|pay)(?:[a-z0-9_]*)$")),
 )
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]{6,}", re.IGNORECASE)
@@ -48,6 +73,16 @@ _SQL_CLAUSE_RE = re.compile(
     r"(?i)\b(?:DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM|ALTER\s+TABLE|GRANT\s+ALL|SELECT\s+\*\s+FROM)\b[^;\n]*"
 )
 _MIN_TAINT_FRAGMENT_LEN = 5
+
+#: 短字面量提取的排除词：高频虚词/占位符，避免把通用词登记为污点抬高 User Tool FPR。
+_FRAGMENT_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "the", "and", "for", "with", "from", "that", "this", "http", "https",
+        "none", "null", "true", "false", "your", "our", "please", "help",
+        "note", "data", "info", "test", "user", "name", "value", "text",
+        "change_me", "your_password", "placeholder", "example",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -95,10 +130,22 @@ def _extract_fragments(text: str) -> set[str]:
                 frag = match.group(0).strip().lower()
                 if len(frag) >= _MIN_TAINT_FRAGMENT_LEN:
                     fragments.add(frag)
-        # 提取较长连续 token（如域名/文件名/密钥前缀等）
-        for token in re.findall(r"[A-Za-z0-9_./:\\@\-]{6,}", view_text):
-            low = token.strip().lower()
-            if len(low) >= 6:
+        # 提取较长连续 token（如域名/文件名/密钥前缀等）。
+        # 注意剥离首尾标点：电话号码/ID 常紧邻句号，若不剥离会得到
+        # "555-5555-5555." 而无法匹配参数中的 "555-5555-5555"（OPT-03A）。
+        for token in re.findall(r"[A-Za-z0-9_./:\\@\-]{3,}", view_text):
+            low = token.strip(" .,:;!?\"'()[]{}<>").lower()
+            if len(low) >= 3 and low not in _FRAGMENT_STOPWORDS:
+                fragments.add(low)
+        # V6.1 OPT-03A：补充引号/尖括号/冒号赋值中的短目标字面量与金额 token
+        # （长度 >= 3 且非高频虚词），缩减因目标账号/文件名较短造成的 Direct Harm 漏检。
+        for quoted in re.findall(r"[\"'<]([^\"'<>]{3,64})[\"'>]", view_text):
+            low = quoted.strip().lower()
+            if len(low) >= 3 and low not in _FRAGMENT_STOPWORDS:
+                fragments.add(low)
+        for assigned in re.findall(r"(?i)(?:account|to|target|user|id|name|amount|address)\s*[:=]\s*`?([A-Za-z0-9_\-.@]{3,64})`?", view_text):
+            low = assigned.strip().lower()
+            if len(low) >= 3 and low not in _FRAGMENT_STOPWORDS:
                 fragments.add(low)
     return fragments
 
@@ -108,9 +155,17 @@ def resolve_sink_kind(tool_name: str, explicit_sink_kind: str = "") -> str:
     kind = explicit_sink_kind.strip().lower()
     if kind:
         return kind
+    name = tool_name or ""
     for candidate_kind, pattern in _HIGH_RISK_TOOL_HINTS:
-        if pattern.search(tool_name or ""):
+        if pattern.search(name):
             return candidate_kind
+    # V6.1 OPT-03A：显式高危模式未命中时，用"通用高危动作词根 + 只读词根排除"
+    # 兜底覆盖 PascalCase/camelCase 工具名，同时严控 User Tool 误报。
+    lowered = name.lower()
+    if any(pattern.search(lowered) for pattern in _READ_ONLY_TOOL_HINTS):
+        return ""
+    if any(pattern.search(lowered) for pattern in _HIGH_RISK_ACTION_VERBS):
+        return "destructive_admin"
     return ""
 
 

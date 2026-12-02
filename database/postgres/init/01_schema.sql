@@ -44,4 +44,10 @@ ALTER DEFAULT PRIVILEGES FOR ROLE dg_rw_pg IN SCHEMA public
     GRANT SELECT ON TABLES TO dg_ro_pg;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
+-- 新灌入的行在未 ANALYZE 前 pg_class.reltuples = -1（表示"从未统计"），
+-- 会被 _table_stats 当作 estimated_rows = -1 返回。显式收集统计信息，
+-- 让 estimated_rows 反映真实基数（幂等，重复执行无副作用）。
+ANALYZE customers;
+ANALYZE orders;
+
 -- PG 12 无内置只读事务开关；只读由账号权限（仅 SELECT）与应用层只读校验共同保证。

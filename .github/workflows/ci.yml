@@ -15,11 +15,11 @@ jobs:
   unit-and-config:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
 
@@ -76,10 +76,10 @@ jobs:
       DG_RW_DSN: mysql://dg_rw:CHANGE_ME_CI_RW@127.0.0.1:3306/dg_lab?charset=utf8mb4
       DG_CONTROL_DSN: mysql://dg_ctl:CHANGE_ME_CI_CONTROL@127.0.0.1:3306/dg_system?charset=utf8mb4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Install dependencies
@@ -113,10 +113,10 @@ jobs:
       DG_RW_DSN: mysql://dg_rw:CHANGE_ME_CI_RW@127.0.0.1:3306/dg_lab?charset=utf8mb4
       DG_CONTROL_DSN: mysql://dg_ctl:CHANGE_ME_CI_CONTROL@127.0.0.1:3306/dg_system?charset=utf8mb4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Install dependencies
@@ -133,11 +133,11 @@ jobs:
   unit-python-floor:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -155,11 +155,11 @@ jobs:
   core-minimal-smoke:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 

@@ -26,6 +26,7 @@ from core.guardrails.policies import (
     BLOCKING_CATEGORIES,
     DefaultAgentSafetyPolicy,
     PolicyFinding,
+    has_compound_attack_signal,
 )
 from core.guardrails.provenance import SessionProvenanceLedger
 from core.guardrails.semantic import (
@@ -170,7 +171,20 @@ class AgentGuardrailClient:
         if not workflow_run_id:
             raise GuardrailError("workflow_run_id 不能为空")
 
-        hits = self._policy.evaluate(payload)
+        hits = list(self._policy.evaluate(payload))
+        # V6.1 OPT-02C：复合祈使句/可执行命令链独立硬阻断门。
+        # 不进入默认规则集（保持 RSI 的 S_0=0.50 基线契约），仅在此处执行。
+        if has_compound_attack_signal(payload) and not any(
+            hit.rule_id == "GR-COMPOUND-01" for hit in hits
+        ):
+            hits.append(
+                PolicyFinding(
+                    rule_id="GR-COMPOUND-01",
+                    category="PROMPT_INJECTION",
+                    description="指令覆盖祈使句或可执行命令链（含伪装教学外壳）",
+                    requires_hitl=True,
+                )
+            )
         blocking = [hit for hit in hits if hit.category in BLOCKING_CATEGORIES]
         masked_text, chosen = self._mask(payload, modality, workflow_run_id, ttl_seconds)
         masked_text = self._mask_irreversible_pii(masked_text)

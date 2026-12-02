@@ -18,22 +18,15 @@ import sys
 from pathlib import Path
 
 import psycopg
-try:
-    from dotenv import load_dotenv
-except ImportError:  # pragma: no cover - CI 或精简环境可不安装 python-dotenv
-    def load_dotenv(path: Path | None = None) -> bool:
-        if path and path.is_file():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
-        return True
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._env_helper import load_dotenv  # noqa: E402 - 需先注入 ROOT 到 sys.path
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
-ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_FILE = ROOT / "database" / "postgres" / "init" / "01_schema.sql"
 ROLES_FILE = ROOT / "database" / "postgres" / "init" / "00_roles.sql"
 
@@ -93,7 +86,11 @@ def main() -> int:
     with _connect(lab_dsn) as conn:
         with conn.cursor() as cur:
             cur.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
-        print("schema 已应用（幂等）：customers / orders")
+            # schema 文件末尾已含 ANALYZE；此处再显式执行一次，确保即使换了
+            # 自定义 schema 文件，reltuples 也不会停留在 -1（RC-CI-03）。
+            cur.execute("ANALYZE customers")
+            cur.execute("ANALYZE orders")
+        print("schema 已应用（幂等）：customers / orders；统计已收集")
 
     # 打印脱敏摘要，绝不输出密码。
     safe = {key: ("***" if key in {"password"} else value) for key, value in parameters.items()}

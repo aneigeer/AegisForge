@@ -20,9 +20,12 @@ import sys
 from pathlib import Path
 
 import pymysql
-from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._env_helper import load_dotenv  # noqa: E402 - 需先注入 ROOT 到 sys.path
 SCHEMA_FILE = ROOT / "database" / "mysql" / "init" / "01_schema.sql"
 
 RO_GRANTS = [

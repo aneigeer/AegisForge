@@ -61,10 +61,12 @@ from core.errors import (
 from core.execution.reconciler import Reconciler
 from core.execution.step_records import StepPrepared, StepRecordRepository
 from core.memory.models import (
+    Confirmation,
     KnowledgeEntry,
     KnowledgeStatus,
     MemoryKind,
     ValidationLevel,
+    content_digest,
 )
 from core.models.adapters.fake import FakeModelAdapter
 from core.models.gateway import ModelGateway
@@ -702,6 +704,12 @@ def check_knowledge_indexable_gate() -> bool:
         content={"title": "W12 未审核知识（不得索引）"},
         redaction_version="redaction-v2",
     )
+    reviewed_content = {"title": "W12 已审核知识"}
+    reviewed_digest = content_digest(reviewed_content)
+    # P3-T1 起 is_indexable 额外要求 is_multi_confirmed（两级确认 + 两名不同确认人 +
+    # 摘要一致）。旧的 reviewed 夹具未带 confirmations，导致正向断言恒为 False，
+    # 判别式 gate 退化为"永远不可索引"（RC-CI-02 的隐藏后续失败）。补齐两级确认
+    # 让 gate 真正能区分已审核/未审核，不降低任何安全门槛。
     reviewed = KnowledgeEntry(
         knowledge_id="kb_w12_reviewed",
         revision=1,
@@ -715,8 +723,23 @@ def check_knowledge_indexable_gate() -> bool:
         effective_from="2020-01-01T00:00:00+00:00",
         effective_until="2099-12-31T00:00:00+00:00",
         source_license="internal-w12",
-        content={"title": "W12 已审核知识"},
+        content=reviewed_content,
         redaction_version="redaction-v2",
+        confirmations=(
+            Confirmation(
+                stage=1,
+                confirmed_by="user_w12_reviewer_a",
+                confirmed_at="2026-11-20T00:00:00+00:00",
+                content_digest=reviewed_digest,
+            ),
+            Confirmation(
+                stage=2,
+                confirmed_by="user_w12_reviewer_b",
+                confirmed_at="2026-11-20T01:00:00+00:00",
+                content_digest=reviewed_digest,
+            ),
+        ),
+        content_digest=reviewed_digest,
     )
     return unreviewed.is_indexable is False and reviewed.is_indexable is True
 

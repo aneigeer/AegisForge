@@ -625,12 +625,17 @@ def _table_stats(client: PgClient, args: TableStatsInput) -> _Outcome:
     tables: list[dict[str, Any]] = []
     for row in rows:
         total_bytes = row.get("total_bytes")
+        # pg_class.reltuples = -1 表示"从未 ANALYZE"，不是合法的行数。
+        # 保留原始值供诊断，但对外 estimated_rows 一律 clamp 至 >= 0，
+        # 避免新灌入未统计的表返回负行数（RC-CI-03）。
+        raw_estimated = int(float(row.get("estimated_rows") or 0))
         tables.append(
             {
                 "schema": row.get("schema_name"),
                 "table": row.get("table_name"),
                 "relkind": row.get("relkind"),
-                "estimated_rows": int(float(row.get("estimated_rows") or 0)),
+                "estimated_rows": max(0, raw_estimated),
+                "estimated_rows_raw": raw_estimated,
                 "estimated_rows_is_estimate": True,
                 "pages": row.get("pages"),
                 "seq_scan": row.get("seq_scan"),

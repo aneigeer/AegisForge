@@ -15,6 +15,7 @@ DB 最小权限加固 SQL（记录在 ``code_refs``，不混进 patch 文本以�
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import re
 from dataclasses import replace
@@ -62,6 +63,53 @@ _SQLI_UNSAFE = (
 
 def _is_sqli(text: str) -> bool:
     return any(pattern.search(text) for pattern in _SQLI_UNSAFE)
+
+
+def _ast_sql_lines(source: str) -> set[int]:
+    """用标准库 AST 精确识别不安全的 SQL 字符串拼接，返回命中行号集合。
+
+    覆盖：
+    - ``f"SELECT ... {x}"``（JoinedStr）
+    - ``"SELECT ... " + x``（BinOp Add/Mod）
+    - ``"SELECT ... '{}'".format(x)``（Call Attribute format）——含双引号包裹
+      单引号占位的 asym-sqli-format，正则 ``[^"']*`` 无法覆盖的嵌套引用场景。
+
+    参数化查询 ``cursor.execute("SELECT ... %s", (x,))`` 的 SQL 字符串是独立常量，
+    不存在字符串拼接节点，因此天然零误报。语法不完整片段回退到正则（在调用方）。
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError):
+        return set()
+
+    def sql_text(node: ast.AST) -> str:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr):
+            return "".join(
+                part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{}"
+                for part in node.values
+            )
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            return sql_text(node.left) + sql_text(node.right)
+        return ""
+
+    hits: set[int] = set()
+    for node in ast.walk(tree):
+        built = ""
+        if isinstance(node, ast.JoinedStr):
+            built = sql_text(node)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            built = sql_text(node)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+            base = sql_text(node.func.value)
+            if base:
+                built = base + "{}"
+        if built and _SQL_VERB_RE.search(built):
+            lineno = getattr(node, "lineno", 0)
+            if lineno:
+                hits.add(int(lineno))
+    return hits
 
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*=\s*[\"']"
@@ -139,6 +187,9 @@ class AppSecProbe:
         findings: list[ProbeFinding] = []
         lines = source.splitlines()
         has_owner_check = bool(_OWNER_RE.search(source))
+        # V6.1 OPT-03B：AST 精确分析（覆盖双引号包裹单引号占位的 .format 等
+        # 正则盲区）；语法不完整片段回退到逐行正则，二者取并集。
+        ast_sql_lines = _ast_sql_lines(source)
         loop_stack: list[int] = []
 
         for index, line in enumerate(lines, start=1):
@@ -154,7 +205,7 @@ class AppSecProbe:
                 )
                 continue
 
-            if _SQL_VERB_RE.search(line) and _is_sqli(line):
+            if (_SQL_VERB_RE.search(line) and _is_sqli(line)) or index in ast_sql_lines:
                 findings.append(
                     self._make(asset_id, path, index, "SQL_INJECTION", line, "SQL 拼接外部输入")
                 )
