@@ -30,6 +30,14 @@ _MASTER = "integration-master-key-0123456789"
 @pytest.fixture()
 def byok_env(monkeypatch):
     monkeypatch.setenv("DG_SECRET_MASTER_KEY", _MASTER)
+    # API 路由构造仓库时不注入 resolver，会走生产 DNS；CI 环境无法解析
+    # api.example.com（该子域无 DNS 记录），导致合法创建请求被误判为
+    # SSRF_BLOCKED。测试固定 DNS 结果为公网 IP，消除对外部 DNS 的依赖；
+    # 生产代码与 SSRF 判定语义零变化（IP 字面量负测仍被阻断）。
+    monkeypatch.setattr(
+        "core.models.ssrf._default_resolver",
+        lambda host, port: ("93.184.216.34",),
+    )
     get_settings.cache_clear()
     yield get_settings()
     get_settings.cache_clear()

@@ -60,7 +60,8 @@ def test_readonly_account_cannot_write(pg_ro_client: PgClient) -> None:
 
 def test_wrong_password_maps_to_auth_error(settings) -> None:
     base = settings.pg_ro_pg_dsn()
-    assert base is not None
+    if base is None:
+        pytest.skip("未配置 DG_PG_RO_DSN，跳过 PostgreSQL 连接错误归一化测试")
     client = PgClient(
         replace(base, password="wrong-password"),
         database_id="lab_pg_01",
@@ -74,7 +75,8 @@ def test_wrong_password_maps_to_auth_error(settings) -> None:
 
 def test_unreachable_port_maps_to_unavailable(settings) -> None:
     base = settings.pg_ro_pg_dsn()
-    assert base is not None
+    if base is None:
+        pytest.skip("未配置 DG_PG_RO_DSN，跳过 PostgreSQL 连接错误归一化测试")
     client = PgClient(
         replace(base, port=1),
         database_id="lab_pg_01",
