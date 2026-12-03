@@ -48,6 +48,16 @@ RULES: dict[str, tuple[str, str, float]] = {
     "HARDCODED_SECRET": ("APP-SEC-01", "源码硬编码口令 / Token / AK", 8.6),
     "IDOR": ("APP-AUTHZ-01", "对象主键直查且缺少属主校验（越权）", 8.2),
     "SCA_VULN": ("APP-SCA-01", "依赖组件存在已知 CVE", 7.4),
+    # V7-02B：多层中间表示（CFG + 跨文件污点）新增类别。
+    "COMMAND_INJECTION": ("APP-CMDI-01", "命令拼接外部输入（命令注入）", 9.3),
+    "PATH_TRAVERSAL": ("APP-PATH-01", "文件路径拼接外部输入（路径穿越）", 8.1),
+    "SSTI": ("APP-SSTI-01", "模板渲染外部输入（服务端模板注入）", 8.8),
+    "UNSAFE_DESERIALIZATION": ("APP-DESER-01", "不安全反序列化外部输入", 8.9),
+    "SSRF_SINK": ("APP-SSRF-01", "出站请求目标可控（SSRF）", 8.2),
+    # V7-02C：控制流漏洞轨（鉴权上下文增强）。
+    "AUTH_BYPASS": ("APP-AUTHZ-02", "敏感路由缺少鉴权上下文", 8.0),
+    "STATE_MACHINE_BYPASS": ("APP-STATE-01", "状态机跳步（请求参数直接驱动状态）", 7.2),
+    "CONCURRENCY_RACE": ("APP-RACE-01", "条件扣减缺少并发锁保护（启发式）", 6.5),
 }
 
 _SQL_VERB_RE = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
@@ -152,9 +162,47 @@ class AppSecProbe:
         if not budget.allow():
             return ProbeReport(asset.asset_id, DOMAIN_APPSEC, (), budget.snapshot(), "appsec_probe_readonly_throttled")
 
+        from core.plugins.appsec.analyzer import (
+            analyze_taint,
+            collect_auth_context,
+            detect_control_flow_issues,
+        )
+
+        asset_sources = self._sources.get(asset.asset_id, {})
         findings: list[ProbeFinding] = []
-        for path, source in self._sources.get(asset.asset_id, {}).items():
-            findings.extend(self._scan_source(asset.asset_id, path, source))
+        seen: set[tuple[str, int, str]] = set()
+        for path, source in asset_sources.items():
+            for finding in self._scan_source(asset.asset_id, path, source):
+                findings.append(finding)
+                seen.add((path, self._line_from_location(finding.location), finding.category))
+
+        # V7-02B：AST + CFG + 跨文件污点分析（与行级规则按 path/line/category 去重）。
+        auth_context = collect_auth_context(asset_sources)
+        for taint in analyze_taint(asset_sources, auth_context=auth_context):
+            key = (taint.path, taint.line, taint.category)
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(
+                self._taint_finding(asset.asset_id, taint.path, taint.line, taint.category, taint.evidence, taint.auth_context)
+            )
+        # V7-02C：控制流漏洞轨（认证绕过 / 状态机跳步 / 并发竞态）。
+        for issue in detect_control_flow_issues(asset_sources, auth_context=auth_context):
+            key = (issue.path, issue.line, issue.category)
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(
+                self._taint_finding(
+                    asset.asset_id,
+                    issue.path,
+                    issue.line,
+                    issue.category,
+                    issue.evidence,
+                    issue.auth_context,
+                    heuristic=True,
+                )
+            )
 
         for dep in self._dependencies.get(asset.asset_id, []):
             cve = str(dep.get("cve", "")).strip()
@@ -164,6 +212,10 @@ class AppSecProbe:
             name = str(dep.get("name", "unknown"))
             version = str(dep.get("version", "?"))
             fixed = str(dep.get("fixed_version", "latest-safe"))
+            reachable = bool(dep.get("sca_reachable"))
+            tags = ("appsec", "sca", cve.lower()) + (
+                ("sca_reachable",) if reachable else ("sca_unreachable",)
+            )
             findings.append(
                 ProbeFinding(
                     finding_id=f"APP-{asset.asset_id[:6].upper()}-SCA-{name}".replace(".", "-"),
@@ -172,21 +224,69 @@ class AppSecProbe:
                     category="SCA_VULN",
                     rule_id=rule_id,
                     title=f"依赖 {name}=={version} 命中 {cve}",
-                    evidence=f"{name}=={version} -> {cve}; fixed in {fixed}",
+                    evidence=(
+                        f"{name}=={version} -> {cve}; fixed in {fixed}; "
+                        f"sca_reachable={'true' if reachable else 'false'}"
+                    ),
                     base_cvss=cvss,
                     cve_id=cve,
                     location=f"pkg://{name}@{version}",
-                    tags=("appsec", "sca", cve.lower()),
+                    tags=tags,
                 )
             )
 
         return ProbeReport(asset.asset_id, DOMAIN_APPSEC, tuple(findings), budget.snapshot(), "appsec_probe_readonly")
 
+    @staticmethod
+    def _line_from_location(location: str) -> int:
+        try:
+            return int(location.rsplit("#L", 1)[-1])
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _taint_finding(
+        asset_id: str,
+        path: str,
+        line: int,
+        category: str,
+        evidence: str,
+        auth_context: tuple[str, ...] = (),
+        *,
+        heuristic: bool = False,
+    ) -> ProbeFinding:
+        rule_id, title, cvss = RULES[category]
+        tags = ("appsec", category.lower(), "taint")
+        if auth_context:
+            tags = tags + ("auth_context",)
+        if heuristic:
+            tags = tags + ("heuristic",)
+        return ProbeFinding(
+            finding_id=f"APP-{asset_id[:6].upper()}-{category}-{path.replace('/', '-')}-{line:03d}",
+            asset_id=asset_id,
+            domain=DOMAIN_APPSEC,
+            category=category,
+            rule_id=rule_id,
+            title=f"{path}:{line} {title}",
+            evidence=f"{evidence}; auth_context={','.join(auth_context) if auth_context else 'none'}",
+            base_cvss=cvss,
+            location=f"file://{path}#L{line}",
+            tags=tags,
+        )
+
     # -- 内部 ----------------------------------------------------------
     def _scan_source(self, asset_id: str, path: str, source: str) -> list[ProbeFinding]:
         findings: list[ProbeFinding] = []
         lines = source.splitlines()
-        has_owner_check = bool(_OWNER_RE.search(source))
+        # V7-02C：显式鉴权上下文（Depends(get_principal)/ensure_permission/装饰器）
+        # 视同属主校验存在，抑制忽略上层中间件导致的 IDOR 误报。
+        auth_suppresses_idor = bool(
+            re.search(
+                r"(?i)(Depends\(\s*get_principal|ensure_permission\(|require_auth|login_required|jwt_required|permission_required)",
+                source,
+            )
+        )
+        has_owner_check = bool(_OWNER_RE.search(source)) or auth_suppresses_idor
         # V6.1 OPT-03B：AST 精确分析（覆盖双引号包裹单引号占位的 .format 等
         # 正则盲区）；语法不完整片段回退到逐行正则，二者取并集。
         ast_sql_lines = _ast_sql_lines(source)

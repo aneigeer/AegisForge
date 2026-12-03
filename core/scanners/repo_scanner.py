@@ -41,6 +41,15 @@ from core.plugins.contracts import (
 )
 from core.plugins.k8s.plugin import K8sPlugin
 from core.plugins.registry import DomainPluginRegistry
+from core.scanners.attack_surface import (
+    ThreatModelManifest,
+    build_cyclonedx_sbom,
+    build_threat_model,
+    evaluate_sca_reachability,
+    is_dockerfile,
+    load_advisory_db,
+    resolve_advisory,
+)
 
 #: 默认排除目录（与规范一致，另补 ``.pytest_cache`` / ``.mypy_cache`` / egg-info 噪声目录）。
 EXCLUDED_DIRS: frozenset[str] = frozenset(
@@ -130,12 +139,13 @@ class RepoScanConfig:
 
 @dataclass(frozen=True)
 class RepoInventory:
-    """扫描输入清单：源码 / 依赖 / K8s Manifest / 被跳过文件。"""
+    """扫描输入清单：源码 / 依赖 / K8s Manifest / Dockerfile / 被跳过文件。"""
 
     asset_id: str
     sources: dict[str, str] = field(default_factory=dict)
     dependencies: list[dict[str, Any]] = field(default_factory=list)
     k8s_manifests: dict[str, str] = field(default_factory=dict)
+    dockerfiles: dict[str, str] = field(default_factory=dict)
     skipped_files: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -146,6 +156,7 @@ class RepoInventory:
             "source_count": len(self.sources),
             "dependency_count": len(self.dependencies),
             "k8s_manifest_count": len(self.k8s_manifests),
+            "dockerfile_count": len(self.dockerfiles),
             "skipped_files": list(self.skipped_files),
             "warnings": list(self.warnings),
         }
@@ -153,7 +164,7 @@ class RepoInventory:
 
 @dataclass(frozen=True)
 class RepoScanResult:
-    """扫描结果：统一 ProbeFinding 列表 + 采集清单 + 可观测元数据。"""
+    """扫描结果：统一 ProbeFinding 列表 + 采集清单 + 威胁模型 + SBOM + 可观测元数据。"""
 
     asset_id: str
     findings: tuple[ProbeFinding, ...]
@@ -161,6 +172,8 @@ class RepoScanResult:
     domains: tuple[str, ...] = ()
     scanned_files: int = 0
     warnings: tuple[str, ...] = ()
+    threat_model: ThreatModelManifest | None = None
+    sbom: dict[str, Any] | None = None
 
     @property
     def highest_priority(self) -> str:
@@ -185,6 +198,15 @@ class RepoScanResult:
             "scanned_files": self.scanned_files,
             "skipped_files": list(self.inventory.skipped_files),
             "warnings": list(self.warnings),
+            "threat_model": self.threat_model.summary() if self.threat_model else None,
+            "sbom": {
+                "bomFormat": self.sbom.get("bomFormat"),
+                "specVersion": self.sbom.get("specVersion"),
+                "component_count": len(self.sbom.get("components") or []),
+                "vulnerability_count": len(self.sbom.get("vulnerabilities") or []),
+            }
+            if self.sbom
+            else None,
             "findings": [finding.public_view() for finding in self.findings],
         }
 
@@ -453,8 +475,13 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
     sources: dict[str, str] = {}
     dependencies: list[dict[str, Any]] = []
     k8s_manifests: dict[str, str] = {}
+    dockerfiles: dict[str, str] = {}
     skipped: list[str] = []
     warnings: list[str] = []
+
+    # V7-02A：加载外部离线公告索引（DG_ADVISORY_DB_PATH），无网回退内置种子表。
+    advisory_index, advisory_warnings = load_advisory_db(seed=OFFLINE_ADVISORIES)
+    warnings.extend(advisory_warnings)
 
     allowlist: set[str] | None = None
     if config.changed_only:
@@ -476,7 +503,8 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
         is_code = suffix in CODE_EXTENSIONS
         is_yaml = suffix in YAML_EXTENSIONS
         is_dep = _is_dependency_file(path.name)
-        if not (is_code or is_yaml or is_dep):
+        is_docker = is_dockerfile(path.name)
+        if not (is_code or is_yaml or is_dep or is_docker):
             continue
 
         if accepted >= config.max_files:
@@ -500,6 +528,8 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
                 dependencies.extend(_parse_package_json_text(text))
             else:
                 dependencies.extend(_parse_requirements_text(text, source=rel))
+        elif is_docker:
+            dockerfiles[rel] = text
         elif is_yaml and _is_k8s_manifest(text):
             k8s_manifests[rel] = text
 
@@ -510,11 +540,30 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
     return RepoInventory(
         asset_id=asset_id,
         sources=sources,
-        dependencies=_dedupe_dependencies(dependencies),
+        dependencies=_enrich_dependencies(_dedupe_dependencies(dependencies), advisory_index),
         k8s_manifests=k8s_manifests,
+        dockerfiles=dockerfiles,
         skipped_files=skipped,
         warnings=warnings,
     )
+
+
+def _enrich_dependencies(
+    dependencies: list[dict[str, Any]],
+    advisory_index: dict[str, dict[str, tuple[str, str]]],
+) -> list[dict[str, Any]]:
+    """用离线公告索引为精确版本依赖补充 ``cve`` / ``fixed_version``。"""
+    enriched: list[dict[str, Any]] = []
+    for dep in dependencies:
+        item = dict(dep)
+        if not str(item.get("cve", "")).strip():
+            version = str(item.get("version", ""))
+            if version and version != "*":
+                hit = resolve_advisory(str(item.get("name", "")), version, advisory_index)
+                if hit is not None:
+                    item["cve"], item["fixed_version"] = hit
+        enriched.append(item)
+    return enriched
 
 
 def parse_dependency_line(line: str) -> dict[str, Any] | None:
@@ -563,12 +612,22 @@ def scan_repository(
     *,
     plugins: DomainPluginRegistry | None = None,
 ) -> RepoScanResult:
-    """采集 + 注入既有探针 + 产出统一 :class:`ProbeFinding` 列表。"""
+    """采集 + 注入既有探针 + 产出统一 :class:`ProbeFinding` 列表。
+
+    V7-02A：扫描前生成结构化威胁模型与 CycloneDX SBOM，并为依赖计算
+    ``sca_reachable``（源码 import/符号引用）以压降无效 CVE 噪音。
+    """
     inventory = collect_repo_inventory(config)
     asset_id = inventory.asset_id
     findings: list[ProbeFinding] = []
     domains: list[str] = []
     warnings = list(inventory.warnings)
+
+    dependencies = evaluate_sca_reachability(inventory.dependencies, inventory.sources)
+    threat_model = build_threat_model(
+        asset_id, inventory.sources, dockerfiles=inventory.dockerfiles
+    )
+    sbom = build_cyclonedx_sbom(asset_id, dependencies)
 
     app_asset = TargetAsset(
         asset_id=asset_id,
@@ -586,7 +645,7 @@ def scan_repository(
         if callable(setter_sources):
             setter_sources(asset_id, inventory.sources)
         if callable(setter_deps):
-            setter_deps(asset_id, inventory.dependencies)
+            setter_deps(asset_id, dependencies)
         report = appsec.probe().collect(app_asset, budget=ProbeBudget())
         findings.extend(report.findings)
         domains.append(DOMAIN_APPSEC)
@@ -633,6 +692,8 @@ def scan_repository(
         domains=tuple(dict.fromkeys(domains)),
         scanned_files=len(inventory.sources) + len(inventory.k8s_manifests),
         warnings=tuple(warnings),
+        threat_model=threat_model,
+        sbom=sbom,
     )
 
 

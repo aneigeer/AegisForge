@@ -29,6 +29,9 @@ db = [
     "PyMySQL>=1.0",
     "psycopg[binary]>=3.1",
 ]
+# V7-02B：多语言 SAST 后端预留接口（tree-sitter 等可选实现）。
+# 核心 .py 分析引擎仅依赖标准库；安装本 extra 不引入任何重型依赖。
+sast = []
 all = [
     "aegisforge[crypto,api,db]",
 ]
