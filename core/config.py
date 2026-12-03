@@ -61,6 +61,40 @@ class Settings(BaseSettings):
     statement_timeout_ms: int = Field(default=30_000, ge=100, le=600_000)
     max_result_rows: int = Field(default=500, ge=1, le=100_000)
 
+    # ---- V7-01A：数据库连接池与 MySQL TLS ------------------------------
+    # 默认 1 = 不池化（保持既有单连接语义）；>1 启用进程内复用池。
+    db_pool_max_size: int = Field(default=1, ge=1, le=64)
+    db_pool_idle_timeout_s: float = Field(default=300.0, gt=0, le=86_400)
+    # MySQL TLS：配置 CA 后新建连接启用证书校验（可选链校验/主机名校验）。
+    mysql_ssl_ca: str | None = None
+    mysql_ssl_verify_cert: bool = False
+    mysql_ssl_verify_identity: bool = False
+
+    # ---- V7-01B：API 网关安全中间件 ------------------------------------
+    # 允许的跨域来源（逗号分隔）；空 = 不启用 CORS（生产默认禁止跨域）。
+    cors_allowed_origins: Annotated[tuple[str, ...], NoDecode] = ()
+    # >0 时响应附带 Strict-Transport-Security（HSTS）头。
+    hsts_max_age_s: int = Field(default=0, ge=0, le=63_072_000)
+    # 每分钟每来源 IP 最大请求数（0 = 不限流）；只保护登录/审批/Agent 运行端点。
+    rate_limit_per_minute: int = Field(default=0, ge=0, le=1_000_000)
+    # /metrics 鉴权：None = 按环境（prod 必须鉴权，dev/test 向后兼容不鉴权）。
+    metrics_auth_required: bool | None = None
+    # 专属 metrics 令牌（与 Principal 二选一；不得写入源码/配置文件）。
+    metrics_token: SecretStr | None = None
+
+    @field_validator("cors_allowed_origins", mode="before")
+    @classmethod
+    def _blank_cors_origins_is_empty(cls, value: object) -> object:
+        """空串/None 视为禁用 CORS；逗号分隔字符串拆为 tuple。"""
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return ()
+            return tuple(part.strip() for part in text.split(",") if part.strip())
+        return value
+
     # ---- Model Gateway（W04）-----------------------------------------
     # fake：确定性桩适配器，用于测试与本地演示；openai_compat：OpenAI 兼容 HTTP 服务。
     model_provider: Literal["fake", "openai_compat", "disabled"] = "fake"

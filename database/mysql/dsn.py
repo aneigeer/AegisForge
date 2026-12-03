@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qs, unquote, urlparse
 
 _ALLOWED_SCHEMES = {"mysql", "mysql+pymysql"}
+_TRUTHY = {"1", "true", "yes", "on"}
 
 
 class DsnParseError(ValueError):
@@ -24,6 +25,10 @@ class MysqlDsn:
     password: str = field(repr=False)
     database: str
     charset: str = "utf8mb4"
+    # V7-01A：可选 TLS 参数（CA 证书路径与证书链/主机名校验开关）。
+    ssl_ca: str | None = None
+    ssl_verify_cert: bool = False
+    ssl_verify_identity: bool = False
 
     @property
     def redacted(self) -> str:
@@ -55,6 +60,9 @@ def parse_mysql_dsn(dsn: str) -> MysqlDsn:
 
     query = parse_qs(parsed.query)
     charset = query.get("charset", ["utf8mb4"])[0] or "utf8mb4"
+    ssl_ca = (query.get("ssl_ca", [""])[0] or "").strip() or None
+    ssl_verify_cert = (query.get("ssl_verify_cert", ["0"])[0] or "0").strip().lower() in _TRUTHY
+    ssl_verify_identity = (query.get("ssl_verify_identity", ["0"])[0] or "0").strip().lower() in _TRUTHY
 
     return MysqlDsn(
         host=parsed.hostname,
@@ -63,4 +71,7 @@ def parse_mysql_dsn(dsn: str) -> MysqlDsn:
         password=unquote(parsed.password or ""),
         database=unquote(database),
         charset=charset,
+        ssl_ca=ssl_ca,
+        ssl_verify_cert=ssl_verify_cert,
+        ssl_verify_identity=ssl_verify_identity,
     )

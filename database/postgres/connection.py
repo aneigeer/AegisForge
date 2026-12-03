@@ -24,6 +24,7 @@ from core.errors import (
     DatabaseTimeoutError,
     DatabaseUnavailableError,
 )
+from database.pool import ConnectionPool
 from database.postgres.dsn import PgDsn, parse_pg_dsn
 
 _AUTH_SQLSTATES = {"28P01", "28000"}
@@ -102,6 +103,8 @@ class PgClient:
         connect_timeout_s: float = 5.0,
         statement_timeout_ms: int = 30_000,
         max_result_rows: int = 500,
+        pool_max_size: int = 1,
+        pool_idle_timeout_s: float = 300.0,
     ) -> None:
         self._dsn = _coerce_dsn(dsn)
         self._database_id = database_id
@@ -109,6 +112,24 @@ class PgClient:
         self._connect_timeout_s = connect_timeout_s
         self._statement_timeout_ms = statement_timeout_ms
         self._max_result_rows = max_result_rows
+        # V7-01A：pool_max_size=1 保持既有单连接语义；>1 启用进程内复用池。
+        self._pool: ConnectionPool[psycopg.Connection] | None = (
+            ConnectionPool(
+                max_size=pool_max_size,
+                idle_timeout_s=pool_idle_timeout_s,
+                connect=self._connect,
+                is_healthy=self._is_conn_healthy,
+                reset=self._apply_session,
+                close=lambda conn: conn.close(),
+            )
+            if pool_max_size > 1
+            else None
+        )
+
+    def close(self) -> None:
+        """关闭池中所有空闲连接（仅池化模式有意义）。"""
+        if self._pool is not None:
+            self._pool.close_all()
 
     @property
     def database_id(self) -> str:
@@ -154,13 +175,29 @@ class PgClient:
         if self._read_only:
             conn.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
 
+    @staticmethod
+    def _is_conn_healthy(conn: psycopg.Connection) -> bool:
+        """取用前健康探测：断开/损坏的连接绝不复用。"""
+        try:
+            conn.execute("SELECT 1").fetchone()
+            return True
+        except Exception:
+            return False
+
     @contextmanager
     def connection(self) -> Iterator[psycopg.Connection]:
-        conn = self._connect()
+        if self._pool is None:
+            conn = self._connect()
+            try:
+                yield conn
+            finally:
+                conn.close()
+            return
+        pooled = self._pool.acquire()
         try:
-            yield conn
+            yield pooled
         finally:
-            conn.close()
+            self._pool.release(pooled)
 
     def ping(self) -> float:
         started = time.perf_counter()

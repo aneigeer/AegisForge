@@ -12,7 +12,7 @@
     "mode": "idle",
     "db_image_digest_note": "本地 LAB 为直连 PostgreSQL 12.18 实例，未使用容器镜像，故 db_image_digest 为 null"
   },
-  "fault_script_hash": "70c4550752789f38d53a8c184543d0e8e7b902487bf085ccf1839fe6189c9469",
+  "fault_script_hash": "860a24e6fe2791217b96b70195ebea90427e7aa602d14c8547cd677ce8158561",
   "allowed_tools": [
     "get_connection_snapshot",
     "get_transaction_metadata",

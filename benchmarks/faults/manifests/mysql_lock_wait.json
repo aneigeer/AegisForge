@@ -12,7 +12,7 @@
     "wait_timeout_s": 30,
     "db_image_digest_note": "本地 LAB 为直连 MySQL 8.0.46 实例，未使用容器镜像，故 db_image_digest 为 null"
   },
-  "fault_script_hash": "d0fc40504f222a359ec14d979ab6e55215e4d20a810947850b6f9dc9bc492f55",
+  "fault_script_hash": "084f84c8fe30ee040e73a3d9b584333334b42827b62ff1a4a187fc0f7a331635",
   "allowed_tools": [
     "get_lock_wait_edges",
     "get_lock_details",

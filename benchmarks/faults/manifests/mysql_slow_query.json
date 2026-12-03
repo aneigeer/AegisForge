@@ -12,7 +12,7 @@
     "query_profile": "no_index_aggregate",
     "db_image_digest_note": "本地 LAB 为直连 MySQL 8.0.46 实例，未使用容器镜像，故 db_image_digest 为 null"
   },
-  "fault_script_hash": "33f638e45b2f4f05923b24b7f321d958f313a4ef0b58c9ff281470118b35b3f8",
+  "fault_script_hash": "9c97fbfebbedd27d8cc892ba10ae8b1df2f26d8e833954133c15d1d1939f6adf",
   "allowed_tools": [
     "get_query_stats",
     "explain_query",

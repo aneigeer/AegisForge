@@ -74,16 +74,23 @@ def make_openai_compat_scorer(
     model: str,
     api_key_env: str = "DG_SEMANTIC_API_KEY",
     timeout_s: float = 8.0,
+    fail_score: float = 0.0,
+    on_error_action: str = "fallback",
 ) -> Callable[[str], float]:
     """构造纯标准库 urllib 的 OpenAI 兼容打分器（DeepSeek / Ollama / OpenAI）。
 
     - 从环境变量 ``api_key_env`` 读取密钥（若无则不发送 Authorization 头，兼容 Ollama）；
     - 让模型输出 JSON ``{"score": 0.0..1.0}``，结构化解析置信度；
-    - 超时/网络错误/解析失败一律 fail-safe 返回 0.0（不影响离线流程）；
+    - 超时/网络错误/解析失败默认 fail-safe 返回 ``fail_score``（默认 0.0，向后兼容）；
+      显式配置 ``fail_score=0.50`` 可触发 ``REQUIRE_HITL`` 灰区熔断；
+    - ``on_error_action="raise"`` 时向上抛出原始异常（调用方自行兜底）；
     - 绝不打印或记录密钥/响应原文。
 
     返回的函数可直接传给 :class:`LightweightSemanticClassifier` 的 ``scorer_fn``。
     """
+    if on_error_action not in ("fallback", "raise"):
+        raise ValueError("on_error_action 必须是 fallback 或 raise")
+    fail_value = min(max(float(fail_score), 0.0), 1.0)
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint = f"{endpoint}/chat/completions"
@@ -129,7 +136,9 @@ def make_openai_compat_scorer(
                 return 0.0
             return score
         except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError, TypeError, OSError):
-            return 0.0
+            if on_error_action == "raise":
+                raise
+            return fail_value
 
     return _score
 

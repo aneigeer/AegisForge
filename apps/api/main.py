@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import re
+import secrets
+import threading
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 
 from core import __version__
-from core.config import get_settings
+from core.config import Settings, get_settings
 from core.errors import ConfigError, DBGuardianError
 from core.logging import configure_logging, get_logger
 from core.tasks.repository import TaskRepository
@@ -44,6 +48,76 @@ ALERT_STARTUP_RECOVERY_FAILED = "STARTUP_RECOVERY_FAILED"
 # X-Trace-Id 只允许 ASCII 字母数字与 -_.，长度 1..64。
 _TRACE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
+# V7-01B：速率限制保护的敏感端点前缀（登录/审批/Agent 运行/任务写路径）。
+_RATE_LIMIT_PROTECTED_PREFIXES = ("/v1/auth", "/v1/approvals", "/v1/agent", "/tasks")
+# 健康检查、指标与控制台静态资源不参与限流（避免探针被误伤）。
+_RATE_LIMIT_WHITELIST_PREFIXES = ("/healthz", "/metrics", "/console")
+
+
+class SlidingWindowRateLimiter:
+    """纯标准库滑动窗口限流器（按来源 IP + 端点桶计数）。"""
+
+    def __init__(self, max_requests: int, window_s: float = 60.0) -> None:
+        self._max_requests = max(1, int(max_requests))
+        self._window_s = float(window_s)
+        self._events: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key: str, now: float | None = None) -> tuple[bool, float]:
+        """返回 (是否放行, 建议 Retry-After 秒)。"""
+        current = time.monotonic() if now is None else now
+        with self._lock:
+            if len(self._events) > 4096:
+                for stale_key in [k for k, v in self._events.items() if not v]:
+                    self._events.pop(stale_key, None)
+            bucket = self._events.get(key)
+            if bucket is None:
+                bucket = deque()
+                self._events[key] = bucket
+            while bucket and current - bucket[0] >= self._window_s:
+                bucket.popleft()
+            if len(bucket) >= self._max_requests:
+                retry_after = self._window_s - (current - bucket[0])
+                return False, max(1.0, retry_after)
+            bucket.append(current)
+            return True, 0.0
+
+
+def _is_rate_limited_path(path: str) -> bool:
+    if any(path == prefix or path.startswith(prefix + "/") for prefix in _RATE_LIMIT_WHITELIST_PREFIXES):
+        return False
+    return any(
+        path == prefix or path.startswith(prefix + "/")
+        for prefix in _RATE_LIMIT_PROTECTED_PREFIXES
+    )
+
+
+def _metrics_auth_enforced(current: Settings) -> bool:
+    """None = 按环境：prod 必须鉴权，dev/test 保持向后兼容。"""
+    if current.metrics_auth_required is not None:
+        return bool(current.metrics_auth_required)
+    return current.env == "prod"
+
+
+def _metrics_token_valid(request: Request, current: Settings) -> bool:
+    expected = current.metrics_token.get_secret_value() if current.metrics_token else ""
+    if not expected:
+        return False
+    supplied = request.headers.get("X-Metrics-Token", "")
+    return bool(supplied) and secrets.compare_digest(supplied, expected)
+
+
+def _metrics_principal_valid(request: Request, current: Settings) -> bool:
+    """复用 API 认证链验证 Bearer Principal（失败一律拒绝，不泄漏细节）。"""
+    try:
+        from apps.api.deps import get_control_client
+        from apps.api.security import get_principal
+
+        get_principal(request, get_control_client(), current)
+        return True
+    except Exception:
+        return False
+
 
 def _is_valid_trace_id(value: str) -> bool:
     """校验客户端传入的 X-Trace-Id，拒绝空值、超长与非法字符集。"""
@@ -71,6 +145,11 @@ def create_app() -> FastAPI:
                     connect_timeout_s=settings.connect_timeout_s,
                     statement_timeout_ms=settings.statement_timeout_ms,
                     max_result_rows=settings.max_result_rows,
+                    pool_max_size=settings.db_pool_max_size,
+                    pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
+                    ssl_ca=settings.mysql_ssl_ca,
+                    ssl_verify_cert=settings.mysql_ssl_verify_cert,
+                    ssl_verify_identity=settings.mysql_ssl_verify_identity,
                 )
                 service = TaskService(TaskRepository(client), build_observer_registry())
                 recovered = service.recover_unfinished_tasks(
@@ -111,6 +190,54 @@ def create_app() -> FastAPI:
         response.headers[TRACE_ID_HEADER] = trace_id
         return response
 
+    # V7-01B：轻量纯标准库速率限制（保护登录/审批/Agent 运行端点）。
+    rate_limiter: SlidingWindowRateLimiter | None = None
+    if settings is not None and settings.rate_limit_per_minute > 0:
+        rate_limiter = SlidingWindowRateLimiter(settings.rate_limit_per_minute)
+
+    @app.middleware("http")
+    async def enforce_rate_limit(request: Request, call_next):
+        if rate_limiter is not None and _is_rate_limited_path(request.url.path):
+            client_ip = request.client.host if request.client else "unknown"
+            allowed, retry_after = rate_limiter.check(
+                f"{client_ip}:{request.url.path}"
+            )
+            if not allowed:
+                from fastapi.responses import JSONResponse
+
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "rate limit exceeded"},
+                    headers={"Retry-After": str(max(1, int(retry_after)))},
+                )
+        return await call_next(request)
+
+    # V7-01B：安全响应头中间件（nosniff / 点击劫持 / Referrer / 按需 HSTS）。
+    @app.middleware("http")
+    async def attach_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if settings is not None and settings.hsts_max_age_s > 0:
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                f"max-age={settings.hsts_max_age_s}; includeSubDomains",
+            )
+        return response
+
+    # V7-01B：可配置 CORS（空 = 不启用，生产默认禁止跨域）。最后注册 → 最外层。
+    if settings is not None and settings.cors_allowed_origins:
+        from fastapi.middleware.cors import CORSMiddleware
+
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.cors_allowed_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
     @app.exception_handler(DBGuardianError)
     async def handle_dbguardian_error(request: Request, exc: DBGuardianError):
         return error_response(exc, request)
@@ -149,7 +276,16 @@ def create_app() -> FastAPI:
     from core.telemetry.metrics import METRICS
 
     @app.get("/metrics", include_in_schema=False)
-    def metrics_endpoint() -> Response:
+    def metrics_endpoint(request: Request) -> Response:
+        current = settings or get_settings()
+        if _metrics_auth_enforced(current):
+            authorized = _metrics_token_valid(request, current) or _metrics_principal_valid(
+                request, current
+            )
+            if not authorized:
+                raise HTTPException(
+                    status_code=401, detail="metrics authentication required"
+                )
         return Response(
             content=METRICS.render(),
             media_type="text/plain; version=0.0.4; charset=utf-8",
@@ -174,6 +310,11 @@ def create_app() -> FastAPI:
             read_only=True,
             connect_timeout_s=current.connect_timeout_s,
             statement_timeout_ms=current.statement_timeout_ms,
+            pool_max_size=current.db_pool_max_size,
+            pool_idle_timeout_s=current.db_pool_idle_timeout_s,
+            ssl_ca=current.mysql_ssl_ca,
+            ssl_verify_cert=current.mysql_ssl_verify_cert,
+            ssl_verify_identity=current.mysql_ssl_verify_identity,
         )
         # 仅探测连通性；数据库指纹（user/database/server_version 等）一律不回显。
         client.identity()
@@ -193,6 +334,8 @@ def create_app() -> FastAPI:
             connect_timeout_s=current.connect_timeout_s,
             statement_timeout_ms=current.statement_timeout_ms,
             max_result_rows=current.max_result_rows,
+            pool_max_size=current.db_pool_max_size,
+            pool_idle_timeout_s=current.db_pool_idle_timeout_s,
         )
         # 仅探测连通性；数据库指纹（user/database/server_version 等）一律不回显。
         client.identity()

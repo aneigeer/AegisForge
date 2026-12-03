@@ -48,6 +48,11 @@ def _client_for(
         connect_timeout_s=settings.connect_timeout_s,
         statement_timeout_ms=settings.statement_timeout_ms,
         max_result_rows=settings.max_result_rows,
+        pool_max_size=settings.db_pool_max_size,
+        pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
+        ssl_ca=settings.mysql_ssl_ca,
+        ssl_verify_cert=settings.mysql_ssl_verify_cert,
+        ssl_verify_identity=settings.mysql_ssl_verify_identity,
     )
 
 
@@ -60,6 +65,11 @@ def get_control_client() -> MysqlClient:
         connect_timeout_s=settings.connect_timeout_s,
         statement_timeout_ms=settings.statement_timeout_ms,
         max_result_rows=settings.max_result_rows,
+        pool_max_size=settings.db_pool_max_size,
+        pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
+        ssl_ca=settings.mysql_ssl_ca,
+        ssl_verify_cert=settings.mysql_ssl_verify_cert,
+        ssl_verify_identity=settings.mysql_ssl_verify_identity,
     )
 
 

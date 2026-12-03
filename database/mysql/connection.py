@@ -26,6 +26,7 @@ from core.errors import (
     DatabaseUnavailableError,
 )
 from database.mysql.dsn import MysqlDsn, parse_mysql_dsn
+from database.pool import ConnectionPool
 
 _AUTH_ERROR_CODES = {1045}
 _PERMISSION_ERROR_CODES = {1044, 1142, 1143, 1227, 1290, 1792}
@@ -102,6 +103,11 @@ class MysqlClient:
         connect_timeout_s: float = 5.0,
         statement_timeout_ms: int = 30_000,
         max_result_rows: int = 500,
+        pool_max_size: int = 1,
+        pool_idle_timeout_s: float = 300.0,
+        ssl_ca: str | None = None,
+        ssl_verify_cert: bool = False,
+        ssl_verify_identity: bool = False,
     ) -> None:
         self._dsn = _coerce_dsn(dsn)
         self._database_id = database_id
@@ -109,6 +115,31 @@ class MysqlClient:
         self._connect_timeout_s = connect_timeout_s
         self._statement_timeout_ms = statement_timeout_ms
         self._max_result_rows = max_result_rows
+        # TLS：构造参数显式开启时优先，否则回落 DSN query 参数。
+        self._ssl_ca = ssl_ca or self._dsn.ssl_ca
+        self._ssl_verify_cert = bool(ssl_verify_cert or self._dsn.ssl_verify_cert)
+        self._ssl_verify_identity = bool(
+            ssl_verify_identity or self._dsn.ssl_verify_identity
+        )
+        # V7-01A：pool_max_size=1 保持既有单连接语义（不池化）；
+        # >1 时启用进程内复用池（取用前健康探测 + 归还时会话重置）。
+        self._pool: ConnectionPool[pymysql.Connection] | None = (
+            ConnectionPool(
+                max_size=pool_max_size,
+                idle_timeout_s=pool_idle_timeout_s,
+                connect=self.connect,
+                is_healthy=self._is_conn_healthy,
+                reset=self._apply_session,
+                close=lambda conn: conn.close(),
+            )
+            if pool_max_size > 1
+            else None
+        )
+
+    def close(self) -> None:
+        """关闭池中所有空闲连接（仅池化模式有意义）。"""
+        if self._pool is not None:
+            self._pool.close_all()
 
     @property
     def database_id(self) -> str:
@@ -127,7 +158,7 @@ class MysqlClient:
         return self._dsn.redacted
 
     def _connect_params(self) -> dict[str, object]:
-        return {
+        params: dict[str, object] = {
             "host": self._dsn.host,
             "port": self._dsn.port,
             "user": self._dsn.user,
@@ -140,6 +171,25 @@ class MysqlClient:
             "read_timeout": int(max(1, self._statement_timeout_ms / 1000)),
             "write_timeout": int(max(1, self._statement_timeout_ms / 1000)),
         }
+        ssl_opts: dict[str, object] = {}
+        if self._ssl_ca:
+            ssl_opts["ca"] = self._ssl_ca
+        if self._ssl_verify_cert:
+            ssl_opts["verify_cert"] = True
+        if self._ssl_verify_identity:
+            ssl_opts["verify_identity"] = True
+        if ssl_opts:
+            params["ssl"] = ssl_opts
+        return params
+
+    @staticmethod
+    def _is_conn_healthy(conn: pymysql.Connection) -> bool:
+        """取用前健康探测：断开的连接绝不复用。"""
+        try:
+            conn.ping(reconnect=False)
+            return True
+        except Exception:
+            return False
 
     def _apply_session(self, conn: pymysql.Connection) -> None:
         with conn.cursor() as cur:
@@ -162,11 +212,18 @@ class MysqlClient:
 
     @contextmanager
     def connection(self) -> Iterator[pymysql.Connection]:
-        conn = self.connect()
+        if self._pool is None:
+            conn = self.connect()
+            try:
+                yield conn
+            finally:
+                conn.close()
+            return
+        pooled = self._pool.acquire()
         try:
-            yield conn
+            yield pooled
         finally:
-            conn.close()
+            self._pool.release(pooled)
 
     def ping(self) -> float:
         started = time.perf_counter()
