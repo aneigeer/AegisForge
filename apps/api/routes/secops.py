@@ -19,11 +19,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from apps.api.deps import get_principal
+from core.config import get_settings
+from core.logging import get_logger
 from core.plugins.appsec.plugin import AppSecPlugin
 from core.plugins.contracts import ProbeFinding, RemediationProposal, proposal_from_dict
 from core.plugins.database.plugin import DatabasePlugin
@@ -35,6 +37,10 @@ from core.plugins.sdk import CONTRACTS_VERSION, CrossStackSarifReporter, describ
 from core.security.authz import ensure_permission
 from core.security.models import Principal
 from core.security.roles import Permission
+from core.telemetry.kpi import KpiCalculator, KpiStore, load_kpi_records_from_control_client
+from database.mysql.connection import MysqlClient
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/v1/secops", tags=["secops"])
 
@@ -164,12 +170,79 @@ def list_plugins(
     }
 
 
+def _build_control_kpi_client(request: Request) -> Any | None:
+    """返回控制库只读客户端；测试/装配可经 ``app.state.kpi_control_client`` 注入。"""
+    override = getattr(request.app.state, "kpi_control_client", None)
+    if override is not None:
+        return override
+    try:
+        settings = get_settings()
+        return MysqlClient(
+            settings.control_mysql_dsn(),
+            database_id="dg_system",
+            read_only=True,
+            connect_timeout_s=settings.connect_timeout_s,
+            statement_timeout_ms=settings.statement_timeout_ms,
+            max_result_rows=settings.max_result_rows,
+            pool_max_size=settings.db_pool_max_size,
+            pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
+            ssl_ca=settings.mysql_ssl_ca,
+            ssl_verify_cert=settings.mysql_ssl_verify_cert,
+            ssl_verify_identity=settings.mysql_ssl_verify_identity,
+        )
+    except Exception as exc:  # noqa: BLE001 - 配置缺失/非法时端点必须降级而非 500
+        logger.warning(
+            "KPI 控制库配置不可用，降级为 NO_DATA",
+            extra={"alert": "KPI_CONTROL_DB_UNAVAILABLE", "error": type(exc).__name__},
+        )
+        return None
+
+
+@router.get("/kpi", include_in_schema=False)
+def get_kpi(
+    request: Request,
+    principal: Principal = Depends(get_principal),
+) -> dict[str, Any]:
+    """企业运营北极星指标：MTTR / 有效告警精确率 / 重复引入率 / 成本与 Token。
+
+    V7.0.1 HOTFIX-03：内存 store 为空时，只读聚合控制库已关闭任务（重启后仍可读）；
+    控制库不可用/查询失败时安全降级为 NO_DATA，绝不 500 阻断端点。
+    """
+    ensure_permission(principal, Permission.REPORT_READ)
+    store = getattr(request.app.state, "kpi_store", None)
+    records = store.records() if isinstance(store, KpiStore) else ()
+    source = "MEMORY"
+    if not records:
+        client = _build_control_kpi_client(request)
+        if client is None:
+            source = "UNAVAILABLE"
+        else:
+            try:
+                records = load_kpi_records_from_control_client(client)
+                source = "CONTROL_DB"
+            except Exception as exc:  # noqa: BLE001 - 只读查询失败安全降级
+                logger.warning(
+                    "KPI 控制库聚合失败，降级为 NO_DATA",
+                    extra={"alert": "KPI_CONTROL_DB_QUERY_FAILED", "error": type(exc).__name__},
+                )
+                records = ()
+                source = "UNAVAILABLE"
+    snapshot = KpiCalculator(records).snapshot()
+    return {
+        "status": "OK" if snapshot["sample_count"] else "NO_DATA",
+        "tenant_id": principal.tenant_id,
+        "source": source,
+        "kpi": snapshot,
+    }
+
+
 __all__ = [
     "FindingPayload",
     "ProposalPayload",
     "SarifExportRequest",
     "build_default_plugin_registry",
     "export_sarif",
+    "get_kpi",
     "list_plugins",
     "router",
 ]

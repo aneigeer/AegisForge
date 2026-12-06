@@ -28,7 +28,7 @@ from core.plugins.appsec.plugin import AppSecPlugin
 from core.plugins.contracts import DOMAIN_APPSEC, DOMAIN_K8S, ProbeFinding, RemediationProposal, TargetAsset
 from core.plugins.k8s.plugin import K8sPlugin
 from core.plugins.registry import DomainPluginRegistry
-from core.plugins.sdk import CrossStackSarifReporter
+from core.plugins.sdk import CrossStackSarifReporter, finding_fingerprint
 from core.privacy_gateway.multimodal import MODALITY_CODE, MODALITY_TEXT, MODALITY_YAML, MultimodalPrivacyGateway
 from core.scanners.repo_scanner import (
     RepoScanConfig,
@@ -83,6 +83,8 @@ class GateOutcome:
     warnings: tuple[str, ...] = ()
     skipped_files: tuple[str, ...] = ()
     masked_evidence_count: int = 0
+    baseline_filtered_count: int = 0
+    new_finding_count: int = 0
     scan: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -100,6 +102,8 @@ class GateOutcome:
             "markdown_summary_path": self.markdown_path,
             "sandbox_failures": list(self.sandbox_failures),
             "masked_evidence_count": self.masked_evidence_count,
+            "baseline_filtered_count": self.baseline_filtered_count,
+            "new_finding_count": self.new_finding_count,
             "warnings": list(self.warnings),
             "skipped_files": list(self.skipped_files),
             "scan": dict(self.scan),
@@ -311,12 +315,56 @@ def _run_agent_orchestration(
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
+def load_baseline_fingerprints(path: Path) -> set[str]:
+    """读取基线 SARIF 的稳定漏洞指纹（仅用于 PR 增量去重，不改变扫描本身）。"""
+
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GateArgumentError(f"无法读取基线 SARIF: {path}") from exc
+    if not isinstance(payload, dict):
+        raise GateArgumentError(f"基线 SARIF 必须是 JSON 对象: {path}")
+    fingerprints: set[str] = set()
+    for run in payload.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        for result in run.get("results") or []:
+            if not isinstance(result, dict):
+                continue
+            partial = result.get("partialFingerprints") or {}
+            props = result.get("properties") or {}
+            fingerprint = partial.get("aegisforge/v1") or props.get("fingerprint")
+            if fingerprint:
+                fingerprints.add(str(fingerprint))
+                continue
+            # 兼容旧版 SARIF：按 ruleId + 物理位置 + domain/assetId 重算。
+            locations = result.get("locations") or []
+            physical = (locations[0].get("physicalLocation") if locations else {}) or {}
+            artifact = physical.get("artifactLocation") or {}
+            region = physical.get("region") or {}
+            uri = str(artifact.get("uri") or "")
+            line = region.get("startLine")
+            location = f"file://{uri}" + (f"#L{line}" if line else "")
+            material = "|".join(
+                (
+                    str(props.get("domain") or ""),
+                    str(result.get("ruleId") or ""),
+                    str(props.get("assetId") or ""),
+                    location,
+                )
+            )
+            fingerprints.add(hashlib.sha256(material.encode("utf-8")).hexdigest())
+    return fingerprints
+
+
 def run_gate(
     *,
     repo_root: Path,
     fail_on: str = "P0",
     changed_only: bool = False,
     base_ref: str | None = None,
+    include_tests: bool = False,
+    baseline_sarif: Path | None = None,
     sarif_out: Path | None = None,
     patch_out: Path | None = None,
     markdown_summary: Path | None = None,
@@ -344,8 +392,20 @@ def run_gate(
         repo_root=root,
         changed_only=changed_only,
         base_ref=base_ref,
+        include_tests=include_tests,
     )
     result = scan_repository(config, plugins=registry)
+    baseline_fingerprints = (
+        load_baseline_fingerprints(Path(baseline_sarif))
+        if baseline_sarif is not None
+        else set()
+    )
+    effective_findings = [
+        finding
+        for finding in result.findings
+        if finding_fingerprint(finding) not in baseline_fingerprints
+    ]
+    baseline_filtered_count = len(result.findings) - len(effective_findings)
     workflow_run_id = "gate-" + hashlib.sha256(
         f"{root}:{result.asset_id}:{len(result.findings)}".encode("utf-8")
     ).hexdigest()[:12]
@@ -405,8 +465,12 @@ def run_gate(
             with_patch_verifier=run_sandbox_tests,
         )
 
-    highest = result.highest_priority
-    blocked = bool(result.findings) and threshold != "none" and PRIORITY_RANK.get(
+    highest = min(
+        (priority_from_cvss(item.base_cvss) for item in effective_findings),
+        key=lambda level: PRIORITY_RANK.get(level, 99),
+        default="P3",
+    )
+    blocked = bool(effective_findings) and threshold != "none" and PRIORITY_RANK.get(
         highest, 99
     ) <= PRIORITY_RANK.get(threshold, -1)
     if sandbox_failures:
@@ -428,6 +492,8 @@ def run_gate(
                 "verdict": verdict,
                 "highestPriority": highest,
                 "maskedEvidenceCount": len(masked),
+                "baselineFilteredCount": baseline_filtered_count,
+                "newFindingCount": len(effective_findings),
                 "sandboxFailures": sandbox_failures,
             },
         )
@@ -470,6 +536,11 @@ def run_gate(
     scan_summary = result.to_summary()
     scan_summary["sandbox"] = sandbox_notes
     scan_summary["orchestration"] = orchestration
+    scan_summary["baseline"] = {
+        "source": str(baseline_sarif) if baseline_sarif is not None else "",
+        "filtered": baseline_filtered_count,
+        "new_findings": len(effective_findings),
+    }
     return GateOutcome(
         exit_code=exit_code,
         verdict=verdict,
@@ -485,6 +556,8 @@ def run_gate(
         warnings=tuple(result.warnings) + tuple(mask_warnings),
         skipped_files=tuple(result.inventory.skipped_files),
         masked_evidence_count=len(masked),
+        baseline_filtered_count=baseline_filtered_count,
+        new_finding_count=len(effective_findings),
         scan=scan_summary,
     )
 
@@ -503,6 +576,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", default=".", help="目标仓库根目录（默认当前目录）")
     parser.add_argument("--changed-only", action="store_true", help="仅扫描 Git 增量变更文件")
     parser.add_argument("--base-ref", default=None, help="增量对比基线（如 origin/main），缺省对比 HEAD")
+    parser.add_argument(
+        "--include-tests",
+        action="store_true",
+        help="把测试代码也送入 AppSec 扫描（默认排除，避免测试夹具假密码/规则样例误报）",
+    )
+    parser.add_argument(
+        "--baseline-sarif",
+        default=None,
+        help="存量基线 SARIF：按稳定漏洞指纹过滤后，仅对 PR 新增漏洞阻断",
+    )
     parser.add_argument(
         "--fail-on",
         default="P0",
@@ -535,6 +618,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             fail_on=args.fail_on,
             changed_only=args.changed_only,
             base_ref=args.base_ref,
+            include_tests=args.include_tests,
+            baseline_sarif=Path(args.baseline_sarif) if args.baseline_sarif else None,
             sarif_out=Path(args.sarif_out) if args.sarif_out else None,
             patch_out=Path(args.patch_out) if args.patch_out else None,
             markdown_summary=Path(args.markdown_summary) if args.markdown_summary else None,

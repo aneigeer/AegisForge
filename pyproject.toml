@@ -32,6 +32,15 @@ db = [
 # V7-02B：多语言 SAST 后端预留接口（tree-sitter 等可选实现）。
 # 核心 .py 分析引擎仅依赖标准库；安装本 extra 不引入任何重型依赖。
 sast = []
+# V7-04：企业级可选能力（实现均为纯标准库 CLI/HTTP；extras 保留给未来 SDK 适配）。
+sandbox = []
+otel = []
+worm = []
+kms = []
+# V7-06A：分布式队列可选适配（默认 MysqlPollingQueue 仅用标准库）。
+queue = [
+    "redis>=5.0",
+]
 all = [
     "aegisforge[crypto,api,db]",
 ]
@@ -44,6 +53,7 @@ dev = [
 aegisforge = "apps.cli.demo:main"
 aegisforge-gate = "apps.cli.secops_gate:main"
 aegisforge-mcp-proxy = "apps.cli.mcp_proxy:main"
+aegisforge-kms-rotate = "apps.cli.kms_rotate:main"
 aegisforge-desktop = "apps.desktop.launcher:main"
 dbguardian-desktop = "apps.desktop.launcher:main"
 
