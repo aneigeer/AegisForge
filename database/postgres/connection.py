@@ -24,8 +24,12 @@ from core.errors import (
     DatabaseTimeoutError,
     DatabaseUnavailableError,
 )
+from core.platform.ten_modules import SqlAstAdapter
 from database.pool import ConnectionPool
 from database.postgres.dsn import PgDsn, parse_pg_dsn
+
+# V7-03C：只读探查客户端执行前的 SQL 词法护栏（拦截 DML/DDL/DCL 与多语句）。
+_READ_ONLY_SQL_GUARD = SqlAstAdapter()
 
 _AUTH_SQLSTATES = {"28P01", "28000"}
 _PERMISSION_SQLSTATES = {"42501", "2BP01", "25006"}
@@ -224,6 +228,7 @@ class PgClient:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, object]]:
+        _READ_ONLY_SQL_GUARD.assert_read_only(sql)
         limit = max_rows or self._max_result_rows
         with self.connection() as conn:
             try:

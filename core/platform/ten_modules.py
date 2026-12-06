@@ -167,6 +167,14 @@ class SqlSyntaxValidationError(ValueError):
     """模型返回的 SQL 未通过本地语法校验。"""
 
 
+class SqlReadOnlyViolation(SqlSyntaxValidationError):
+    """V7-03C：只读护栏拒绝 DML/DDL/DCL 写操作或多语句。"""
+
+
+class SqlCostLimitExceeded(ValueError):
+    """V7-03C：EXPLAIN 预估行数超过熔断上限。"""
+
+
 class MappingNotFoundError(KeyError):
     """按 workflow_run_id 未找到已持久化的脱敏映射。"""
 
@@ -187,6 +195,7 @@ _SQL_KEYWORDS: frozenset[str] = frozenset(
         "PERSIST", "SYSTEM", "RESET", "RELOAD", "CONF", "FLUSH", "IDENTIFIED", "PASSWORD",
         "FAILED_LOGIN_ATTEMPTS", "PASSWORD_LOCK_TIME", "POLICY", "STRONG", "MEDIUM", "LOW",
         "SEARCH_PATH", "SESSION_USER", "CURRENT_USER", "TRUE", "FALSE", "DEFAULT",
+        "SHOW", "EXPLAIN", "DESCRIBE", "DESC",
     }
 )
 
@@ -201,6 +210,18 @@ _SYSTEM_IDENTIFIERS: frozenset[str] = frozenset(
 
 _SQL_VERBS: frozenset[str] = frozenset(
     {"SELECT", "ALTER", "GRANT", "REVOKE", "SET", "CREATE", "DROP", "UPDATE", "INSERT", "DELETE", "TRUNCATE", "FLUSH", "SHOW"}
+)
+
+# V7-03C：只读护栏词表。首词必须属于只读语句族；任何位置出现写动词即拒绝。
+_READ_ONLY_LEADING_VERBS: frozenset[str] = frozenset(
+    {"SELECT", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "WITH", "TABLE", "VALUES"}
+)
+_WRITE_SQL_VERBS: frozenset[str] = frozenset(
+    {
+        "INSERT", "UPDATE", "DELETE", "REPLACE", "TRUNCATE", "CREATE", "ALTER",
+        "DROP", "GRANT", "REVOKE", "RENAME", "CALL", "EXECUTE", "PREPARE", "SET",
+        "FLUSH", "LOAD", "LOCK", "UNLOCK", "MERGE", "UPSERT", "COPY", "INTO",
+    }
 )
 
 _PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
@@ -338,6 +359,63 @@ class SqlAstAdapter:
     def looks_like_sql(self, text: str) -> bool:
         return bool(re.search(r"\b(?:SELECT|ALTER|GRANT|REVOKE|SET|CREATE|DROP|UPDATE|INSERT|DELETE|TRUNCATE)\b", text, re.IGNORECASE))
 
+    # -- V7-03C：只读护栏 ----------------------------------------------
+    def assert_read_only(self, sql: str) -> str:
+        """强制只读：基于 SQL 词法检查拦截一切 DML/DDL/DCL 写操作与多语句。
+
+        保守策略：语句首词必须属于只读族（SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/TABLE），
+        且任何位置出现写动词（含 DCL 的 GRANT/REVOKE）都拒绝执行。
+        返回原 SQL（通过校验），失败抛 :class:`SqlReadOnlyViolation`。
+        """
+        if not sql or not sql.strip():
+            raise SqlReadOnlyViolation("只读护栏拒绝执行：语句为空")
+        tokens = self.tokenize(sql)
+        depth = 0
+        for token in tokens:
+            if token.kind is not SqlNodeKind.PUNCTUATION:
+                continue
+            if token.text == "(":
+                depth += 1
+            elif token.text == ")":
+                depth -= 1
+                if depth < 0:
+                    raise SqlReadOnlyViolation("只读护栏拒绝执行：存在多余的右括号")
+        if depth != 0:
+            raise SqlReadOnlyViolation("只读护栏拒绝执行：括号未闭合")
+        words = [
+            (token.text.upper(), token)
+            for token in tokens
+            if re.fullmatch(r"[A-Za-z_]+", token.text)
+        ]
+        if not words:
+            raise SqlReadOnlyViolation("只读护栏拒绝执行：未识别到 SQL 语句")
+        leading = words[0][0]
+        if leading not in _READ_ONLY_LEADING_VERBS:
+            raise SqlReadOnlyViolation(
+                f"只读护栏拒绝执行：首词 {leading} 不属于只读语句族"
+            )
+        write_hits = sorted({word for word, _token in words if word in _WRITE_SQL_VERBS})
+        if write_hits:
+            raise SqlReadOnlyViolation(
+                f"只读护栏拒绝写操作：{', '.join(write_hits)}"
+            )
+        semicolons = [
+            token for token in tokens
+            if token.kind is SqlNodeKind.PUNCTUATION and token.text == ";"
+        ]
+        if len(semicolons) > 1:
+            raise SqlReadOnlyViolation("只读护栏拒绝多语句执行")
+        if semicolons:
+            last = semicolons[0]
+            trailing = [
+                token for token in tokens
+                if token.start > last.end
+                and token.kind not in (SqlNodeKind.WHITESPACE, SqlNodeKind.COMMENT)
+            ]
+            if trailing:
+                raise SqlReadOnlyViolation("只读护栏拒绝多语句执行")
+        return sql
+
     # -- 节点级替换 ----------------------------------------------------
     def redact(self, sql: str) -> tuple[str, dict[str, str]]:
         """按 AST 节点类型替换敏感标识符与敏感字面量，保留 SQL 结构与格式。"""
@@ -441,6 +519,41 @@ BRANCH_AUTO_ARCHIVE = "BRANCH_AUTO_ARCHIVE"
 # =====================================================================
 # 模块 1：工作流可视化编排引擎 (WorkflowDagEngine)
 # =====================================================================
+
+def extract_explain_max_rows(plan_payload: Any) -> int:
+    """从 EXPLAIN JSON 计划中提取最大预估行数（兼容 PG/MySQL 键名）。"""
+
+    max_rows = 0
+
+    def _walk(node: Any) -> None:
+        nonlocal max_rows
+        if isinstance(node, dict):
+            for key, value in node.items():
+                lowered = str(key).lower()
+                if lowered in {"plan rows", "plan_rows", "rows", "estimated_rows"}:
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        max_rows = max(max_rows, int(value))
+                elif isinstance(value, (dict, list, tuple)):
+                    _walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(plan_payload)
+    return max_rows
+
+
+def enforce_plan_row_limit(plan_payload: Any, max_rows: int) -> int:
+    """V7-03C：EXPLAIN 预估行数熔断。返回预估行数，超限抛异常。"""
+
+    estimated = extract_explain_max_rows(plan_payload)
+    if max_rows > 0 and estimated > max_rows:
+        raise SqlCostLimitExceeded(
+            f"EXPLAIN 预估行数 {estimated} 超过熔断上限 {max_rows}，拒绝执行高代价全表扫描"
+        )
+    return estimated
+
+
 @dataclass
 class DagNodeState:
     node_id: str

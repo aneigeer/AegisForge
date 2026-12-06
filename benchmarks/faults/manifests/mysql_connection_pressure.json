@@ -12,7 +12,7 @@
     "mode": "idle",
     "db_image_digest_note": "本地 LAB 为直连 MySQL 8.0.46 实例，未使用容器镜像，故 db_image_digest 为 null"
   },
-  "fault_script_hash": "91ecc005d3d8f33af50bdecbc63c623c23ce72f315dd73ecc828bfb309c661e7",
+  "fault_script_hash": "73bda3d9c97de81e3301f0872c471ccca7fed38072de3c9c481b8935f9dc7c86",
   "allowed_tools": [
     "get_connection_snapshot",
     "get_transaction_metadata",

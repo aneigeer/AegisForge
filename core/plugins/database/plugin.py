@@ -15,7 +15,8 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import replace
+import re
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Mapping
 
 from core.orchestrator.tool_client import ToolSpec
@@ -105,11 +106,203 @@ def _to_bundle(finding: ProbeFinding, proposal: RemediationProposal) -> Remediat
     )
 
 
-class DatabaseProbe:
-    """只读限流探测：令牌桶 + CPU 熔断，复用 M03 扫描器。"""
+_SECURITY_RULES: dict[str, tuple[str, str, float]] = {
+    "CIS_BASELINE": ("DB-CIS-01", "数据库 CIS/合规安全基线不达标", 7.0),
+    "PRIVILEGE_TOPOLOGY": ("DB-PRIV-01", "数据库权限拓扑存在过度授权/暴露", 8.2),
+    "SCHEMA_STATIC": ("DB-SCHEMA-01", "Schema/迁移脚本存在静态安全缺陷", 7.5),
+}
+_SEVERITY_CVSS: dict[str, float] = {"P0": 9.5, "P1": 8.5, "P2": 6.5, "P3": 4.0}
 
-    def __init__(self, scanner: MultiDimVulnScanner | None = None) -> None:
+
+@dataclass(frozen=True)
+class SchemaFinding:
+    """V7-03B：Schema/迁移脚本/存储过程/ORM 静态审查发现。"""
+
+    rule_id: str
+    title: str
+    severity: str
+    path: str
+    line: int
+    evidence: str
+
+
+def _create_table_blocks(text: str) -> Iterable[tuple[str, str, int]]:
+    """提取 CREATE TABLE 表名、列定义块与起始行号（括号匹配，纯标准库）。"""
+    pattern = re.compile(
+        r"(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"`]+)\s*\("
+    )
+    for match in pattern.finditer(text):
+        start = match.end()
+        depth = 1
+        index = start
+        while index < len(text) and depth > 0:
+            if text[index] == "(":
+                depth += 1
+            elif text[index] == ")":
+                depth -= 1
+            index += 1
+        yield (
+            match.group(1).strip('"`'),
+            text[start : index - 1],
+            text.count("\n", 0, match.start()) + 1,
+        )
+
+
+_PII_COLUMN_RE = re.compile(
+    r"(?i)\b(email|phone|mobile|id_card|identity|passport|address|ssn)\b"
+)
+_WEAK_HASH_RE = re.compile(r"(?i)\b(MD5|SHA1)\s*\(")
+_DYNAMIC_SQL_RE = re.compile(
+    r"(?i)(\bPREPARE\s+\w+\s+FROM\s+(?:CONCAT\s*\(|@\w+)|"
+    r"\bEXECUTE\s+IMMEDIATE\b[^;\n]*(\|\||format\s*\()|"
+    r"\bEXECUTE\s+format\s*\(|"
+    r"\bSET\s+@\w+\s*=\s*CONCAT\s*\()"
+)
+_RLS_MARKERS_RE = re.compile(
+    r"(?i)(CREATE\s+POLICY|ENABLE\s+ROW\s+LEVEL\s+SECURITY|SECURITY\s+POLICY|MASKING\s+POLICY)"
+)
+_LOCK_GUARD_RE = re.compile(r"(?i)(lock_timeout|innodb_lock_wait_timeout)")
+_WRITE_STMT_RE = re.compile(r"(?i)\b(UPDATE|ALTER\s+TABLE|DELETE\s+FROM)\b")
+_ORM_PII_RE = re.compile(
+    r"(?i)(?:(?:email|phone|mobile|id_card|identity|passport)\s*=\s*Column\s*\(|"
+    r"Column\s*\([^)]*(?:email|phone|mobile|id_card|identity|passport))"
+)
+
+
+def audit_schema_sources(sources: Mapping[str, str]) -> list[SchemaFinding]:
+    """V7-03B：扫描 .sql 迁移/存储过程与 ORM 模型，输出静态安全缺陷。"""
+    findings: list[SchemaFinding] = []
+    for path, text in sorted(sources.items()):
+        suffix = path.lower().rsplit(".", 1)[-1]
+        if suffix not in {"sql", "py"}:
+            continue
+        for match in _DYNAMIC_SQL_RE.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            findings.append(
+                SchemaFinding(
+                    "SCHEMA-DYNAMIC-SQL",
+                    "存储过程/迁移脚本动态拼接 SQL",
+                    "P1",
+                    path,
+                    line,
+                    match.group(0)[:160],
+                )
+            )
+        weak_hash = _WEAK_HASH_RE.search(text)
+        if weak_hash and re.search(r"(?i)(password|passwd|pwd)", text):
+            findings.append(
+                SchemaFinding(
+                    "SCHEMA-WEAK-HASH",
+                    "口令字段使用弱哈希（MD5/SHA1 且无盐）",
+                    "P1",
+                    path,
+                    text.count("\n", 0, weak_hash.start()) + 1,
+                    "检测到弱哈希函数与口令字段同文件",
+                )
+            )
+        if suffix == "sql":
+            for table, columns, line in _create_table_blocks(text):
+                if _PII_COLUMN_RE.search(columns) and not _RLS_MARKERS_RE.search(text):
+                    findings.append(
+                        SchemaFinding(
+                            "SCHEMA-PII-NO-RLS",
+                            "敏感 PII 表缺少 RLS/脱敏策略",
+                            "P1",
+                            path,
+                            line,
+                            f"表 {table} 含 PII 列但未启用行级安全/脱敏",
+                        )
+                    )
+            if _WRITE_STMT_RE.search(text) and not _LOCK_GUARD_RE.search(text):
+                match = _WRITE_STMT_RE.search(text)
+                findings.append(
+                    SchemaFinding(
+                        "SCHEMA-NO-LOCK-TIMEOUT",
+                        "写操作脚本缺少事务锁超时防护",
+                        "P3",
+                        path,
+                        text.count("\n", 0, match.start()) + 1,
+                        "未设置 lock_timeout/innodb_lock_wait_timeout",
+                    )
+                )
+        if suffix == "py" and _ORM_PII_RE.search(text) and not re.search(
+            r"(?i)(masked|redact|encrypt)", text
+        ):
+            match = _ORM_PII_RE.search(text)
+            findings.append(
+                SchemaFinding(
+                    "SCHEMA-ORM-PII",
+                    "ORM 模型 PII 字段缺少脱敏标记",
+                    "P2",
+                    path,
+                    text.count("\n", 0, match.start()) + 1,
+                    match.group(0)[:120],
+                )
+            )
+    return findings
+
+
+def _security_finding_to_probe(asset: TargetAsset, item: Any) -> ProbeFinding:
+    rule_id, _default_title, default_cvss = _SECURITY_RULES.get(
+        item.category, ("DB-SEC-01", "数据库安全发现", 7.0)
+    )
+    cvss = _SEVERITY_CVSS.get(str(item.severity), default_cvss)
+    return ProbeFinding(
+        finding_id=f"DB-{asset.asset_id[:8].upper()}-{item.rule_id}",
+        asset_id=asset.asset_id,
+        domain=DOMAIN_DATABASE,
+        category=item.category,
+        rule_id=rule_id,
+        title=f"{item.title} [{item.rule_id}]",
+        evidence=item.evidence,
+        base_cvss=cvss,
+        location=f"db://{asset.asset_id}#{item.rule_id}",
+        tags=("database", item.category.lower(), item.rule_id.lower()),
+    )
+
+
+def _schema_finding_to_probe(asset: TargetAsset, item: SchemaFinding) -> ProbeFinding:
+    rule_id, _default_title, default_cvss = _SECURITY_RULES["SCHEMA_STATIC"]
+    cvss = _SEVERITY_CVSS.get(item.severity, default_cvss)
+    return ProbeFinding(
+        finding_id=(
+            f"DB-{asset.asset_id[:8].upper()}-{item.rule_id}-"
+            f"{item.path.replace('/', '-')}-{item.line:03d}"
+        ),
+        asset_id=asset.asset_id,
+        domain=DOMAIN_DATABASE,
+        category="SCHEMA_STATIC",
+        rule_id=rule_id,
+        title=f"{item.title} [{item.rule_id}]",
+        evidence=item.evidence,
+        base_cvss=cvss,
+        location=f"file://{item.path}#L{item.line}",
+        tags=("database", "schema_static", item.rule_id.lower()),
+    )
+
+
+class DatabaseProbe:
+    """只读限流探测：令牌桶 + CPU 熔断，复用 M03 扫描器。
+
+    V7-03A/B：可注入只读元数据安全采集器（``security_collector``）并接受
+    Schema/迁移脚本静态源码快照；未注入时行为与 V2.0 完全一致（向后兼容）。
+    """
+
+    def __init__(
+        self,
+        scanner: MultiDimVulnScanner | None = None,
+        *,
+        security_collector: Callable[[str], Any] | None = None,
+    ) -> None:
         self._scanner = scanner or MultiDimVulnScanner()
+        self._security_collector = security_collector
+        self._schema_sources: dict[str, dict[str, str]] = {}
+
+    def set_security_collector(self, collector: Callable[[str], Any] | None) -> None:
+        self._security_collector = collector
+
+    def set_schema_sources(self, asset_id: str, sources: Mapping[str, str]) -> None:
+        self._schema_sources[asset_id] = dict(sources)
 
     def domain_id(self) -> str:
         return DOMAIN_DATABASE
@@ -126,11 +319,20 @@ class DatabaseProbe:
             )
         record = _to_asset_record(asset)
         raw = self._scanner.scan_assets([record], cpu_delta_pct=0.0)
-        findings = tuple(_to_probe_finding(item, asset) for item in raw)
+        findings: list[ProbeFinding] = [_to_probe_finding(item, asset) for item in raw]
+        if self._security_collector is not None:
+            report = self._security_collector(asset.asset_id)
+            findings.extend(
+                _security_finding_to_probe(asset, item) for item in report.findings
+            )
+        findings.extend(
+            _schema_finding_to_probe(asset, item)
+            for item in audit_schema_sources(self._schema_sources.get(asset.asset_id, {}))
+        )
         return ProbeReport(
             asset_id=asset.asset_id,
             domain=DOMAIN_DATABASE,
-            findings=findings,
+            findings=tuple(findings),
             budget=budget.snapshot(),
             probe_tool="database_probe_readonly",
         )
@@ -224,6 +426,9 @@ class DatabaseHarness:
         if lease is not None:
             logs.append(
                 f"Unified Sandbox Manager 租约: {lease['lease_id']} ({lease['mode']}, ttl={lease['ttl_sec']}s)"
+            )
+            logs.append(
+                f"沙箱运行时: {lease.get('sandbox_runtime_verified', 'NOT_VERIFIED')}"
             )
 
         # 回滚未就绪：直接拒绝进入沙箱（V2.0 模块 5/6 的强制约束）
@@ -391,8 +596,9 @@ class DatabasePlugin:
         sql_ast: SqlAstAdapter | None = None,
         sandbox: Any | None = None,
         draft_provider: Callable[[ProbeFinding, TargetAsset, int, tuple[str, ...]], RemediationProposal] | None = None,
+        security_collector: Callable[[str], Any] | None = None,
     ) -> None:
-        self._probe = DatabaseProbe(scanner)
+        self._probe = DatabaseProbe(scanner, security_collector=security_collector)
         self._masker = DatabaseMasker(sql_ast)
         self._harness = DatabaseHarness(verifier, sandbox)
         self._executor = DatabaseExecutor()

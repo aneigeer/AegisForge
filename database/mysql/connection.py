@@ -25,8 +25,12 @@ from core.errors import (
     DatabaseTimeoutError,
     DatabaseUnavailableError,
 )
+from core.platform.ten_modules import SqlAstAdapter
 from database.mysql.dsn import MysqlDsn, parse_mysql_dsn
 from database.pool import ConnectionPool
+
+# V7-03C：只读探查客户端执行前的 SQL 词法护栏（拦截 DML/DDL/DCL 与多语句）。
+_READ_ONLY_SQL_GUARD = SqlAstAdapter()
 
 _AUTH_ERROR_CODES = {1045}
 _PERMISSION_ERROR_CODES = {1044, 1142, 1143, 1227, 1290, 1792}
@@ -254,6 +258,7 @@ class MysqlClient:
         max_rows: int | None = None,
     ) -> list[dict[str, object]]:
         """执行只读查询并限制返回行数。"""
+        _READ_ONLY_SQL_GUARD.assert_read_only(sql)
         limit = max_rows or self._max_result_rows
         with self.connection() as conn:
             try:

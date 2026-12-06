@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from core.errors import DBGuardianError, ErrorCode
+from core.platform.ten_modules import SqlCostLimitExceeded, enforce_plan_row_limit
 from core.tools.contracts import ToolDefinition, ToolError, ToolResult, ToolSource, ToolStatus
 from database.postgres.capabilities import detect_pg_capabilities
 from database.postgres.connection import PgClient
@@ -28,6 +30,8 @@ ADAPTER_VERSION = "1.0"
 INTERNAL_CAPABILITIES_TOOL = "get_capabilities"
 MAX_PLAN_CHARS = 50_000
 MAX_QUERY_SUMMARY_CHARS = 200
+# V7-03C：EXPLAIN 预估行数熔断上限（0 = 关闭熔断；默认 100 万行）。
+MAX_EXPLAIN_PLAN_ROWS = int(os.environ.get("DG_EXPLAIN_MAX_ROWS", "1000000"))
 
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 
@@ -573,6 +577,21 @@ def _explain_query(client: PgClient, args: ExplainQueryInput) -> _Outcome:
     if not rows:
         return _internal_error("EXPLAIN 未返回计划")
     plan = rows[0].get("QUERY PLAN")
+    # V7-03C：全表扫描代价熔断——EXPLAIN 预估行数超过上限时拒绝返回并标记错误。
+    try:
+        estimated_rows = enforce_plan_row_limit(
+            plan if isinstance(plan, (list, dict)) else rows,
+            MAX_EXPLAIN_PLAN_ROWS,
+        )
+    except SqlCostLimitExceeded as exc:
+        return _Outcome(
+            status=ToolStatus.ERROR,
+            error=ToolError(
+                code="QUERY_COST_EXCEEDED",
+                message=str(exc),
+                details={"max_explain_plan_rows": MAX_EXPLAIN_PLAN_ROWS},
+            ),
+        )
     plan_text = json.dumps(_jsonable(plan), ensure_ascii=False)
     plan_bytes = len(plan_text.encode("utf-8"))
     if len(plan_text) > MAX_PLAN_CHARS:
@@ -583,12 +602,18 @@ def _explain_query(client: PgClient, args: ExplainQueryInput) -> _Outcome:
                 "plan_truncated": True,
                 "plan_is_complete_json": False,
                 "plan_bytes": plan_bytes,
+                "estimated_max_rows": estimated_rows,
             },
             warnings=[f"执行计划超过 {MAX_PLAN_CHARS} 字符，已截断；plan 文本不是完整 JSON"],
             truncated=True,
         )
     return _Outcome(
-        data={"plan": plan, "plan_truncated": False, "plan_bytes": plan_bytes},
+        data={
+            "plan": plan,
+            "plan_truncated": False,
+            "plan_bytes": plan_bytes,
+            "estimated_max_rows": estimated_rows,
+        },
     )
 
 

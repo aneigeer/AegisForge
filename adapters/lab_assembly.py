@@ -90,12 +90,13 @@ def build_lab_stack(
     ro_client: MysqlClient,
     rw_client: MysqlClient,
     base_registry: ToolRegistry | None = None,
+    archive: Any | None = None,
 ) -> dict[str, Any]:
     """装配一套完整的 LAB 执行栈（审批 + 执行 + 证据）。
 
     返回字典中的键是稳定契约（测试与 Worker 装配共用）：
     `registry` / `prepare_probe` / `repository` / `audit` / `step_records` /
-    `approvals` / `executor` / `environment_row` / `db_engine`。
+    `approvals` / `executor` / `environment_row` / `db_engine` / `archive`。
     """
     db_engine = str(environment_row.get("db_engine") or "")
     registry = build_lab_registry(
@@ -104,7 +105,7 @@ def build_lab_stack(
         db_engine,
     )
     repository = TaskRepository(control_client)
-    audit = AuditService(repository)
+    audit = AuditService(repository, archive=archive)
     step_records = StepRecordRepository(control_client, audit=audit)
     prepare_probe = MysqlPrepareProbe(ro_client, rw_client)
     probe = PrerequisiteProbe(repository, prepare_probe=prepare_probe)
@@ -130,6 +131,7 @@ def build_lab_stack(
         "executor": executor,
         "environment_row": dict(environment_row),
         "db_engine": db_engine,
+        "archive": archive,
     }
 
 

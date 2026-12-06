@@ -13,7 +13,7 @@
     "schema": "fault_lab",
     "db_image_digest_note": "本地 LAB 为直连 PostgreSQL 12.18 实例，未使用容器镜像，故 db_image_digest 为 null"
   },
-  "fault_script_hash": "7222d629547ec0685650f722d2bbce4982f4b8c053b09c0744833cd528ef40bb",
+  "fault_script_hash": "0d4d7bea0b7fe6fd547ef2bf16c7f33e6220da9c7e545d8007bdcb737679a2b5",
   "allowed_tools": [
     "get_query_stats",
     "explain_query",
