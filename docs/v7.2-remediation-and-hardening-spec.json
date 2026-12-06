@@ -1,0 +1,226 @@
+{
+  "schema_version": "7.2.0",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge V7.2 缺陷修复、工程闭环加固与可提交收口规范（供外部 AI 执行）",
+  "generated_at": "2026-12-05T14:15:00+08:00",
+  "repo_root_hint": "d:/DBGuaredian",
+  "intended_audience": "External AI Coding Agent (Targeted Remediation & Architectural Closure)",
+  "execution_contract": {
+    "purpose": "基于 docs/eval/v7.1-full-test-report.md 与 runs/v7.1-test-summary.json 实测暴露出的全部真实缺陷及 12 项接线阻断（GAP-A1~D1），在不破坏已有 2275 条单测、6/6 安全不变量、零依赖核心契约与 W12 冻结文档的前提下，完成：1) 消除全部可复现失败与环境脆弱性（0 failed）；2) 修复 SSE 半截断误判与 429 退避/故障转移缺陷；3) 打通分布式并发 Worker 主循环与跨进程防脑裂锁；4) 落地 WORM/OTLP/SIEM 有界磁盘 Spool 重试队列；5) 补齐沙箱非 root 加固、Compose 外部依赖服务与文档口径治理，并输出可按阶段拆提交的验证报告。",
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件（git diff --name-only docs/w12 必须保持空），保持 /v1/secops/kpi 的 include_in_schema=False 不改变 docs/w12/openapi.json。",
+      "严禁向 pyproject.toml 的 [project.dependencies] 添加任何第三方包（必须保持 []）；新增任何核心/队列/Spool/重试能力仅允许使用 Python 3.12+ 标准库（redis/tree_sitter 等重型库仅保留在 [project.optional-dependencies]）。",
+      "严禁破坏遗留兼容锚点：core/errors.py::DBGuardianError、core/release/publish.py::ALPHA_RELEASE_NAME('DBGuardian Alpha')、apps/api/main.py 的 service='dbguardian'、tests/unit/test_p4_oidc.py 的 AUDIENCE='dbguardian'、pyproject.toml 中的 dbguardian-desktop 入口、scripts/verify_docker_runtime.ps1 引用的 Compose 项目名(dbguardian)与网络名(dbguardian_control_net/dbguardian_lab_net/dbguardian_model_net)，以及 core/evolution/runtime_adapter.py S_0=0.50 基线。",
+      "严禁在测试或实现中降低阈值/删除断言来换取通过；Windows 环境下所有 pytest 命令必须严格串行执行。",
+      "严禁引入硬编码密钥、私钥头或非 CHANGE_ME 占位的 DSN 凭据，所有变更必须通过 scripts/ci_check.ps1 密钥扫描。",
+      "严禁重复造轮子或复制粘贴逻辑：WORM 与 OTLP/SIEM 的磁盘 Spool 逻辑必须抽象共用小模块；OpenAICompatibleAdapter 的 429/503 退避循环必须由同步与流式路径共享。",
+      "未经用户明确指令，完成全部修改与验证后不要自行执行 git commit 或 git push；注意不要把 .arts/、build/、*.egg-info/、runs/ 纳入待提交清单。"
+    ]
+  },
+  "baseline_diagnosis_summary": {
+    "current_head": "e836881",
+    "unit_tests_passing": 2275,
+    "integration_tests_total": 583,
+    "integration_previous_run": "386 passed, 2 failed (Windows cp936 GBK encoding), 195 skipped (env DSN/API key)",
+    "active_defects_to_fix": [
+      "tests/integration/test_w08_worker_process.py:58 与 test_worker_process.py:70 缺 encoding='utf-8' 导致 Windows GBK 下 stdout=None",
+      "tests/unit/test_v7_distributed_queue_and_kpi.py:276 依赖真实 DNS 解析 jira.example.com",
+      "tests/conftest.py 未清洗环境变量 NO_PROXY 中的 [::1]",
+      "core/models/adapters/openai_compat.py:279-381 SSE 缺 [DONE] 半截断被当成 SUCCESS 且伪造 finish_reason='stop'；429/503 无 Jitter 与 Retry-After、流式非 2xx 不重试",
+      "core/models/router.py ComplexityAwareModelRouter 缺少跨 Provider 故障转移链路",
+      "GAP-A1/A2: workers/runner.py 主循环仍是串行，worker_multi_concurrency_enabled 不驱动 ConcurrentWorkerPool",
+      "GAP-B1~B5: RedisStreamsQueue heartbeat 恒 True、ack/nack 不校验 fencing_token 且不释放资产锁；MysqlPollingQueue 缺跨进程持久化锁",
+      "GAP-C1~C4: ArchiveDispatcher 与 export_otlp/SiemWebhookSender 缺少有界磁盘 Spool 持久化重试",
+      "GAP-D1: EphemeralContainerRuntime SECURITY_FLAGS 缺少显式非 root --user 参数",
+      "docker-compose.yml 缺少 redis 与 mock_otel_siem 联调服务；README 徽章与数据库矩阵口径滞后"
+    ]
+  },
+  "execution_steps": [
+    {
+      "step_id": "FIX-01",
+      "priority": "P0",
+      "title": "消除现有测试失败、DNS 偶发耦合与 NO_PROXY 环境坑",
+      "targets": [
+        "tests/integration/test_w08_worker_process.py",
+        "tests/integration/test_worker_process.py",
+        "core/integrations/ticketing.py",
+        "tests/unit/test_v7_distributed_queue_and_kpi.py",
+        "tests/conftest.py"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-01A",
+          "description": "修复 Windows 中文 locale (cp936/GBK) 子进程解码失败：在 tests/integration/test_w08_worker_process.py:_run_worker (L58-65) 与 tests/integration/test_worker_process.py:_run_worker (L70-77) 的 subprocess.run(...) 中显式传入 `encoding='utf-8', errors='replace'`，同时为子进程 env 设置 `PYTHONIOENCODING='utf-8'` 与 `PYTHONUTF8='1'`，彻底根除 _readerthread UnicodeDecodeError 导致的 result.stdout=None。"
+        },
+        {
+          "id": "FIX-01B",
+          "description": "消除单测对公网 DNS 的隐式耦合：在 core/integrations/ticketing.py 的 WebhookTicketRouter.__init__ 增加可选关键字参数 `resolver: Callable[[str], Sequence[str]] | None = None` 并透传至 validate_base_url(..., resolver=self._resolver)（默认 None 保持生产严格 SSRF 真实 DNS 解析不变）；在 tests/unit/test_v7_distributed_queue_and_kpi.py:276 的 test_ticket_router_routes_by_owner_and_never_sends_evidence 中注入确定性公网 IP stub resolver（如 `lambda _host: ['93.184.216.34']`），并新增一条测试断言私网解析仍被 SsrfBlockedError 拦截。"
+        },
+        {
+          "id": "FIX-01C",
+          "description": "固化测试进程 NO_PROXY 清洗：在 tests/conftest.py 顶部（紧随 DG_RECOVER_ON_STARTUP 设置之后）新增幂等清洗函数 `_sanitize_no_proxy_env()`，对 `NO_PROXY` 与 `no_proxy` 按逗号切分并剔除会导致 httpx 异常的 `[::1]` 项（如原本包含 `[::1]` 且缺少 `::1` 则自动补 `::1`），确保任何开发机/Windows runner 直接运行 pytest 无需外部手工覆盖环境变量。补充单测覆盖 `[::1]` 清洗逻辑。"
+        }
+      ],
+      "acceptance_criteria": [
+        "tests/integration/test_w08_worker_process.py 与 tests/integration/test_worker_process.py 中原先 2 条 GBK 失败变为 PASSED/仅因无 DG_ADMIN_DSN 预期跳过，integration 套件实现 0 failed。",
+        "tests/unit/test_v7_distributed_queue_and_kpi.py 在完全断网环境下多次连续执行 100% PASSED。",
+        "当进程环境预设 NO_PROXY=localhost,127.0.0.1,[::1] 启动 pytest 时，tests/conftest.py 自动清洗生效且 httpx 测试通过。"
+      ]
+    },
+    {
+      "step_id": "FIX-02",
+      "priority": "P0",
+      "title": "修复 SSE 半截断误判漏洞、补齐 429 Jitter/流式重试与跨 Provider 故障转移",
+      "targets": [
+        "core/models/adapters/openai_compat.py",
+        "core/models/router.py",
+        "tests/unit/test_p2_streaming_adapter.py",
+        "tests/unit/test_p1_model_routing.py",
+        "tests/unit/test_v7_hypothesis_convergence.py"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-02A",
+          "description": "修复 SSE 半截断误判为成功的线上级缺陷（core/models/adapters/openai_compat.py:_complete_streaming L266-381）：\n1) 在 SSE 读取循环中显式追踪 `done_seen = False`，只有收到 `data == '[DONE]'` 时置为 True；\n2) 若连接提前关闭导致循环结束时 `not done_seen`（无论是否已收到部分 content），必须抛出 `ModelCallFailedError('模型流式响应未收到 [DONE] 终止符，疑似截断', details={'provider': self.provider, 'model_version': self.model_version, 'reason': 'SSE_TRUNCATED', 'partial_chars': len(text), 'finish_reason': finish_reason})`；\n3) 即使收到 `[DONE]`，也只在 `finish_reason` 确实缺省时使用 `'stop'`，绝不覆盖服务端返回的 `'length'`/`'content_filter'`（同时可记录实际 finish_reason）；\n4) 确保既有 `tests/unit/test_p2_streaming_adapter.py` 中所有 SSE 用例（含 `[DONE]` + 空内容判失败 + 超时）继续全部通过，并新增 `test_streaming_missing_done_raises_sse_truncated` 回归测试。"
+        },
+        {
+          "id": "FIX-02B",
+          "description": "统一抽取同步与流式共享的重试/退避机制（core/models/adapters/openai_compat.py）：\n1) 抽出共享辅助方法（如 `_compute_retry_delay(attempt, response, deadline)` 与 `_send_with_retry(...)`），严禁把退避逻辑在 `_post` 和 `_complete_streaming` 中复制两份；\n2) 支持解析 `429`/`503` 响应头中的整数秒级 `Retry-After`（超过剩余墙钟预算时不再无意义睡眠，或取 `min(retry_after, remaining)` 若超出 deadline 则直接结束重试以免超时错报）；\n3) 在指数退避上叠加有界随机抖动（如 Equal Jitter：`delay * (0.5 + 0.5 * jitter_rng())`，支持构造函数注入可控 `jitter_fn: Callable[[], float]` 与 `sleep_fn: Callable[[float], None]` 便于确定性测试，默认 `random.random` / `time.sleep`）；\n4) 使 `_complete_streaming` 在建连阶段收到 `429`/`503` 时也走同一个 `_send_with_retry` 逻辑并在重试前关闭旧响应流（注意一旦开始读取 chunk 后超时仍立即中止抛 `ModelTimeoutError`）。"
+        },
+        {
+          "id": "FIX-02C",
+          "description": "在 ComplexityAwareModelRouter（core/models/router.py）补齐同层/降级跨 Provider 运行时故障转移（L2 -> L2-B）：\n1) 为 `ComplexityAwareModelRouter.__init__` 增加可选参数 `fallback_adapters: Mapping[ComplexityTier | str, Sequence[ModelAdapterProtocol]] | None = None`（不传时 100% 向后兼容）；\n2) 新增方法 `complete_with_decision(self, request: ModelRequest, *, complexity: TaskComplexity | None = None, remaining_tokens: int | None = None) -> tuple[ModelResponse, ModelRouteDecision]`（或类似清晰接口）：先按 `decide()` 获取主适配器执行，若捕获 `ModelTimeoutError`、`ModelUnavailableError` 或 `ModelCallFailedError`（如 429/503 耗尽后），依次尝试该层 `fallback_adapters`（或按路由安全策略回退到次优备选 Provider），成功时返回最终 `ModelResponse` 并把 `ModelRouteDecision` 标记 `degraded=True, reason='PROVIDER_FAILOVER'` 且同步记入 `self._ledger`；全部失败时抛出带主备错误上下文的异常。"
+        }
+      ],
+      "acceptance_criteria": [
+        "缺 `[DONE]` 的半截断 SSE 流严格抛 `ModelCallFailedError` 且 details['reason'] == 'SSE_TRUNCATED'。",
+        "两次并发 429 重试间隔受 Jitter 影响产生合法波动且能尊重数字 `Retry-After` 头（同时绝不突破 `http_timeout_s` 墙钟上限）；流式 429 可正确重试恢复。",
+        "ComplexityAwareModelRouter 在主 Provider 抛 429/Timeout/Unavailable 时自动切换至备用 Provider，TokenCostLedger 记入实际执行的备用模型消耗。"
+      ]
+    },
+    {
+      "step_id": "FIX-03",
+      "priority": "P0",
+      "title": "打通 Worker 多并发主循环与队列跨进程防脑裂锁（消灭 GAP-A1/A2, GAP-B1~B5）",
+      "targets": [
+        "workers/queue.py",
+        "workers/runner.py",
+        "workers/stack.py",
+        "tests/unit/test_v7_distributed_queue_and_kpi.py",
+        "tests/unit/test_worker_runner.py"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-03A",
+          "description": "修复 RedisStreamsQueue 的原子锁校验与生命周期闭环（workers/queue.py:280-366）：\n1) 支持可选注入 `_redis` 客户端实例（或保持 `url` 构造兼容），方便无真 Redis 服务时用内置 fake Lua Redis 执行完整契约单测；\n2) `heartbeat(task_id, *, fencing_token, lease_ttl_s=None)`: 使用 Redis Lua 脚本原子校验 `redis.call('get', KEYS[1]) == ARGV[1]` 后执行 `PEXPIRE`（仅匹配时续期返回 True，失效/被抢占返回 False，绝不再恒 return True）；\n3) `ack(task_id, *, fencing_token)`: 使用 Lua 脚本原子校验持锁者是否为当前 `fencing_token` 并删除 `aegisforge:asset-lock:{asset_id}` 键（返回 0 时必须抛 `StaleFencingToken`！成功释放后再调用 `xack`）；\n4) `nack(task_id, *, fencing_token, reason='')`: 使用 Lua 脚本原子校验 `fencing_token` 并释放锁（不匹配抛 `StaleFencingToken`），随后将任务重新入队（`xadd` 到流末尾或明确重投递计数，并 `xack` 旧消息，绝不能调用 `xdel` 直接静默丢弃任务！）；\n5) `reserve()`: 若同 `asset_id` 锁已被其它 Worker 持有，不可把当前取出的消息永久卡死或丢失在消费者 pending list 里——应记录跳过/重入队或留待 `xautoclaim` 超时接管，并在单测中用并发竞争与租约过期场景验证。"
+        },
+        {
+          "id": "FIX-03B",
+          "description": "补齐 MySQL 跨进程队列租约持久化实现（GAP-B4，workers/queue.py）：\n1) 保留现有 `InMemoryTaskQueue` 与 `MysqlPollingQueue` 向后兼容（明确标注其进程内内存互斥定位），并在同一文件新增或增强跨进程安全的 `ControlDbTaskQueue(TaskQueuePort)`（纯标准库 SQL + 复用 `core/tasks/repository.py` / `worker_leases` 表或任务表条件 CAS 租约，依赖注入 `control_client`）；\n2) 确保两个独立对象实例（模拟跨进程 Worker-A 与 Worker-B 共用同一 control_client）对同一 `asset_id` 互斥，`fencing_token` 严格单调或唯一定位，Worker-A 租约过期并被 Worker-B 接管后，Worker-A 迟到的 `ack`/`nack`/`heartbeat` 必须被 `StaleFencingToken` 拒绝且零二次写入；同时覆盖在真实 MySQL 8 控制库或精准 SQL 替身下的多进程/双实例并发与租约过期单测。"
+        },
+        {
+          "id": "FIX-03C",
+          "description": "将受控并发消费接入 WorkerRunner 与 WorkerStack（GAP-A1/A2，workers/runner.py & workers/stack.py）：\n1) 严格保留既有行为：`worker_multi_concurrency_enabled=False` 且 `worker_max_concurrency != 1` 时 `WorkerRunner.__init__` 仍抛出包含 `'单并发'` 的 `ValueError`（保护 `tests/unit/test_worker_runner.py:961`）；当 `worker_multi_concurrency_enabled=False` 且 `worker_max_concurrency == 1` 时保持完全串行路径零变化；\n2) 为 `WorkerRunner.__init__` 增加可选 `task_queue: TaskQueuePort | None = None`（或在 `WorkerStack` 新增可选 `task_queue` 槽位，`workers/stack.py` 在 `worker_multi_concurrency_enabled=True` 且 `concurrency > 1` 时装配 `ControlDbTaskQueue` / `RedisStreamsQueue`）；\n3) 当 `worker_multi_concurrency_enabled=True` 且 `concurrency > 1` 时，在 `WorkerRunner.run_once()` 中通过 `ConcurrentWorkerPool(queue, handler, max_workers=concurrency)` 执行并发消费：对每个候选入队（以 `environment_id` / `database_id` 为 `asset_id`），不同资产并行执行 `_execute(candidate)`，同资产通过队列租约严格串行互斥，正确汇聚 `executed/denied/skipped/failed/unknown_outcome` 到 `RunReport`；并遵守 `self._stop` 停止信号不再领取新租约。\n4) 新增覆盖 `WorkerRunner(worker_multi_concurrency_enabled=True, worker_max_concurrency=4)` 对同资产串行互斥、不同资产真实并发加速、以及租约过期 StaleFencingToken 处理的单元测试与可控集成测试。"
+        }
+      ],
+      "acceptance_criteria": [
+        "tests/unit/test_worker_runner.py 既有全量测试（含 test_runner_rejects_multi_concurrency）零退化通过。",
+        "RedisStreamsQueue Lua 脚本契约测试覆盖 reserve / heartbeat / ack / nack 及 StaleFencingToken 拒绝，# pragma: no cover 假实现被移除。",
+        "WorkerRunner 开启 worker_multi_concurrency_enabled=True 后真正经 ConcurrentWorkerPool 并发消费不同资产任务、互斥阻塞同资产任务。",
+        "ControlDbTaskQueue（或持久化 MySQL 队列）通过双实例跨租约抢占 + 旧 fencing_token 拒绝测试，不再受单进程内存 dict 局限。"
+      ]
+    },
+    {
+      "step_id": "FIX-04",
+      "priority": "P1",
+      "title": "落地 WORM / OTLP / SIEM 有界磁盘 Spool 重试队列（消灭 GAP-C1~C4）",
+      "targets": [
+        "core/audit/spool.py",
+        "core/audit/worm.py",
+        "core/telemetry/tracing.py",
+        "core/config.py",
+        "tests/unit/test_v7_sandbox_runtime_and_worm.py"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-04A",
+          "description": "抽象纯标准库有界磁盘 Spool 持久化辅助组件（建议新建 core/audit/spool.py 的 `BoundedDiskSpool`），避免在 worm.py 和 tracing.py 重复写文件队列逻辑：\n- 使用目录级或追加式分段 JSONL 文件（`os.fsync` 落盘，原子重命名/游标清理）；\n- 强制配置 `max_bytes` / `max_entries` 背压上限：达到上限时按配置策略 fail-closed 拒收并记录结构化错误告警（绝不打满磁盘，也不像原先那样在无持久化下直接把旧审计记录静默扔出内存）；\n- 支持进程重启后重新实例化时从磁盘恢复待投递队列（严格 FIFO），仅在目标 sink 确认投递成功后提交确认并清理已投递条目。"
+        },
+        {
+          "id": "FIX-04B",
+          "description": "将 `BoundedDiskSpool` 接入 `core/audit/worm.py::ArchiveDispatcher`（`GAP-C1/C2`）与 `core/telemetry/tracing.py`（`GAP-C3/C4`）：\n1) 在 `core/config.py` 新增可选配置 `worm_spool_dir: str | None = None`、`worm_spool_max_bytes: int = 16_777_216` 与可选 `telemetry_spool_dir: str | None = None`（默认 None 时保持现有纯内存测试零副作用向后兼容，生产传入目录即自动激活持久化 Spool）；\n2) 当 `ArchiveDispatcher` 的 `sink.append()` 抛错或 `_pending` 溢出时，将未成功批次写入 `BoundedDiskSpool`，保证网络恢复或进程重启后优先按严格 FIFO 补传旧批次再写新批次，维持 `ArchiveRef.sequence` / `previous_root` 哈希链 100% 连续；\n3) 为 `export_otlp` 与 `SiemWebhookSender` 接入可选 `BoundedDiskSpool` 及 `flush_pending()` 补传方法，断网期间记录写入 Spool，恢复后一次冲刷成功。\n4) 编写单元测试实测：模拟断网 600 条审计事件 -> 超出 `max_pending=500` -> 触发落盘不丢失且在 `max_spool_bytes` 内受控截停 -> 新建 dispatcher 实例模拟进程重启 -> 恢复连通冲刷 -> `LocalArchiveSink.verify()` 与 `S3ObjectLockArchiveSink`（mock）链根连续通过。"
+        }
+      ],
+      "acceptance_criteria": [
+        "WORM 断网 600 条事件不再在内存中静默丢弃（>500 溢出转磁盘 Spool，且进程重启可续传并校验链根一致）；达到磁盘配额上限时产生明确背压告警不打爆磁盘。",
+        "OTLP 与 SIEM 在接收端短暂不可用时可落盘缓存并在恢复后成功补传。"
+      ]
+    },
+    {
+      "step_id": "FIX-05",
+      "priority": "P1",
+      "title": "容器沙箱非 root 加固（GAP-D1）、Compose 测试依赖底座完善与品牌/文档口径治理",
+      "targets": [
+        "core/plugins/sandbox_runtime.py",
+        "tests/unit/test_v7_sandbox_runtime_and_worm.py",
+        "docker-compose.yml",
+        "scripts/run_soak.py",
+        "apps/web/index.html",
+        "tests/integration/test_p3_knowledge_api.py",
+        "README.md",
+        "README.en.md"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-05A",
+          "description": "修复 GAP-D1（core/plugins/sandbox_runtime.py:122-178）：在 `EphemeralContainerRuntime` 中显式支持非 root 运行身份 `user: str = '65534:65534'`（nobody），将 `'--user', self._user` 强制加入 `build_command()` 的安全参数列表中（保持 `--read-only`、`--security-opt=no-new-privileges`、`--cap-drop=ALL`、`--network=none` 不变），并在 `metadata` 记录 `user`；更新 `tests/unit/test_v7_sandbox_runtime_and_worm.py` 断言 `--user` 与 `65534:65534` 存在。"
+        },
+        {
+          "id": "FIX-05B",
+          "description": "补齐 docker-compose.yml 一键集成底座服务（严禁改写现有 `name: dbguardian`、现有服务名与网络名 `dbguardian_control_net/dbguardian_lab_net/dbguardian_model_net`）：\n1) 新增 `redis` 服务（`image: redis:7.4-alpine`，`profiles: ['queue']`，仅挂载 `control_net` 绝不接入 `lab_net`，端口 `127.0.0.1:${DG_REDIS_PORT:-6379}:6379`，配 `redis-cli ping` 健康检查）；\n2) 新增 `mock_otel_siem` 服务（基于 `python:3.14-slim` 标准库轻量接收容器，`profiles: ['observability']`，仅挂载 `control_net`，健康检查并返回 200 记录 trace/webhook 便于容器化集成校验）。\n同时检查 `.github/workflows/ci.yml` 是否需保留向后兼容或补充对应静态验证。"
+        },
+        {
+          "id": "FIX-05C",
+          "description": "安全清理过时文档口径与可改动的历史品牌显示名称（严格遵守遗留锚点红线）：\n1) 更新 `README.md` 与 `README.en.md`：刷新徽章（从 `V6.0_P2` / `2,125_passed` 更新为实测基线口径如 `2275+ passed`），并把“异构数据库”表述精确拆分为“已实测支持 MySQL 8 / PostgreSQL 16；Redis / TiDB / Oracle 为沙箱路由与规划预留（当前尚未提供对应真实数据库驱动）”，确保零虚报且绝不引入 `D:\\DBGuaredian` 等本地路径（保持 `INV-06` 与 `test_v6_p2_invariants_and_demo.py` 全绿）；\n2) 将 `scripts/run_soak.py:23` 命令行描述中的 `DBGuardian` 更新为 `AegisForge`；\n3) 关于 `apps/web/index.html`：若把页面 `<title>` 改为 `AegisForge // AGENT OPS 调度中心`，必须同时同步更新 `tests/integration/test_p3_knowledge_api.py:164`（或在页面注释/兼容说明外明确改为断言 `AegisForge`，确认无其它测试依赖 `'DBGuardian' in body`）；绝不动 `DBGuardianError`、`ALPHA_RELEASE_NAME`、`service='dbguardian'`、`AUDIENCE='dbguardian'`、`dbguardian-desktop` 与 Compose 网络/卷名！"
+        }
+      ],
+      "acceptance_criteria": [
+        "EphemeralContainerRuntime 构造命令明确包含 `--user 65534:65534`。",
+        "docker-compose.yml 在 Docker daemon 可用环境通过 `docker compose --profile queue --profile observability --profile worm config` 静检（不可用时用 PyYAML/语法与结构单测校验）。",
+        "INV-06 检查通过，`test_w12_publish_gate.py`、`test_v6_p2_invariants_and_demo.py`、`test_p3_knowledge_api.py` 全部通过。"
+      ]
+    },
+    {
+      "step_id": "FIX-06",
+      "priority": "P0",
+      "title": "全量串行回归复测、临时产物清理与拆提交准备",
+      "targets": [
+        "docs/eval/v7.2-remediation-report.md"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-06A",
+          "description": "严格串行执行全量回归验证：\n1) `.venv/Scripts/python.exe scripts/verify_invariants.py --check --json`\n2) `.venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json`\n3) 仓库外临时目录零依赖 `pip install --no-deps .` 冒烟（测完删除临时 venv 及清理仓库根可能产生的 `build/`、`*.egg-info/`）\n4) `.venv/Scripts/python.exe -m pytest tests/unit -q`（无需手工传 NO_PROXY 时也应能通过；同时确认 `pytest` 串行全绿）\n5) 在 MySQL 8 可用情况下串行跑 `tests/integration` 全部批次（重点验证之前 2 个失败的 `test_w08_worker_process.py` 与 `test_worker_process.py`、以及 `test_p3_knowledge_api.py` 均不再失败，实测达成 `failed == 0`；若有 Redis/Docker 则一并实测，缺失则如实记 `SKIPPED/NOT_EXECUTED`）\n6) `powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1`\n7) `git diff --name-only docs/w12`（必须空）。"
+        },
+        {
+          "id": "FIX-06B",
+          "description": "整理并输出 `docs/eval/v7.2-remediation-report.md`：\n- 记录所有修改文件清单、新增/修改单元测试结果、集成测试前后对比（2 failed -> 0 failed）、以及面向 Git 的建议分批 `git add` / `git commit` 拆单方案（将现有未提交的 V7-03、V7-04、V7-05、V7-06、V7-07/V7.0.1 与本次 V7-2 修复清晰拆开，并明确排除 `.arts/`、`build/`、`runs/`）。注意：未经用户二次确认不直接 commit/push。"
+        }
+      ],
+      "acceptance_criteria": [
+        "verify_invariants --check 6/6 PASSED、--self-test 5/5 caught、零依赖 venv 冒烟 5/5 PASSED、ci_check.ps1 PASS。",
+        "全量 pytest tests/unit 0 failed；全量 pytest tests/integration 0 failed（跳过项如实统计原因）。",
+        "docs/w12/ 逐字节零改动；[project.dependencies] == []。"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    "先前 2 个 Windows 集成失败与 1 个 DNS 脆弱单测全部修复，实现可控套件 0 failed。",
+    "tests/conftest.py 自动清洗 NO_PROXY=[::1]，无需开发机手工配环境变量。",
+    "OpenAICompatibleAdapter 不再把缺 [DONE] 的半截断 SSE 误判为成功，支持 Jitter + Retry-After + 流式 429 重试，ComplexityAwareModelRouter 支持跨 Provider 故障转移。",
+    "WorkerRunner + ConcurrentWorkerPool + RedisStreamsQueue(Lua 原子心跳/ack/nack) + ControlDbTaskQueue(跨进程租约) 全部打通并通过测试（GAP-A1~B5 清零）。",
+    "ArchiveDispatcher 与 OTLP/SIEM 支持有界磁盘 Spool 重试队列（GAP-C1~C4 清零）。",
+    "EphemeralContainerRuntime 默认强制 `--user 65534:65534`（GAP-D1 清零），docker-compose.yml 补齐 redis 与 mock_otel_siem。",
+    "README 徽章与支持矩阵口径真实同步，未破坏任何遗留兼容符号与 W12 契约。"
+  ]
+}

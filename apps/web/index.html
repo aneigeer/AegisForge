@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>DBGuardian // AGENT OPS 调度中心</title>
+<title>AegisForge // AGENT OPS 调度中心</title>
 <style>
   :root,
   [data-theme="dark"] {
@@ -1257,6 +1257,24 @@
       </div>
       <pre class="console-out" id="cmp-out">尚未对比 · 填入基线与候选 run_id 或点击表格行自动回填</pre>
     </section>
+
+    <!-- ⑤ Enterprise KPI -->
+    <section class="card">
+      <div class="card-head">
+        <h2><span class="idx">05</span> 企业运营北极星指标（KPI）</h2>
+        <span class="muted">MTTR · 有效告警精确率 · 重复引入率 · 扫描成本（仅脱敏聚合）</span>
+      </div>
+      <div class="btn-bar">
+        <button class="cyber-btn" type="button" onclick="loadKpi()">刷新 KPI</button>
+        <span class="muted" id="kpi-status">NO_DATA</span>
+      </div>
+      <div class="table-wrap">
+        <table id="kpi-table">
+          <thead><tr><th>指标</th><th>值</th><th>口径</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -2503,12 +2521,44 @@ async function compareRuns() {
   toast(ok ? `对比结论: ${body.verdict}` : "对比请求失败", ok ? "ok" : "err");
 }
 
+async function loadKpi() {
+  const { ok, body } = await api("/v1/secops/kpi");
+  const statusEl = $("kpi-status");
+  const tbody = $("kpi-table").querySelector("tbody");
+  const snapshot = ok && body && body.kpi ? body.kpi : null;
+  if (!snapshot) {
+    statusEl.textContent = "NO_DATA";
+    tbody.innerHTML = '<tr><td colspan="3">KPI 数据不可用（需先由 Worker/审计链路写入记录）</td></tr>';
+    return;
+  }
+  statusEl.textContent = body.status || (snapshot.sample_count ? "OK" : "NO_DATA");
+  const rows = [
+    ["MTTR（秒）", snapshot.mttr_seconds, "closed_at - created_at 均值"],
+    ["有效告警精确率", snapshot.precision, "人工确认 / (确认 + 误报)"],
+    ["漏洞重复引入率", snapshot.reintroduction_rate, "重复指纹 / 唯一指纹"],
+    ["平均单次扫描成本", snapshot.average_scan_cost, "已配置单价样本"],
+    ["平均 Token", snapshot.average_total_tokens, "prompt + completion"],
+    ["样本数", snapshot.sample_count, "当前记录数"],
+  ];
+  tbody.innerHTML = "";
+  rows.forEach(([name, value, basis]) => {
+    const tr = document.createElement("tr");
+    [name, value === null || value === undefined ? "N/A" : String(value), basis].forEach((text) => {
+      const td = document.createElement("td");
+      td.textContent = text;
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+}
+
 function refreshAll() {
   loadProviders();
   loadKnowledge();
   loadApprovals();
   loadRuns();
   loadTasks();
+  loadKpi();
 }
 
 function mountSandboxHoldControls() {

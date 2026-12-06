@@ -33,6 +33,8 @@ tmp/
 artifacts/
 checkpoints/
 outputs/
+build/
+.arts/
 training/experiments/runs/
 runs/
 deploy/pg_lab/
@@ -47,6 +49,7 @@ dist/
 
 # 本地工具与规划件：不纳管（INV：.workbuddy/、项目规划/ 一律不进 Git）
 .workbuddy/
+.security/
 项目规划/
 
 # Editor / OS

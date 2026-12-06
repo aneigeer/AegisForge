@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import httpx
@@ -117,3 +118,120 @@ def test_streaming_empty_content_is_failed_not_hallucinated() -> None:
     adapter = _adapter(handler, stream=True)
     with pytest.raises(ModelCallFailedError):
         adapter.complete(_request())
+
+def test_streaming_missing_done_raises_sse_truncated() -> None:
+    """未收到 [DONE] 的半截断流必须判为 SSE_TRUNCATED，不得把半截内容当成功。"""
+
+    truncated = (
+        b'data: {"choices":[{"delta":{"content":"{\\"ok\\":"},"finish_reason":null}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":"true}"},"finish_reason":null}]}\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=truncated)
+
+    adapter = _adapter(handler, stream=True)
+    with pytest.raises(ModelCallFailedError) as excinfo:
+        adapter.complete(_request())
+    assert excinfo.value.details["reason"] == "SSE_TRUNCATED"
+
+
+def _ok_json() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+    )
+
+
+def test_retry_after_header_extends_backoff() -> None:
+    """429 携带整数 `Retry-After` 时，实际休眠不得小于该值（FIX-02B）。"""
+    calls = {"n": 0}
+    slept: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "3"}, content=b"slow down")
+        return _ok_json()
+
+    adapter = _adapter(handler, sleep_fn=slept.append, jitter_fn=lambda: 1.0)
+    response = adapter.complete(_request())
+
+    assert response.text == "ok"
+    assert calls["n"] == 2
+    assert slept and slept[0] >= 3.0
+
+
+def test_equal_jitter_bounds_delay_between_half_and_full() -> None:
+    """Equal Jitter：jitter=0 → base/2，jitter=1 → base，差异仅来自注入的抖动。"""
+    base_delay = 0.5  # _RETRY_BASE_S
+
+    def run(jitter: float) -> float:
+        slept: list[float] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(429, content=b"busy")
+
+        adapter = _adapter(
+            handler,
+            max_retries=1,
+            sleep_fn=slept.append,
+            jitter_fn=lambda: jitter,
+            http_timeout_s=30.0,
+        )
+        with pytest.raises(ModelCallFailedError):
+            adapter.complete(_request())
+        assert len(slept) == 1
+        return slept[0]
+
+    assert run(0.0) == pytest.approx(base_delay / 2)
+    assert run(1.0) == pytest.approx(base_delay)
+
+
+def test_streaming_429_is_retried_before_streaming() -> None:
+    """流式路径建连阶段遇 429 同样重试，重试前关闭旧响应（FIX-02B）。"""
+    calls = {"n": 0}
+    slept: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"}, content=b"")
+        return httpx.Response(200, content=_SSE)
+
+    adapter = _adapter(
+        handler, stream=True, sleep_fn=slept.append, jitter_fn=lambda: 1.0
+    )
+    response = adapter.complete(_request())
+
+    assert calls["n"] == 2
+    assert response.text == '{"ok":true}'
+    assert slept == [1.0]
+
+
+def test_retry_never_sleeps_past_wall_clock_budget() -> None:
+    """`Retry-After` 超过剩余墙钟预算时只睡到预算边界，绝不突破超时上限。"""
+    slept: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "30"}, content=b"busy")
+
+    def record_and_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        time.sleep(seconds)
+
+    adapter = _adapter(
+        handler,
+        http_timeout_s=0.2,
+        max_retries=3,
+        sleep_fn=record_and_sleep,
+        jitter_fn=lambda: 1.0,
+    )
+    with pytest.raises(ModelCallFailedError):
+        adapter.complete(_request())
+
+    assert len(slept) == 1
+    assert slept[0] <= 0.2 + 0.05

@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import json
+import random
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -44,6 +46,20 @@ _PREVIEW_LIMIT = 200
 _UNAUTHORIZED_STATUS = {401, 403}
 
 
+def _parse_retry_after_seconds(response: httpx.Response) -> float | None:
+    """仅解析整数秒形式的 `Retry-After`；HTTP-date 或非法值一律忽略。"""
+    raw = response.headers.get("retry-after")
+    if raw is None:
+        return None
+    value = raw.strip()
+    try:
+        seconds = int(value)
+    except ValueError:
+        return None
+    return float(seconds) if seconds >= 0 else None
+
+
+
 class OpenAICompatibleAdapter(ModelAdapter):
     provider = "openai_compat"
     adapter_version = "0.1.0"
@@ -63,6 +79,8 @@ class OpenAICompatibleAdapter(ModelAdapter):
         protocol: str = "auto",
         max_retries: int = 2,
         ssrf_guard: "object | None" = None,
+        jitter_fn: Callable[[], float] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self.model_name = model_name
         self._base_url = base_url.rstrip("/")
@@ -77,6 +95,9 @@ class OpenAICompatibleAdapter(ModelAdapter):
         self._protocol = protocol if protocol in _PROTOCOL_TIERS + ("auto",) else "auto"
         self._protocol_index = 0
         self._max_retries = max(int(max_retries), 0)
+        # FIX-02B：退避的随机性与休眠可注入，便于确定性单测（默认随机/真实休眠）。
+        self._jitter_fn = jitter_fn or random.random
+        self._sleep_fn = sleep_fn or time.sleep
         # P1-BYOK-T2：连接前再校验一次（防 DNS rebinding）；注册期已校验，属纵深防御。
         self._ssrf_guard = ssrf_guard
         self._client = httpx.Client(
@@ -172,16 +193,47 @@ class OpenAICompatibleAdapter(ModelAdapter):
         return headers
 
     def _post(self, body: dict[str, Any]) -> httpx.Response:
-        """POST 并在 429/503 上做有界指数退避（不超出墙钟预算）。"""
+        """非流式 POST；429/503 的退避重试与流式路径共享 `_send_with_retry`。"""
         deadline = time.perf_counter() + float(self._http_timeout_s)
+        return self._send_with_retry(body, stream=False, deadline=deadline)
+
+    def _compute_retry_delay(
+        self, attempt: int, response: httpx.Response, deadline: float
+    ) -> float:
+        """Equal Jitter 退避（含整数 `Retry-After` 与墙钟预算）。
+
+        返回本次应休眠的秒数；返回 ``0`` 表示"不再重试"——要么状态码不可重试、
+        要么已达到 `max_retries`、要么墙钟预算已耗尽（此时调用方应按原状态码失败）。
+        """
+        if response.status_code not in _RETRYABLE_STATUS or attempt >= self._max_retries:
+            return 0.0
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0.0:
+            return 0.0
+        base = _RETRY_BASE_S * (2**attempt)
+        half = base / 2.0
+        delay = half + half * float(self._jitter_fn())
+        retry_after = _parse_retry_after_seconds(response)
+        if retry_after is not None:
+            delay = max(delay, retry_after)
+        return min(delay, remaining)
+
+    def _send_with_retry(
+        self, request: dict[str, Any], *, stream: bool, deadline: float
+    ) -> httpx.Response:
+        """发起一次 /chat/completions 请求，并在 429/503 上做有界退避重试。
+
+        同步与流式路径共用：`stream=False` 返回已读完整响应；`stream=True` 返回
+        未关闭的流式响应，由调用方读取后 `close()`（建连期的 429/503 仍会重试）。
+        """
+        url = f"{self._base_url}/chat/completions"
         attempt = 0
         while True:
+            http_request = self._client.build_request(
+                "POST", url, headers=self._headers(), json=request
+            )
             try:
-                response = self._client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers=self._headers(),
-                    json=body,
-                )
+                response = self._client.send(http_request, stream=stream)
             except httpx.TimeoutException:
                 raise ModelTimeoutError(
                     "模型服务响应超时",
@@ -196,14 +248,12 @@ class OpenAICompatibleAdapter(ModelAdapter):
                     "模型服务不可达",
                     details={"provider": self.provider, "model_version": self.model_version},
                 ) from None
-            if response.status_code not in _RETRYABLE_STATUS or attempt >= self._max_retries:
+            delay = self._compute_retry_delay(attempt, response, deadline)
+            if delay <= 0.0:
                 return response
-            remaining = deadline - time.perf_counter()
-            delay = min(_RETRY_BASE_S * (2**attempt), max(remaining, 0.0))
-            if delay <= 0:
-                return response
+            response.close()
             attempt += 1
-            time.sleep(delay)
+            self._sleep_fn(delay)
 
     def _complete_plain(
         self, request: ModelRequest, body: dict[str, Any], started: float
@@ -279,69 +329,68 @@ class OpenAICompatibleAdapter(ModelAdapter):
         chunks: list[str] = []
         usage_payload: dict[str, Any] = {}
         finish_reason: str | None = None
+        done_seen = False
+        response: httpx.Response | None = None
         try:
-            with self._client.stream(
-                "POST",
-                f"{self._base_url}/chat/completions",
-                headers=self._headers(),
-                json=payload_body,
-            ) as response:
-                if response.status_code in _UNAUTHORIZED_STATUS:
-                    response.read()
-                    raise ModelUnavailableError(
-                        "模型服务鉴权失败",
+            response = self._send_with_retry(payload_body, stream=True, deadline=deadline)
+            if response.status_code in _UNAUTHORIZED_STATUS:
+                response.read()
+                raise ModelUnavailableError(
+                    "模型服务鉴权失败",
+                    details={
+                        "provider": self.provider,
+                        "model_version": self.model_version,
+                        "status_code": response.status_code,
+                    },
+                )
+            if not 200 <= response.status_code < 300:
+                raw = response.read()
+                preview = redact_text(raw[: _PREVIEW_LIMIT].decode("utf-8", "replace"))
+                raise ModelCallFailedError(
+                    "模型服务返回非 2xx 状态",
+                    details={
+                        "provider": self.provider,
+                        "model_version": self.model_version,
+                        "status_code": response.status_code,
+                        "response_preview": preview,
+                    },
+                )
+            for line in response.iter_lines():
+                # 关键：墙钟判定放在**读循环内**；抛错即关闭连接，端点侧随之中止生成
+                # （不再占用单 worker 队列）。
+                if time.perf_counter() > deadline:
+                    raise ModelTimeoutError(
+                        "模型服务响应超时（流式读取超过墙钟上限）",
                         details={
                             "provider": self.provider,
                             "model_version": self.model_version,
-                            "status_code": response.status_code,
+                            "timeout_s": self._http_timeout_s,
+                            "partial_chars": sum(len(item) for item in chunks),
                         },
                     )
-                if not 200 <= response.status_code < 300:
-                    raw = response.read()
-                    preview = redact_text(raw[: _PREVIEW_LIMIT].decode("utf-8", "replace"))
-                    raise ModelCallFailedError(
-                        "模型服务返回非 2xx 状态",
-                        details={
-                            "provider": self.provider,
-                            "model_version": self.model_version,
-                            "status_code": response.status_code,
-                            "response_preview": preview,
-                        },
-                    )
-                for line in response.iter_lines():
-                    # 关键：墙钟判定放在**读循环内**；抛错即退出 with，httpx 关闭 socket，
-                    # 端点侧随之中止生成（不再占用单 worker 队列）。
-                    if time.perf_counter() > deadline:
-                        raise ModelTimeoutError(
-                            "模型服务响应超时（流式读取超过墙钟上限）",
-                            details={
-                                "provider": self.provider,
-                                "model_version": self.model_version,
-                                "timeout_s": self._http_timeout_s,
-                                "partial_chars": sum(len(item) for item in chunks),
-                            },
-                        )
-                    if not line:
-                        continue
-                    text_line = line.strip()
-                    if not text_line.startswith("data:"):
-                        continue
-                    data = text_line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        payload = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(payload.get("usage"), dict):
-                        usage_payload = payload["usage"]
-                    for choice in payload.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        content = delta.get("content")
-                        if isinstance(content, str):
-                            chunks.append(content)
-                        if choice.get("finish_reason"):
-                            finish_reason = str(choice["finish_reason"])
+                if not line:
+                    continue
+                text_line = line.strip()
+                if not text_line.startswith("data:"):
+                    continue
+                data = text_line[5:].strip()
+                if data == "[DONE]":
+                    done_seen = True
+                    break
+                try:
+                    payload = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(payload.get("usage"), dict):
+                    usage_payload = payload["usage"]
+                for choice in payload.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content")
+                    if isinstance(content, str):
+                        chunks.append(content)
+                    # FIX-02A：finish_reason 只取首个非空值，不被后续块覆盖。
+                    if choice.get("finish_reason") and finish_reason is None:
+                        finish_reason = str(choice["finish_reason"])
         except httpx.TimeoutException:
             raise ModelTimeoutError(
                 "模型服务响应超时",
@@ -356,6 +405,22 @@ class OpenAICompatibleAdapter(ModelAdapter):
                 "模型服务不可达",
                 details={"provider": self.provider, "model_version": self.model_version},
             ) from None
+        finally:
+            if response is not None:
+                response.close()
+
+        # FIX-02A：未收到 [DONE] 说明流被半截断，绝不能把半截内容当成功返回。
+        if not done_seen:
+            raise ModelCallFailedError(
+                "模型服务 SSE 流被截断（未收到 [DONE]）",
+                details={
+                    "provider": self.provider,
+                    "model_version": self.model_version,
+                    "reason": "SSE_TRUNCATED",
+                    "partial_chars": sum(len(item) for item in chunks),
+                    "finish_reason": finish_reason,
+                },
+            )
 
         text = "".join(chunks)
         if not text.strip():

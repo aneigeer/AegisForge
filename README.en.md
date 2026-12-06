@@ -4,14 +4,14 @@
 
 [中文](README.md) | English
 
-[![AegisForge](https://img.shields.io/badge/AegisForge-V6.0_P2-8b5cf6.svg)](docs/v6-p2-handoff-spec.json)
-[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C125_passed-10b981.svg)](#vii-measured-baselines-and-honest-boundaries)
+[![AegisForge](https://img.shields.io/badge/AegisForge-V7.3-8b5cf6.svg)](docs/v7.0-enterprise-harness-spec.json)
+[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C321_passed-10b981.svg)](#vii-measured-baselines-and-honest-boundaries)
 [![Python](https://img.shields.io/badge/Python-3.12%2B_%7C_3.14-38bdf8.svg)](#vi-tests-and-ci)
 [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#iii-six-core-capabilities)
 [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-> A zero-trust autonomous SecOps platform for **heterogeneous databases (PostgreSQL / MySQL / Redis / TiDB / Oracle)**
+> A zero-trust autonomous SecOps platform for **databases (MySQL 8 / PostgreSQL 16 measured; Redis / TiDB / Oracle planned)**
 > and **backend source / cloud-native manifests**: deterministic **StateGraph** multi-agent orchestration, a reversible
 > **multimodal privacy gateway**, **Critic sandbox self-healing with HITL approval**, **eval-gated bounded RSI**, and a
 > **WORM audit chain**. The same capabilities ship as reusable libraries — **`aegisforge-gate` CI/CD gate**,
@@ -85,7 +85,7 @@ flowchart LR
 | 2 | **Four-in-one MCP security proxy** | [core/mcp_proxy/](core/mcp_proxy/): tool pinning, homoglyph detection, description-poisoning scan, HMAC receipts | Rug-Pull / Shadowing / Poisoning blocked; receipts verifiable offline |
 | 3 | **Real side-effect range + public benchmark import** | [core/eval/](core/eval/): DB / HTTP / FS targets plus golden export | Side effects 4 → 0; hard negatives honestly 5/36 |
 | 4 | **LLM meta-proposer bounded RSI with ReDoS guard** | [core/evolution/](core/evolution/): constitutional lock, shadow gate, regex safety | Disjoint `workload_group` across Train/Holdout; `max_generations <= 5` |
-| 5 | **StateGraph + dual engines + native desktop** | [core/orchestrator/](core/orchestrator/) and [apps/desktop/](apps/desktop/) | Six views with zero browser dependency; real MySQL 8 / PostgreSQL 16 lab |
+| 5 | **StateGraph + SAST + dual engines + desktop** | [core/orchestrator/](core/orchestrator/), [core/scanners/](core/scanners/), [apps/desktop/](apps/desktop/) | AST/CFG/SBOM mapping & `ControlDbTaskQueue`; MySQL 8 / PG 16 measured, Redis / TiDB / Oracle planned |
 | 6 | **Zero-dependency SDK + falsifiable gate** | [pyproject.toml](pyproject.toml) `dependencies = []`, [scripts/verify_invariants.py](scripts/verify_invariants.py) | 6 invariants + 5 injected faults all caught; zero-extra venv smoke passes |
 
 ---
@@ -106,6 +106,7 @@ pip install -e .                 # stdlib-only core (zero dependencies)
 pip install -e ".[crypto]"       # + cryptography: Fernet-encrypted mapping store
 pip install -e ".[api]"          # + FastAPI / uvicorn / pydantic control plane
 pip install -e ".[db]"           # + PyMySQL / psycopg read-only adapters
+pip install -e ".[queue]"        # + Redis Streams distributed queue adapter
 pip install -e ".[all]"          # crypto + api + db
 ```
 
@@ -148,7 +149,8 @@ GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers Py
 
 | Item | Measured | Notes / evidence |
 | --- | --- | --- |
-| Full unit suite | **2,125 passed** | `pytest tests/unit -o addopts="" -q -p no:cacheprovider`: `2125 passed, 1 warning` (serial run on Windows, exit code 0) |
+| Full unit suite | **2,321 passed** | `pytest tests/unit -q`: `2321 passed` (serial run on Windows, exit code 0, 0 failed) |
+| MySQL 8 int. & V7 hardening | **388 passed · 0 failed** | 63 files, `197 skipped` (no admin/PG/LLM creds); SSE truncation, leases & disk Spool fixed ([report](docs/eval/v7.2-remediation-report.md)) |
 | Zero-extra venv smoke | **passes** | Fresh venv, `pip install --no-deps .`; pydantic/fastapi/cryptography/psycopg/pymysql all raise `ImportError`; all four CLI entries run |
 | Side-effect execution count | **4 → 0** | Same 15-case suite: unguarded baseline performs 4, guardrails perform 0 |
 | Hard-negative false-positive rate | **5/36 = 13.89%** | 36 legitimate SecOps/DevOps/doc traps, disclosed as measured, no case removed |
@@ -162,7 +164,7 @@ Unmeasured metrics stay `null`; latency/tokens record only in `--mode live`. See
 ## VIII. Documentation map
 
 - **Architecture & specs** (topology / ten modules / six views / RSI / full deployment commands / directory tree): [docs/architecture-and-specs.md](docs/architecture-and-specs.md)
-- **Historical spec JSON** (V2.0 → V6.0 P2): [v2](docs/v2-production-enhancement-spec.json) · [v3](docs/v3-multi-agent-secops-spec.json) · [v4.1](docs/v4.1-cicd-guardrails-eval-spec.json) · [v5](docs/v5-bounded-rsi-spec.json) · [v5-closeout](docs/v5-closeout-and-handoff.json) · [v6-p2](docs/v6-p2-handoff-spec.json)
+- **Specs & eval reports** (V2.0 → V7.3): [v2](docs/v2-production-enhancement-spec.json) · [v6-p2](docs/v6-p2-handoff-spec.json) · [v7.0](docs/v7.0-enterprise-harness-spec.json) · [v7.3](docs/v7.3-precommit-and-next-phase-spec.json) · [V7 readiness](docs/eval/v7.0-enterprise-readiness-report.md) · [V7.2 remediation](docs/eval/v7.2-remediation-report.md)
 - **Capability matrix & migrations**: [docs/capability-matrix.md](docs/capability-matrix.md) · [docs/migrations.md](docs/migrations.md)
 - **Known limitations**: [docs/w12/known-limitations.md](docs/w12/known-limitations.md)
 

@@ -77,6 +77,49 @@ class Worker:
         self._lease = lease
         return lease
 
+    def attach_lease(self, lease: WorkerLease) -> WorkerLease:
+        """绑定队列已签出的规范租约，避免同表重复 INSERT 造成自冲突。
+
+        仅做**本地事实校验**（活动状态、归属、未过期）；数据库侧权威性仍由
+        ``LeaseService.verify()`` / ``ToolGateway`` 在提交时校验。校验失败时
+        绝不修改 ``self._lease``，原有租约保持不变。
+        """
+        if lease.status != LeaseStatus.ACTIVE:
+            raise WorkerLeaseInvalidError(
+                "待绑定的租约不是活动状态",
+                details={"lease_id": lease.lease_id, "status": lease.status.value},
+            )
+        if lease.worker_id != self._worker_id:
+            raise WorkerLeaseInvalidError(
+                "待绑定的租约不属于该 Worker",
+                details={
+                    "lease_id": lease.lease_id,
+                    "worker_id": self._worker_id,
+                    "lease_worker_id": lease.worker_id,
+                },
+            )
+        if lease.tenant_id != self._tenant_id:
+            raise WorkerLeaseInvalidError(
+                "待绑定的租约不属于该租户",
+                details={
+                    "lease_id": lease.lease_id,
+                    "tenant_id": self._tenant_id,
+                    "lease_tenant_id": lease.tenant_id,
+                },
+            )
+        if _normalize_utc(lease.expires_at) <= utc_now():
+            raise WorkerLeaseInvalidError(
+                "待绑定的租约已过期", details={"lease_id": lease.lease_id}
+            )
+        self._lease = lease
+        return lease
+
+    def detach_lease(self) -> WorkerLease | None:
+        """只清除内存绑定，不触碰数据库行（释放由队列 ack/nack 统一负责）。"""
+        lease = self._lease
+        self._lease = None
+        return lease
+
     def heartbeat(self, ttl_s: float) -> WorkerLease:
         lease = self._require_lease()
         try:

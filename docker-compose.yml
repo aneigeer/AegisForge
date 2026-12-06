@@ -205,6 +205,37 @@ services:
       timeout: 5s
       retries: 10
 
+  # V7.2 FIX-05B：Redis 队列后端，仅在 queue profile 下启用（仅 control_net）。
+  redis:
+    profiles: ["queue"]
+    image: redis:7.4-alpine
+    ports:
+      - "127.0.0.1:${DG_REDIS_PORT:-6379}:6379"
+    networks:
+      - control_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # V7.2 FIX-05B：mock OTLP/SIEM 收集器，仅在 observability profile 下启用（仅 control_net）。
+  mock_otel_siem:
+    profiles: ["observability"]
+    image: python:3.14-slim
+    ports:
+      - "127.0.0.1:${DG_MOCK_OTEL_PORT:-4318}:4318"
+    volumes:
+      - ./deploy/mock_otel_siem.py:/app/mock_otel_siem.py:ro
+    command: ["python", "/app/mock_otel_siem.py"]
+    networks:
+      - control_net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:4318/health', timeout=2)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 networks:
   control_net:
     name: dbguardian_control_net

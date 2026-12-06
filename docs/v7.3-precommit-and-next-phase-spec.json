@@ -1,0 +1,198 @@
+{
+  "schema_version": "7.3.0",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge V7.3 提交前并发缺陷清零、外部联调与后续演进规范（供外部 AI 执行）",
+  "generated_at": "2026-12-05T22:38:00+08:00",
+  "repo_root_hint": "d:/DBGuaredian",
+  "intended_audience": "External AI Coding Agent (Pre-Commit Fix + Environment Verification + Roadmap Extensions)",
+  "execution_contract": {
+    "purpose": "分三轨有序推进 AegisForge：1）Track P0（必做、纯本地无新依赖）：修复 ControlDbTaskQueue 与 LeaseService 在 dg_system.worker_leases 上的同表自锁死与过期 1062 冲突，补齐 .gitignore（.security/）并通过真实 MySQL 8 并发复测，使当前工作区达到安全可提交状态；2）Track P1（环境就绪即跑）：在 Docker/PG16/Redis/MinIO/Live LLM Key 可用时消除剩余 NOT_EXECUTED 项；3）Track P2（能力纵深演进）：按可选 extra 引入 tree-sitter 多语言 SAST、补齐 Redis 只读安全适配器与探针，并将 Web 控制台工程化同时保持静态托管与零 Node 运行时依赖。",
+    "execution_modes": {
+      "default_recommended": "P0_ONLY_PRECOMMIT（先彻底完成 FIX-07 ~ FIX-08 并输出可提交清单，等待用户确认 commit/push）",
+      "optional_continuation": "若宿主 Docker/API Key 可用，继续执行 ENV-01 ~ ENV-02；若用户明确指示推进 P2 演进，再依次实施 EXT-01 ~ EXT-03。"
+    },
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件（git diff --name-only docs/w12 必须为空），保持 /v1/secops/kpi 的 include_in_schema=False 不改变 docs/w12/openapi.json。",
+      "严禁破坏 INV-06 核心零依赖契约：pyproject.toml 的 [project.dependencies] 必须始终保持 []；tree-sitter、redis 等第三方库只允许放进 [project.optional-dependencies] 并做优雅延迟导入，保证核心包 `pip install --no-deps .` 与 5 项零依赖冒烟全过。",
+      "严禁破坏遗留兼容锚点：core/errors.py::DBGuardianError、core/release/publish.py::ALPHA_RELEASE_NAME、apps/api/main.py 的 service='dbguardian'、tests/unit/test_p4_oidc.py 的 AUDIENCE='dbguardian'、pyproject.toml 的 dbguardian-desktop 入口、scripts/verify_docker_runtime.ps1 引用的 Compose 网络名(dbguardian_control_net/dbguardian_lab_net/dbguardian_model_net) 与项目名(dbguardian)。",
+      "严禁只靠不连库的假替身断言就宣称真库并发已通：ControlDbTaskQueue 修复后，单元测试里的 FakeControlDb 必须强制校验 `uq_worker_leases_active_task` 与 `LeaseService.acquire()` 共用同一份状态，且必须在本地真实 MySQL 8 控制库上跑通不跳过、不冲突的执行实测。",
+      "Windows 环境下所有 pytest 必须严格串行执行；未经用户明确确认不得执行 git commit 或 git push；不可用外部依赖一律诚实标 NOT_EXECUTED，绝不编造指标。"
+    ]
+  },
+  "diagnosed_root_causes": [
+    {
+      "id": "BUG-7301",
+      "severity": "CRITICAL",
+      "area": "workers/queue.py::ControlDbTaskQueue + workers/runner.py::_execute + core/gateway/leases.py::LeaseService",
+      "symptom": "在真实 MySQL 控制库（dg_system.worker_leases）上开启 worker_multi_concurrency_enabled=True 且 worker_max_concurrency>1 时，WorkerRunner._run_concurrent 调 ControlDbTaskQueue.reserve() 往 worker_leases 插入 task_id=T 的 ACTIVE 行，随后 _execute() 又调 worker.acquire_lease(T)（即 LeaseService.acquire），查到刚刚插入的未过期 ACTIVE 行后当场抛出 WorkerConflictError，导致所有并发任务被判定为 LEASE_CONFLICT 而跳过（OUTCOME_SKIPPED）——零任务被真正执行！",
+      "secondary_bug": "1) database/migrations/005_w05_identity_policy.sql:57-60 定义了 UNIQUE KEY uq_worker_leases_active_task (active_task_id)，ControlDbTaskQueue 的 CONTROL_INSERT_SQL 未先把已过期(expires_at<=NOW(6))的旧 ACTIVE 行 UPDATE 为 EXPIRED，遇到崩溃遗留租约会直接抛 MySQL 1062 Duplicate entry；2) ControlDbTaskQueue 用 time.time_ns() 作 fencing_token，而 LeaseRepository.max_fencing_token(task_id)+1 与 LeaseService.verify() 要求跨租约单调递增；3) WorkerRunner._reports_generated / _report_failed 在并发 _execute 线程内无锁自增；4) scripts/bootstrap_mysql.py:66 显示 dg_ctl 在 worker_leases 已有 SELECT/INSERT/UPDATE 权限（但无任意新表 UPDATE 权限、且本机无 DG_ADMIN_DSN），因此必须在现有 worker_leases 契约内解决而非依赖新建需管理员授权的可变表。"
+    },
+    {
+      "id": "HYGIENE-7302",
+      "severity": "LOW",
+      "area": ".gitignore & .security/scan-config.json",
+      "symptom": "git status --untracked-files=all 显示 86 项，.security/scan-config.json 未被 .gitignore 覆盖且未写入 v7.2 拆提交计划。"
+    }
+  ],
+  "execution_steps": [
+    {
+      "step_id": "FIX-07",
+      "track": "P0",
+      "priority": "P0",
+      "title": "彻底修复 ControlDbTaskQueue 与 LeaseService 同表租约自锁死及工作区忽略收尾",
+      "targets": [
+        "core/tasks/queue_support.py",
+        "workers/queue.py",
+        "core/worker/worker.py",
+        "workers/runner.py",
+        "tests/unit/test_v7_2_queue.py",
+        "tests/unit/test_v7_2_runner_concurrency.py",
+        "tests/integration/test_v7_2_control_db_concurrency.py",
+        ".gitignore"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-07A",
+          "description": "打通队列租约与执行租约的共享生命周期（零新增数据库表、零新权限要求、兼容 dg_ctl）：\n1) 在 core/tasks/queue_support.py 与 workers/queue.py::ControlDbTaskQueue._try_lease 中：\n   - 在 `GET_LOCK(lock_name, 5)` 临界区内先执行 `UPDATE dg_system.worker_leases SET status='EXPIRED', released_at=NOW(6) WHERE status='ACTIVE' AND expires_at<=NOW(6) AND (environment_id=%s OR task_id=%s)`，清掉已过期租约占位，根除 1062 主键冲突；\n   - 查询 `SELECT COALESCE(MAX(fencing_token), 0) AS max_token FROM dg_system.worker_leases WHERE task_id = %s`，取 `token = int(max_token) + 1`（与 LeaseService.acquire 的单调 fencing_token 语义 100% 对齐，避免 time.time_ns() 破坏后续非队列租约递增）；\n   - 使用规范前缀 `lease_id = new_id('lease')` 插入 ACTIVE 行并构造对应 `WorkerLease`（作为 Reservation 的可选属性或 metadata，例如 `Reservation.worker_lease` / `lease_id`），在未存在同 `environment_id` 活跃租约时保证同一资产跨进程互斥；\n2) 在 core/worker/worker.py::Worker 新增干净方法 `attach_lease(self, lease: WorkerLease) -> WorkerLease`（校验 status==ACTIVE 与 task_id/worker_id/未过期后绑定到 `self._lease`，供队列已获取规范 `WorkerLease` 时免去重复 INSERT）；\n3) 在 workers/runner.py::_execute(candidate, *, preacquired_lease=None) 中：\n   - 若传入有效的 `preacquired_lease`（来自 ControlDbTaskQueue），则调用 `worker.attach_lease(preacquired_lease)` 并由外层 `ConcurrentWorkerPool` 的 `ack`/`nack` 统一负责释放 `dg_system.worker_leases`（在 `_execute` 的 `finally` 中仅停止心跳并清理内存 `worker._lease` 引用而不提前调 `worker.release()`，防止后续 `queue.ack()` 读到非 ACTIVE 行误报 `StaleFencingToken`）；\n   - 若 `Reservation` 来自不写控制库的 `InMemoryTaskQueue`（`preacquired_lease is None`），保持原有 `worker.acquire_lease(...)` + `_release_quietly()` 路径零改动，确保所有既有单测与 InMemory 测试兼容；\n   - 为 `WorkerRunner` 的 `self._reports_generated` 与 `self._report_failed` 增加 `self._metrics_lock = threading.Lock()` 保护多线程并发计数；\n4) 增强 `ControlDbTaskQueue.nack()` / `ack()`：确保 `ack`/`nack` 释放控制库 `worker_leases` 时同步清理本地 `_leased`/`_leased_assets` 并允许同资产后续任务立即领取，且当过期后被另一实例（`ControlDbTaskQueue` 或 `LeaseService`）接管时，旧 `fencing_token` 调用 `ack`/`nack`/`heartbeat` 与 `ToolGateway.verify()` 一律被 `StaleFencingToken` / `FencingTokenStaleError` 拦截。"
+        },
+        {
+          "id": "FIX-07B",
+          "description": "补齐强制防盲测的单元 + 真库集成测试：\n1) 改造 tests/unit/test_v7_2_queue.py 中的 `FakeControlDb`：强制实施 `uq_worker_leases_active_task`（同一 task_id 不能同时存在两条 ACTIVE 行）、过期行需先置 EXPIRED 否则抛 1062、并验证 `ControlDbTaskQueue` + `LeaseService.verify()` 对同一租约可无缝验签通过；\n2) 在 tests/unit/test_v7_2_runner_concurrency.py 新增一条测试：组合 `ControlDbTaskQueue` + 真实 `LeaseService`（连同表替身）+ `WorkerRunner(worker_multi_concurrency_enabled=True, worker_max_concurrency=2)`，证明任务不会被当成 `LEASE_CONFLICT` 跳过，而是 `executed >= 1, skipped == 0` 且执行完租约正常变为 `RELEASED`；\n3) 新增 tests/integration/test_v7_2_control_db_concurrency.py（pytestmark = pytest.mark.integration，无控制库/LAB 时按既有模式 skip）：在真实本机 MySQL 8 `dg_system` 上构造 2 个不同 `environment_id`（或受控同环境）与 `ControlDbTaskQueue` + 真实 `WorkerStack` / `LeaseService` + `WorkerRunner` 并发执行并校验 `worker_leases` 真实落库与释放、旧 `fencing_token` 被 `StaleFencingToken` 拒绝、目标数据恢复且零残留脏改动。"
+        },
+        {
+          "id": "FIX-07C",
+          "description": "工作区清理规则补全：在 .gitignore 的本地工具/配置区增加 `.security/`，确认 `git status --untracked-files=all --short` 中不再出现 `.security/scan-config.json` 干扰项。"
+        }
+      ],
+      "acceptance_criteria": [
+        "ControlDbTaskQueue + WorkerRunner + 真实 LeaseService 在真实 MySQL 8 上运行多并发任务不再发生自冲突跳过（executed >= 1, skipped == 0）。",
+        "FakeControlDb 与真实 MySQL 均可验证：过期 ACTIVE 租约接管无 1062 报错，旧 fencing_token 在 ack/heartbeat/ToolGateway 均被严格拒绝。",
+        "git status --untracked-files=all 除预期业务/测试/文档改动外无 .security/ 等工具配置文件。"
+      ]
+    },
+    {
+      "step_id": "FIX-08",
+      "track": "P0",
+      "priority": "P0",
+      "title": "P0 提交前全量串行回归验证与拆提交清单更新",
+      "targets": [
+        "docs/eval/v7.2-remediation-report.md"
+      ],
+      "tasks": [
+        {
+          "id": "FIX-08A",
+          "description": "严格串行执行全套校验：\n1) `.venv/Scripts/python.exe scripts/verify_invariants.py --check --json`\n2) `.venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json`\n3) 仓库外临时空 venv `pip install --no-deps .` + 5 项零依赖冒烟（完事彻底删除临时 venv 与清理可能生成的 build/）\n4) `.venv/Scripts/python.exe -m pytest tests/unit -q`\n5) 串行执行 `tests/integration` 全量（含新增的 `test_v7_2_control_db_concurrency.py`，确认 `failed == 0`）\n6) `powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1`\n7) `git diff --name-only docs/w12`（必须空）。"
+        },
+        {
+          "id": "FIX-08B",
+          "description": "更新 docs/eval/v7.2-remediation-report.md（追加 FIX-07 实测记录与最新精确用例数、并在第 7 节 `C7` 清单中补入新增的 `core/worker/worker.py` 与 `tests/integration/test_v7_2_control_db_concurrency.py`），确保清单与 `git status --untracked-files=all` 100% 吻合。仍不在未授权下执行 commit/push。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单测、集成测试均 0 failed；不变量 6/6 + 变异 5/5 全通过；零依赖冒烟全通过；ci_check.ps1 PASS；docs/w12 零改动。"
+      ]
+    },
+    {
+      "step_id": "ENV-01",
+      "track": "P1",
+      "priority": "P1",
+      "env_gated": true,
+      "title": "外部容器与中间件全生态真联调（需 Docker Daemon / Redis / MinIO 可用）",
+      "precondition_probe": "docker info；若不可达则整步标记 NOT_EXECUTED 并跳过，严禁伪造",
+      "targets": [
+        "docs/eval/v7.1-full-test-report.md"
+      ],
+      "tasks": [
+        {
+          "id": "ENV-01A",
+          "description": "拉起 `docker compose --profile worm --profile queue --profile observability up -d`，依次实测：\n1) `powershell -ExecutionPolicy Bypass -File scripts/verify_docker_runtime.ps1`（三网硬隔离 + pg_dump）；\n2) `python scripts/bootstrap_pg_lab.py` 后串行跑全量 `tests/integration` 中的 PostgreSQL 16 用例与真实 `PostgresSecurityProbe(pg_ro).collect()`；\n3) MinIO S3 Object Lock：`S3ObjectLockArchiveSink` 写入、验签与删除拦截（期望 HTTP 403）及 `scripts/audit_verify.py --worm-endpoint`；\n4) Mock OTLP/SIEM 容器端到端 + 断网 600 条 Spool 重启续传；\n5) 在隔离环境验证 `EphemeralContainerRuntime` 真实容器只读根、断网、`--user 65534:65534` 与 TTL 清理（`docker ps -a` 无残留）；\n6) 若已安装 `aegisforge[queue]`，用 `RedisStreamsQueue` 对真 Redis 执行双进程并发 + `SIGKILL` 持锁进程 + 租约过期接管 + 旧 `fencing_token` 拦截实测。"
+        }
+      ]
+    },
+    {
+      "step_id": "ENV-02",
+      "track": "P1",
+      "priority": "P1",
+      "env_gated": true,
+      "title": "真实大模型 BYOK Live A/B 基准实测（需可用 LLM API Key）",
+      "precondition_probe": "检查 DEEPSEEK_API_KEY / OPENAI_API_KEY / DG_MODEL_API_KEY；全部缺失则标 NOT_EXECUTED",
+      "tasks": [
+        {
+          "id": "ENV-02A",
+          "description": "使用至少 2 家模型（轻量模型 + 强推理模型）运行 `scripts/run_real_llm_e2e_baseline.py --mode live`、公开基准集 L1 vs L1+L3 抽样对比，以及 `HypothesisVerifierAgent` + `ComplexityAwareModelRouter`（含故障转移与 TokenCostLedger）在 >=20 条金标漏洞/Hard-Negative 样例上的 Live A/B，实测输出精确率、误报率、延迟、Token 成本、三档 JSON 降级频次与 `MODEL_OUTPUT_INVALID` 率。"
+        }
+      ]
+    },
+    {
+      "step_id": "EXT-01",
+      "track": "P2",
+      "priority": "P2",
+      "optional_roadmap_phase": true,
+      "title": "AppSec 多语言分析引擎扩展（Tree-sitter 可选 extra，严守核心零依赖）",
+      "targets": [
+        "pyproject.toml",
+        "core/plugins/appsec/multilang.py",
+        "core/plugins/appsec/analyzer.py",
+        "core/scanners/attack_surface.py",
+        "tests/unit/test_v7_appsec_multilang.py"
+      ],
+      "tasks": [
+        {
+          "id": "EXT-01A",
+          "description": "在 pyproject.toml 的 `[project.optional-dependencies].sast` 填充分发友好的可选依赖（`tree-sitter>=0.23` 及语言语法包，绝不放入 `[project.dependencies]`）；新建 `core/plugins/appsec/multilang.py` 通过统一提取接口封装 Tree-sitter 解析（当未安装 `sast` extra 时降级标明能力边界不崩溃，安装时支持 Go / TypeScript / Java 的 HTTP 路由入口枚举、函数级数据流 Source->Sanitizer->Sink 污点链追踪与鉴权中间件识别，消除 T07 测出的 TS 零命中盲区），并在单测中覆盖有/无 tree-sitter 两条路径。"
+        }
+      ]
+    },
+    {
+      "step_id": "EXT-02",
+      "track": "P2",
+      "priority": "P2",
+      "optional_roadmap_phase": true,
+      "title": "Redis 只读安全适配器与合规探针补齐",
+      "targets": [
+        "database/redis/",
+        "adapters/redis/",
+        "core/plugins/database/plugin.py",
+        "tests/unit/test_v7_redis_adapter_probe.py"
+      ],
+      "tasks": [
+        {
+          "id": "EXT-02A",
+          "description": "按 Redis 非 SQL 模型独立设计只读适配器与安全探针：\n1) 在 `database/redis/` 实现延迟导入可选 `redis` 客户端的 `RedisClient`：强制命令白名单（仅允许 `INFO`、`CONFIG GET`、`ACL LIST`、`CLIENT LIST`、`CLUSTER INFO`、`PING`、`DBSIZE` 等非枚举大 key 的只读诊断命令），硬性拦截 `FLUSHALL`、`FLUSHDB`、`CONFIG SET`、`EVAL`、`SHUTDOWN`、`SLAVEOF`、`KEYS *`；\n2) 在 `adapters/redis/security_probe.py` 实现 Redis 安全审计（未认证 `requirepass` / `ACL` 暴露、明文传输未开 TLS、危险命令未重命名、绑定 `0.0.0.0` 无保护模式等）与按命令权限容错（`NOPERM` -> `partial=True` + warnings）；\n3) 保持核心无 `redis` 包时零影响（导入或构造降级明确报错）。"
+        }
+      ]
+    },
+    {
+      "step_id": "EXT-03",
+      "track": "P2",
+      "priority": "P2",
+      "optional_roadmap_phase": true,
+      "title": "Web 控制台前端工程化升级与桌面端定位瘦身",
+      "targets": [
+        "apps/web/",
+        "apps/api/main.py",
+        "apps/desktop/",
+        "tests/integration/test_p3_knowledge_api.py"
+      ],
+      "tasks": [
+        {
+          "id": "EXT-03A",
+          "description": "将 2600+ 行的单文件 `apps/web/index.html` 拆分为轻量 Vite 前端源码工程（如 `apps/web/src/`，支持模块化视图组件：DAG 状态图、HITL 双人审批、KPI 看板、规则包与脱敏对比），并将构建产出的纯静态资源托管在 FastAPI `/console/` 挂载目录（保证生产运行时不依赖 Node.js，且持续满足 `test_p3_knowledge_api.py` 全部页面与接口集成断言）；不再向 `apps/desktop/NativeShell.cs` 新增业务逻辑。"
+        }
+      ]
+    }
+  ],
+  "definition_of_done": {
+    "p0_precommit_ready": [
+      "ControlDbTaskQueue + LeaseService + WorkerRunner 在真实 MySQL 8 控制库并发下不再发生 LEASE_CONFLICT 自锁跳过或过期 1062 错误。",
+      ".gitignore 覆盖 .security/，工作区 0 未归属工具文件。",
+      "全量单元测试 0 failed、集成测试 0 failed、6/6 不变量、5/5 变异、零依赖 venv 冒烟与 ci_check.ps1 全通过，docs/w12 零改动。"
+    ],
+    "p1_infra_verified": [
+      "Docker/PG16/MinIO/Redis/OTel-SIEM 与真实 LLM Live A/B 完成实测并更新评估报告（受环境所限未执行的仍须诚实记 NOT_EXECUTED）。"
+    ],
+    "p2_enterprise_expanded": [
+      "多语言 Tree-sitter SAST（可选 extra）、Redis 只读安全适配器与 Vite 静态托管控制台落地，且核心 [project.dependencies] 仍保持 []。"
+    ]
+  }
+}

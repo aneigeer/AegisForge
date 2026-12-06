@@ -14,13 +14,18 @@ import hashlib
 import hmac
 import json
 import os
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal, Mapping, Protocol, Sequence, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Protocol, Sequence, runtime_checkable
 from urllib.parse import quote, urlsplit
 
 import httpx
+
+if TYPE_CHECKING:
+    from core.audit.spool import BoundedDiskSpool
 
 from core.errors import RequestInvalidError
 from core.logging import get_logger
@@ -466,18 +471,264 @@ class S3ObjectLockArchiveSink:
         return resp.status_code
 
 
+ALERT_ARCHIVE_WRITE_FAILED = "ARCHIVE_WRITE_FAILED"
+
+
+class ArchiveDispatcher:
+    """V7-04B：非阻塞、批次锚定的审计归档调度器。
+
+    ``submit`` 只入内存缓冲（不阻塞请求/任务主链路），按批量或时间间隔触发
+    ``sink.append``；归档失败**绝不抛出**，只记录结构化降级告警并保留待重试
+    批次（上限 ``max_pending``，超限丢弃最旧记录并告警，避免无界内存）。
+    """
+
+    def __init__(
+        self,
+        sink: AuditArchivePort,
+        *,
+        batch_size: int = 20,
+        flush_interval_s: float = 5.0,
+        max_pending: int = 500,
+        clock: Callable[[], float] | None = None,
+        spool: "BoundedDiskSpool | None" = None,
+    ) -> None:
+        self._sink = sink
+        self._spool = spool
+        self._batch_size = max(1, int(batch_size))
+        self._flush_interval_s = max(0.0, float(flush_interval_s))
+        self._max_pending = max(self._batch_size, int(max_pending))
+        self._clock = clock or time.monotonic
+        self._pending: list[dict[str, Any]] = []
+        self._last_flush_at = self._clock()
+        self._flushed_batches = 0
+        self._failed_flushes = 0
+        self._last_error: str | None = None
+        self._lock = threading.Lock()
+
+    def submit(self, record: Mapping[str, Any]) -> None:
+        with self._lock:
+            self._pending.append(dict(record))
+            if len(self._pending) > self._max_pending:
+                overflow = len(self._pending) - self._max_pending
+                dropped = self._pending[:overflow]
+                del self._pending[:overflow]
+                if not self._spill_batch_locked(dropped):
+                    logger.error(
+                        "审计归档缓冲超限且无法落盘，丢弃最旧记录",
+                        extra={"alert": ALERT_ARCHIVE_WRITE_FAILED, "dropped": overflow},
+                    )
+            due_by_size = len(self._pending) >= self._batch_size
+            due_by_time = (
+                self._flush_interval_s > 0
+                and (self._clock() - self._last_flush_at) >= self._flush_interval_s
+            )
+            if due_by_size or due_by_time:
+                self._flush_locked()
+
+    def flush(self) -> list[ArchiveRef]:
+        """同步冲刷全部待归档批次；失败时返回已成功批次并保留待重试记录。"""
+
+        with self._lock:
+            return self._flush_locked()
+
+    def _flush_locked(self) -> list[ArchiveRef]:
+        refs: list[ArchiveRef] = []
+        if self._spool is not None:
+            drained, ok = self._drain_spool_locked()
+            refs.extend(drained)
+            if not ok:
+                # Spool 回放失败（通常 sink 不可用）时不能把内存批次留在
+                # 进程内，否则重启即丢；整批按 batch_size 切块落盘后再返回。
+                self._spill_pending_locked()
+                self._last_flush_at = self._clock()
+                return refs
+        while self._pending:
+            batch = self._pending[: self._batch_size]
+            try:
+                ref = self._sink.append(batch)
+            except Exception as exc:  # noqa: BLE001 - 归档失败不得阻断关键事务
+                self._failed_flushes += 1
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                logger.error(
+                    "审计归档写入失败（保留待重试批次）",
+                    extra={
+                        "alert": ALERT_ARCHIVE_WRITE_FAILED,
+                        "pending": len(self._pending),
+                        "reason": self._last_error,
+                    },
+                )
+                if self._spill_batch_locked(batch):
+                    del self._pending[: len(batch)]
+                break
+            del self._pending[: len(batch)]
+            self._flushed_batches += 1
+            refs.append(ref)
+        self._last_flush_at = self._clock()
+        return refs
+
+    def _spill_batch_locked(self, records: Sequence[Mapping[str, Any]]) -> bool:
+        """把待重试批次写入有界磁盘 Spool；无 Spool 或落盘失败返回 False。"""
+        if self._spool is None or not records:
+            return False
+        try:
+            self._spool.append(
+                {"kind": "worm_batch", "records": [dict(record) for record in records]}
+            )
+        except Exception as exc:  # noqa: BLE001 - 落盘失败必须告警而非抛出
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            logger.error(
+                "审计归档 Spool 落盘失败（fail-closed 告警）",
+                extra={"alert": ALERT_ARCHIVE_WRITE_FAILED, "reason": self._last_error},
+            )
+            return False
+        return True
+
+    def _spill_pending_locked(self) -> None:
+        """把全部内存 pending 按 ``batch_size`` 分块落盘后清空。
+
+        块必须整体落盘成功才从内存删除，落盘失败立即停止以保留剩余记录。
+        """
+        while self._pending:
+            batch = self._pending[: self._batch_size]
+            if not self._spill_batch_locked(batch):
+                return
+            del self._pending[: len(batch)]
+
+    def _drain_spool_locked(self) -> tuple[list[ArchiveRef], bool]:
+        """按 FIFO 回放 Spool 中未确认批次；整批 sink.append 成功后才会 ack。"""
+        refs: list[ArchiveRef] = []
+        if self._spool is None:
+            return refs, True
+        handled: set[int] = set()
+        while True:
+            entries = [entry for entry in self._spool.peek(limit=100) if entry.seq not in handled]
+            if not entries:
+                return refs, True
+            for entry in entries:
+                handled.add(entry.seq)
+                payload = entry.payload if isinstance(entry.payload, Mapping) else {}
+                if str(payload.get("kind", "")) != "worm_batch":
+                    self._spool.ack(entry.seq)
+                    continue
+                records = list(payload.get("records") or [])
+                try:
+                    ref = self._sink.append(records)
+                except Exception as exc:  # noqa: BLE001 - 保留未确认条目待下次重试
+                    self._failed_flushes += 1
+                    self._last_error = f"{type(exc).__name__}: {exc}"
+                    logger.error(
+                        "审计归档 Spool 回放失败（保留未确认批次）",
+                        extra={
+                            "alert": ALERT_ARCHIVE_WRITE_FAILED,
+                            "pending": self._spool.pending_count(),
+                            "reason": self._last_error,
+                        },
+                    )
+                    return refs, False
+                self._spool.ack(entry.seq)
+                self._flushed_batches += 1
+                refs.append(ref)
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "pending": len(self._pending),
+                "flushed_batches": self._flushed_batches,
+                "failed_flushes": self._failed_flushes,
+                "last_error": self._last_error,
+                "batch_size": self._batch_size,
+                "spool_pending": self._spool.pending_count() if self._spool is not None else 0,
+            }
+
+    def close(self) -> None:
+        """停机清理：先冲刷缓冲，再关闭底层 sink 与 Spool（若支持）。"""
+
+        self.flush()
+        with self._lock:
+            self._spill_pending_locked()
+        close = getattr(self._sink, "close", None)
+        if callable(close):
+            close()
+        if self._spool is not None:
+            self._spool.close()
+
+
+def _secret_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if hasattr(value, "get_secret_value"):
+        return str(value.get_secret_value())
+    return str(value)
+
+
+def build_archive_dispatcher(settings: Any) -> ArchiveDispatcher:
+    """按 Settings 装配 WORM 归档调度器（local / s3_object_lock）。"""
+
+    backend = str(getattr(settings, "worm_backend", "local") or "local").lower()
+    if backend == "local":
+        sink: AuditArchivePort = LocalArchiveSink(
+            str(getattr(settings, "worm_local_path", "runs/audit-archive.jsonl"))
+        )
+    elif backend == "s3_object_lock":
+        endpoint = str(getattr(settings, "worm_s3_endpoint", "") or "").strip()
+        bucket = str(getattr(settings, "worm_s3_bucket", "") or "").strip()
+        access_key = _secret_value(getattr(settings, "worm_s3_access_key", None))
+        secret_key = _secret_value(getattr(settings, "worm_s3_secret_key", None))
+        if not endpoint or not bucket or not access_key or not secret_key:
+            raise RequestInvalidError(
+                "S3 Object Lock 归档配置不完整",
+                details={"backend": backend},
+            )
+        sink = S3ObjectLockArchiveSink(
+            S3ObjectLockConfig(
+                endpoint_url=endpoint,
+                bucket=bucket,
+                access_key=access_key,
+                secret_key=secret_key,
+                region=str(getattr(settings, "worm_s3_region", "us-east-1") or "us-east-1"),
+                prefix=str(getattr(settings, "worm_s3_prefix", "audit-worm") or "audit-worm"),
+                retention_mode=str(
+                    getattr(settings, "worm_retention_mode", "COMPLIANCE") or "COMPLIANCE"
+                ),  # type: ignore[arg-type]
+                retention_days=int(getattr(settings, "worm_retention_days", 730) or 730),
+            )
+        )
+    else:
+        raise RequestInvalidError(
+            "不支持的 WORM 后端", details={"worm_backend": backend}
+        )
+    spool = None
+    spool_dir = getattr(settings, "worm_spool_dir", None)
+    if spool_dir:
+        from core.audit.spool import BoundedDiskSpool
+
+        spool = BoundedDiskSpool(
+            str(spool_dir),
+            max_bytes=int(getattr(settings, "worm_spool_max_bytes", 16_777_216) or 16_777_216),
+        )
+    return ArchiveDispatcher(
+        sink,
+        batch_size=int(getattr(settings, "worm_batch_size", 20) or 20),
+        flush_interval_s=float(getattr(settings, "worm_flush_interval_s", 5.0) or 5.0),
+        spool=spool,
+    )
+
+
 def root_digest_of(records: Sequence[Mapping[str, Any]]) -> str:
     """对一组记录取链根摘要（供外部锚定使用），统一走规范化入口。"""
     return sha256_hex(canonical_json([dict(record) for record in records]))
 
 
 __all__ = [
+    "ALERT_ARCHIVE_WRITE_FAILED",
     "ARCHIVE_RECORD_VERSION",
+    "ArchiveDispatcher",
     "ArchiveRef",
     "AuditArchivePort",
     "LocalArchiveSink",
     "ObjectStorageArchiveSink",
     "S3ObjectLockArchiveSink",
     "S3ObjectLockConfig",
+    "build_archive_dispatcher",
     "root_digest_of",
 ]

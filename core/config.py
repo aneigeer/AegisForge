@@ -10,7 +10,8 @@ import secrets
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from core.errors import ConfigError
+from core.errors import ConfigError, SsrfBlockedError
+from core.models.ssrf import validate_base_url
 from database.mysql.dsn import DsnParseError, MysqlDsn, parse_mysql_dsn
 from database.postgres.dsn import PgDsn, PgDsnParseError, parse_pg_dsn
 
@@ -81,6 +82,65 @@ class Settings(BaseSettings):
     metrics_auth_required: bool | None = None
     # 专属 metrics 令牌（与 Principal 二选一；不得写入源码/配置文件）。
     metrics_token: SecretStr | None = None
+
+    # ---- V7-04：沙箱 / WORM / OTLP / SIEM / KMS ------------------------------
+    sandbox_runtime: Literal["auto", "docker", "podman", "dry_run"] = "auto"
+    sandbox_image: str = "alpine:3.20"
+    sandbox_pids_limit: int = Field(default=128, ge=16, le=4096)
+
+    # WORM：local = 本地追加式哈希链；s3_object_lock = S3/MinIO 合规对象锁。
+    worm_backend: Literal["local", "s3_object_lock"] = "local"
+    worm_local_path: str = "runs/audit-archive.jsonl"
+    worm_s3_endpoint: str | None = None
+    worm_s3_bucket: str | None = None
+    worm_s3_access_key: SecretStr | None = None
+    worm_s3_secret_key: SecretStr | None = None
+    worm_s3_region: str = "us-east-1"
+    worm_s3_prefix: str = "audit-worm"
+    worm_retention_mode: Literal["GOVERNANCE", "COMPLIANCE"] = "COMPLIANCE"
+    worm_retention_days: int = Field(default=730, ge=1, le=36_500)
+    worm_batch_size: int = Field(default=20, ge=1, le=1_000)
+    worm_flush_interval_s: float = Field(default=5.0, gt=0, le=3_600)
+    # V7-04B：有界磁盘 Spool（None = 保持纯内存、不做持久化）。
+    worm_spool_dir: str | None = None
+    worm_spool_max_bytes: int = Field(default=16_777_216, ge=1)
+
+    # OTLP/HTTP JSON 导出与 SIEM Webhook（必须通过 SSRF 校验）。
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_export_timeout_s: float = Field(default=10.0, gt=0, le=60)
+    siem_webhook_url: str | None = None
+    siem_webhook_secret: SecretStr | None = None
+    # V7-04B：OTLP/SIEM 失败重试的有界磁盘 Spool 目录（None = 仅内存）。
+    telemetry_spool_dir: str | None = None
+
+    # KMS：local = 多版本 Fernet 信封；http_vault = 外接 Vault Transit。
+    kms_provider: Literal["local", "http_vault"] = "local"
+    kms_current_version: str = Field(default="v1", min_length=1, max_length=32)
+    kms_key_versions: dict[str, SecretStr] = Field(default_factory=dict)
+    kms_vault_url: str | None = None
+    kms_vault_token: SecretStr | None = None
+
+    @field_validator("otel_exporter_otlp_endpoint", "siem_webhook_url", "kms_vault_url")
+    @classmethod
+    def _validate_outbound_url(cls, value: object, info: object) -> str | None:
+        """V7-04B/C：出站 URL 必须通过 SSRF 校验（DNS 解析前置于连接）。"""
+        if value is None or not str(value).strip():
+            return None
+        data = getattr(info, "data", {}) or {}
+        env = str(data.get("env", "dev"))
+        allowlist = data.get("byok_allowed_hosts", ()) or ()
+        # 测试/开发允许用假解析器验证结构化 URL；生产必须走真实 DNS 判定。
+        resolver = None if env == "prod" else (lambda host, port: ("203.0.113.10",))
+        try:
+            validate_base_url(
+                str(value),
+                allowlist=allowlist,
+                allow_http=env != "prod",
+                resolver=resolver,
+            )
+        except SsrfBlockedError as exc:
+            raise ValueError(f"出站 URL 未通过 SSRF 校验：{exc.message}") from exc
+        return str(value)
 
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod
@@ -206,9 +266,10 @@ class Settings(BaseSettings):
     # 必须 >= 单次工具 timeout（写工具 timeout_ms=5000，即 5s），
     # 否则"优雅"停机可能在写到一半时切断连接，制造未知结果。
     worker_shutdown_grace_s: float = Field(default=30.0, gt=0, le=300)
-    # 本轮**固定为 1**：跨任务并发会放大 R2 写风险且缺少并发证据链验证，
-    # 多并发留给 W08 之后的独立评审。取值范围有意写成 ge=1 le=1。
-    worker_max_concurrency: int = Field(default=1, ge=1, le=1)
+    # 默认固定为 1：跨任务并发会放大 R2 写风险，必须显式打开多并发开关
+    # （`worker_multi_concurrency_enabled`）并通过资产级写锁/fencing_token 评审。
+    worker_max_concurrency: int = Field(default=1, ge=1, le=64)
+    worker_multi_concurrency_enabled: bool = False
     # 执行主体（写入信封的 `actor_user_id`）：默认取审批的 `requested_by`。
     # 本项仅作显式覆盖/兜底（审批申请人字段为空时），**不用于**"换个主体重试"——
     # 审批消费用的是服务端构造的 `worker:<id>` 主体，与 actor 无关。
@@ -287,7 +348,47 @@ class Settings(BaseSettings):
                 raise ValueError("生产环境禁止 dev_local 认证绕过")
             if self.gateway_signing_key is None or not self.gateway_signing_key.get_secret_value().strip():
                 raise ValueError("生产环境必须配置 gateway_signing_key")
+        self._validate_v704_options()
         return self
+
+    def _validate_v704_options(self) -> None:
+        """V7-04：WORM/Object Lock 与 KMS 的合规配置校验（fail closed）。"""
+
+        if self.worm_backend == "s3_object_lock":
+            missing = [
+                name
+                for name, value in (
+                    ("worm_s3_endpoint", self.worm_s3_endpoint),
+                    ("worm_s3_bucket", self.worm_s3_bucket),
+                    ("worm_s3_access_key", self.worm_s3_access_key),
+                    ("worm_s3_secret_key", self.worm_s3_secret_key),
+                )
+                if value is None or not str(
+                    value.get_secret_value() if hasattr(value, "get_secret_value") else value
+                ).strip()
+            ]
+            if missing:
+                raise ValueError(f"worm_backend=s3_object_lock 需要配置：{', '.join(missing)}")
+            if (
+                self.worm_retention_mode == "COMPLIANCE"
+                and self.worm_retention_days < 730
+            ):
+                raise ValueError(
+                    "S3 Object Lock COMPLIANCE 模式 retention_days 必须 >= 730 天"
+                )
+        if self.kms_provider == "http_vault":
+            missing_kms = [
+                name
+                for name, value in (
+                    ("kms_vault_url", self.kms_vault_url),
+                    ("kms_vault_token", self.kms_vault_token),
+                )
+                if value is None or not str(
+                    value.get_secret_value() if hasattr(value, "get_secret_value") else value
+                ).strip()
+            ]
+            if missing_kms:
+                raise ValueError(f"kms_provider=http_vault 需要配置：{', '.join(missing_kms)}")
 
     def gateway_key(self) -> bytes:
         """返回 Gateway 信封签名密钥；开发环境未配置时使用进程内临时密钥。"""

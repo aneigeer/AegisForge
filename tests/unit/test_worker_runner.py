@@ -964,6 +964,19 @@ def test_runner_rejects_multi_concurrency() -> None:
         WorkerRunner(stack)
 
 
+def test_runner_requires_task_queue_for_multi_concurrency() -> None:
+    stack = FakeStack(
+        tasks=[],
+        steps={},
+        approvals={},
+        settings=_settings(
+            worker_max_concurrency=2, worker_multi_concurrency_enabled=True
+        ),
+    )
+    with pytest.raises(ValueError, match="多并发需要 task_queue"):
+        WorkerRunner(stack)
+
+
 # ---------------------------------------------------------------------------
 # 心跳线程
 # ---------------------------------------------------------------------------

@@ -18,11 +18,16 @@ from typing import Any
 
 import pytest
 
-from core.errors import ConfigError
+from core.errors import (
+    ConfigError,
+    ModelCallFailedError,
+    ModelTimeoutError,
+    ModelUnavailableError,
+)
 from core.models.contracts import ModelRequest, ModelResponse, ModelRole, ModelUsage
 from core.models.factory import build_model_gateway
 from core.models.gateway import ModelGateway
-from core.models.router import ModelRoleRouter
+from core.models.router import ComplexityAwareModelRouter, ComplexityTier, ModelRoleRouter
 
 
 class _StubAdapter:
@@ -248,3 +253,87 @@ def test_schema_can_be_disabled_for_incompatible_endpoints() -> None:
     gateway.generate_structured([{"role": "user", "content": "x"}], _OkModel)
     assert adapter.calls[0].response_schema is None
     assert adapter.calls[0].response_format == "json"
+
+
+# ---------------------------------------------------------------------------
+# FIX-02C 跨 Provider 故障转移
+# ---------------------------------------------------------------------------
+
+
+class _RaisingAdapter:
+    """始终抛指定错误的适配器桩，用于模拟主/备用 Provider 失败。"""
+
+    provider = "stub"
+    adapter_version = "0.0.1"
+
+    def __init__(self, model_name: str, error: Exception) -> None:
+        self.model_name = model_name
+        self.model_version = f"stub/{model_name}"
+        self._error = error
+        self.calls: list[ModelRequest] = []
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        self.calls.append(request)
+        raise self._error
+
+
+def test_complete_with_decision_fails_over_and_records_ledger() -> None:
+    primary = _RaisingAdapter("primary-7b", ModelUnavailableError("down"))
+    backup = _StubAdapter("backup-3b")
+    router = ComplexityAwareModelRouter(
+        primary,
+        tier_adapters={ComplexityTier.LIGHT: primary},
+        fallback_adapters={ComplexityTier.LIGHT: [backup]},
+    )
+
+    response, decision = router.complete_with_decision(_request(ModelRole.PLANNER))
+
+    assert response.model_version == "stub/backup-3b"
+    assert decision.degraded is True
+    assert decision.reason == "PROVIDER_FAILOVER"
+    assert decision.model_name == "backup-3b"
+    assert len(primary.calls) == 1 and len(backup.calls) == 1
+    # 记账为实际执行的备用模型用量（15 tokens）。
+    assert router.ledger.usage_for(ComplexityTier.LIGHT).total_tokens == 15
+
+
+def test_complete_with_decision_tries_multiple_fallbacks_in_order() -> None:
+    primary = _RaisingAdapter("primary-7b", ModelTimeoutError("timeout"))
+    broken = _RaisingAdapter("broken-3b", ModelCallFailedError("boom"))
+    good = _StubAdapter("good-3b")
+    router = ComplexityAwareModelRouter(
+        primary,
+        fallback_adapters={ComplexityTier.LIGHT: [broken, good]},
+    )
+
+    response, decision = router.complete_with_decision(_request(ModelRole.PLANNER))
+
+    assert response.model_version == "stub/good-3b"
+    assert decision.model_name == "good-3b"
+    assert len(broken.calls) == 1 and len(good.calls) == 1
+
+
+def test_complete_with_decision_primary_success_does_not_fail_over() -> None:
+    primary = _StubAdapter("primary-7b")
+    backup = _StubAdapter("backup-3b")
+    router = ComplexityAwareModelRouter(
+        primary, fallback_adapters={ComplexityTier.LIGHT: [backup]}
+    )
+
+    _, decision = router.complete_with_decision(_request(ModelRole.PLANNER))
+
+    assert not backup.calls
+    assert decision.degraded is False
+    assert decision.reason == ""
+    assert decision.model_name == "primary-7b"
+
+
+def test_complete_with_decision_all_fallbacks_fail_raises_last_error() -> None:
+    primary = _RaisingAdapter("primary-7b", ModelTimeoutError("timeout"))
+    backup = _RaisingAdapter("backup-3b", ModelUnavailableError("also down"))
+    router = ComplexityAwareModelRouter(
+        primary, fallback_adapters={ComplexityTier.LIGHT: [backup]}
+    )
+
+    with pytest.raises(ModelUnavailableError):
+        router.complete_with_decision(_request(ModelRole.PLANNER))

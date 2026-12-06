@@ -20,7 +20,7 @@ from core.assurance.soak_runner import MultiWorkerSoakRunner  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="DBGuardian 多 Worker 并发长稳与故障接管压测")
+    parser = argparse.ArgumentParser(description="AegisForge 多 Worker 并发长稳与故障接管压测")
     parser.add_argument("--workers", type=int, default=2, help="并发 Worker 数（建议 >= 2）")
     parser.add_argument("--tasks", type=int, default=40, help="压测任务总数")
     parser.add_argument("--duration-s", type=float, default=30.0, help="最大运行时长（秒）")

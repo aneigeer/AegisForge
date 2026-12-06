@@ -55,11 +55,16 @@ def _run_worker(*args: str, timeout_s: float = 180.0) -> subprocess.CompletedPro
     env = dict(os.environ)
     # 明确关闭启动自愈：否则进程启动阶段可能抢先改动历史任务，掩盖本次注入。
     env["DG_RECOVER_ON_STARTUP"] = "false"
+    # Windows cp936 locale 下强制子进程以 UTF-8 输出，避免父进程解码失败。
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     return subprocess.run(
         [sys.executable, "-m", "workers", *args],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_s,
         env=env,
     )

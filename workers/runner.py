@@ -80,6 +80,12 @@ from workers.discovery import (
     discover_candidates,
 )
 from workers.heartbeat import HeartbeatWorkerPort, LeaseHeartbeat
+from workers.queue import (
+    ConcurrentWorkerPool,
+    QueueTask,
+    TaskQueueError,
+    TaskQueuePort,
+)
 from workers.report_assembly import ALERT_REPORT_FAILED
 
 logger = get_logger(__name__)
@@ -122,6 +128,10 @@ class WorkerPort(HeartbeatWorkerPort, Protocol):
     ) -> ToolResult: ...
 
     def release(self) -> Any: ...
+
+    def attach_lease(self, lease: Any) -> Any: ...
+
+    def detach_lease(self) -> Any: ...
 
 
 class TaskServicePort(Protocol):
@@ -261,10 +271,25 @@ class WorkerRunner:
         limit: int = 10,
         max_cycles: int | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        task_queue: TaskQueuePort | None = None,
     ) -> None:
         settings = stack.settings
-        if int(getattr(settings, "worker_max_concurrency", 1)) != 1:
-            raise ValueError("本轮 Worker 只支持单并发（worker_max_concurrency=1）")
+        concurrency = int(getattr(settings, "worker_max_concurrency", 1))
+        multi_enabled = bool(getattr(settings, "worker_multi_concurrency_enabled", False))
+        if concurrency != 1 and not multi_enabled:
+            raise ValueError(
+                "本轮 Worker 只支持单并发（worker_max_concurrency=1）；"
+                "如需多并发请显式开启 worker_multi_concurrency_enabled"
+            )
+        if multi_enabled and concurrency > 1 and task_queue is None:
+            raise ValueError("多并发需要 task_queue")
+        # 多并发仅在"开关打开 + 并发>1 + 显式提供队列"三者同时成立时生效，
+        # 其余组合保持原串行路径逐字不变。
+        self._concurrent = bool(
+            multi_enabled and concurrency > 1 and task_queue is not None
+        )
+        self._concurrency = concurrency
+        self._task_queue = task_queue
         self._stack = stack
         self._settings = settings
         self._poll_interval_s = float(
@@ -286,6 +311,8 @@ class WorkerRunner:
         self._readonly_dispatcher = getattr(stack, "readonly_dispatcher", None)
         self._reports_generated = 0
         self._report_failed = 0
+        # FIX-07：并发 _execute 线程会在同一轮内写这两个计数，必须加锁。
+        self._metrics_lock = threading.Lock()
         # KD-4：节流时钟可注入（测试不需要 sleep）；`None` 表示"本次运行还没扫过"。
         self._monotonic = monotonic
         self._last_sweep_at: float | None = None
@@ -358,8 +385,9 @@ class WorkerRunner:
                     extra={"error": str(exc)},
                 )
         # W10 L2：两个报告计数按**轮**重置（与 `cycles=1` 的语义一致）。
-        self._reports_generated = 0
-        self._report_failed = 0
+        with self._metrics_lock:
+            self._reports_generated = 0
+            self._report_failed = 0
         candidates = self._discover(self._stack, limit=self._limit)
         counters = {
             OUTCOME_EXECUTED: 0,
@@ -368,31 +396,109 @@ class WorkerRunner:
             OUTCOME_FAILED: 0,
             OUTCOME_UNKNOWN: 0,
         }
-        for candidate in candidates:
-            if self._stop.is_set():
-                # 停止请求后不再领取新的租约；剩余候选计入 skipped 由退出码体现。
-                counters[OUTCOME_SKIPPED] += 1
-                continue
-            outcome_code = self._execute(candidate)
-            counters[outcome_code] = counters.get(outcome_code, 0) + 1
+        if self._concurrent:
+            for code, count in self._run_concurrent(candidates).items():
+                counters[code] = counters.get(code, 0) + count
+        else:
+            for candidate in candidates:
+                if self._stop.is_set():
+                    # 停止请求后不再领取新的租约；剩余候选计入 skipped 由退出码体现。
+                    counters[OUTCOME_SKIPPED] += 1
+                    continue
+                outcome_code = self._execute(candidate)
+                counters[outcome_code] = counters.get(outcome_code, 0) + 1
         reconcile_failed = 1 if outcome.failed else 0
-        report = RunReport(
-            cycles=1,
-            discovered=len(candidates),
-            executed=counters[OUTCOME_EXECUTED],
-            denied=counters[OUTCOME_DENIED],
-            skipped=counters[OUTCOME_SKIPPED],
-            # `failed` 语义逐字不变：核对失败仍占 1 个 failed（保护既有断言）。
-            failed=counters[OUTCOME_FAILED] + reconcile_failed,
-            unknown_outcome=counters[OUTCOME_UNKNOWN],
-            reconciled=outcome.reconciled,
-            reconcile_failed=reconcile_failed,
-            reconcile_scanned_total=outcome.scanned_total,
-            reports_generated=self._reports_generated,
-            report_failed=self._report_failed,
-        )
+        with self._metrics_lock:
+            report = RunReport(
+                cycles=1,
+                discovered=len(candidates),
+                executed=counters[OUTCOME_EXECUTED],
+                denied=counters[OUTCOME_DENIED],
+                skipped=counters[OUTCOME_SKIPPED],
+                # `failed` 语义逐字不变：核对失败仍占 1 个 failed（保护既有断言）。
+                failed=counters[OUTCOME_FAILED] + reconcile_failed,
+                unknown_outcome=counters[OUTCOME_UNKNOWN],
+                reconciled=outcome.reconciled,
+                reconcile_failed=reconcile_failed,
+                reconcile_scanned_total=outcome.scanned_total,
+                reports_generated=self._reports_generated,
+                report_failed=self._report_failed,
+            )
         self._last_report = report
+        # V7-04B：每轮结束冲刷审计归档缓冲（local 落盘 / S3 Object Lock 批次锚定）。
+        archive = getattr(self._stack, "archive", None)
+        if archive is not None:
+            try:
+                archive.flush()
+            except Exception as exc:  # noqa: BLE001 - 归档失败不得中断调度
+                logger.warning(
+                    "审计归档冲刷失败（降级告警，不中断调度）",
+                    extra={"alert": "ARCHIVE_WRITE_FAILED", "reason": type(exc).__name__},
+                )
         return report
+
+    def _run_concurrent(self, candidates: list[Candidate]) -> dict[str, int]:
+        """多并发路径：候选灌入 `task_queue`，由 `ConcurrentWorkerPool` 消费。
+
+        同资产由队列租约互斥、不同资产并行；handler 按 task_id 映射回 Candidate
+        并复用 `_execute`。SKIPPED/DENIED/FAILED/UNKNOWN 仍由线程池 ack（写操作
+        不重试）；未预期异常在此收敛为 `OUTCOME_FAILED`，避免单任务打挂整批消费。
+        """
+        if self._stop.is_set():
+            return {OUTCOME_SKIPPED: len(candidates)}
+        queue = self._task_queue
+        if queue is None:  # __init__ 已保证多并发必提供队列，此处仅防御性兜底
+            raise ValueError("多并发需要 task_queue")
+        by_task_id = {candidate.task_id: candidate for candidate in candidates}
+        for candidate in candidates:
+            task = candidate.task
+            try:
+                queue.enqueue(
+                    QueueTask(
+                        task_id=candidate.task_id,
+                        asset_id=str(getattr(task, "environment_id", "") or ""),
+                        tenant_id=str(getattr(task, "tenant_id", "") or ""),
+                        priority=str(getattr(task, "risk_level", "P2") or "P2"),
+                        payload={
+                            "tool_name": candidate.tool_name,
+                            "step_id": candidate.step_id,
+                        },
+                    )
+                )
+            except TaskQueueError:
+                # 已在队列中（上一轮残留/重复发现）：沿用已有租约，不重复入队。
+                continue
+
+        def handler(reservation: Any) -> str:
+            candidate = by_task_id.get(reservation.task.task_id)
+            if candidate is None:
+                return OUTCOME_SKIPPED
+            if self._stop.is_set():
+                return OUTCOME_SKIPPED
+            try:
+                # FIX-07：ControlDbTaskQueue 已写入 worker_leases，直接复用该租约，
+                # 不在 _execute 内二次 acquire（否则 LeaseService 会判定 LEASE_CONFLICT）。
+                return self._execute(
+                    candidate,
+                    preacquired_lease=getattr(reservation, "worker_lease", None),
+                )
+            except Exception as exc:  # noqa: BLE001 - 单任务异常不得打挂线程池
+                logger.error(
+                    "并发执行候选异常，按失败收敛（不重试）",
+                    extra={
+                        "task_id": getattr(candidate.task, "task_id", None),
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                return OUTCOME_FAILED
+
+        pool = ConcurrentWorkerPool(queue, handler, max_workers=self._concurrency)
+        counts: dict[str, int] = {}
+        for outcome_code in pool.run_once(
+            worker_id=str(getattr(self._stack, "worker_id", "worker"))
+        ):
+            counts[outcome_code] = counts.get(outcome_code, 0) + 1
+        return counts
 
     def run_forever(self) -> RunReport:
         """循环执行直到 `request_stop()`；返回累计报告。"""
@@ -598,7 +704,9 @@ class WorkerRunner:
             )
 
     # ---- single candidate ----------------------------------------------
-    def _execute(self, candidate: Candidate) -> str:
+    def _execute(
+        self, candidate: Candidate, *, preacquired_lease: Any | None = None
+    ) -> str:
         stack = self._stack
         settings = self._settings
         try:
@@ -646,24 +754,51 @@ class WorkerRunner:
 
         actor_user_id = candidate.requested_by or str(settings.worker_actor_user_id)
         worker = stack.worker_for(actor_user_id)
-        try:
-            worker.acquire_lease(
-                task.task_id,
-                task.environment_id,
-                ttl_s=float(settings.worker_lease_ttl_s),
-            )
-        except WorkerConflictError as exc:
-            # 已有活动租约：跳过该候选，不延迟重试、不改换任务。
-            logger.info(
-                "候选被其他 Worker 持有租约，跳过",
-                extra={
-                    "task_id": task.task_id,
-                    "approval_id": candidate.approval_id,
-                    "reason": "LEASE_CONFLICT",
-                    "owner": exc.details.get("worker_id"),
-                },
-            )
-            return OUTCOME_SKIPPED
+        if preacquired_lease is not None:
+            # FIX-07：队列已在 worker_leases 写入 ACTIVE 行，直接绑定它。
+            # 绝不再调 acquire_lease()，否则 LeaseService 会把自己的租约判成冲突。
+            if getattr(preacquired_lease, "task_id", None) != task.task_id:
+                logger.warning(
+                    "预领取租约与候选任务不匹配，跳过（不重试）",
+                    extra={
+                        "task_id": task.task_id,
+                        "lease_id": getattr(preacquired_lease, "lease_id", None),
+                        "reason": "PREACQUIRED_LEASE_TASK_MISMATCH",
+                    },
+                )
+                return OUTCOME_SKIPPED
+            try:
+                worker.attach_lease(preacquired_lease)
+            except WorkerLeaseInvalidError as exc:
+                logger.warning(
+                    "预领取租约失效，跳过（不重试）",
+                    extra={
+                        "task_id": task.task_id,
+                        "approval_id": candidate.approval_id,
+                        "code": exc.code.value,
+                        "reason": "PREACQUIRED_LEASE_INVALID",
+                    },
+                )
+                return OUTCOME_SKIPPED
+        else:
+            try:
+                worker.acquire_lease(
+                    task.task_id,
+                    task.environment_id,
+                    ttl_s=float(settings.worker_lease_ttl_s),
+                )
+            except WorkerConflictError as exc:
+                # 已有活动租约：跳过该候选，不延迟重试、不改换任务。
+                logger.info(
+                    "候选被其他 Worker 持有租约，跳过",
+                    extra={
+                        "task_id": task.task_id,
+                        "approval_id": candidate.approval_id,
+                        "reason": "LEASE_CONFLICT",
+                        "owner": exc.details.get("worker_id"),
+                    },
+                )
+                return OUTCOME_SKIPPED
 
         heartbeat = self._heartbeat_factory(
             worker,
@@ -708,7 +843,17 @@ class WorkerRunner:
             return OUTCOME_FAILED
         finally:
             heartbeat.stop(timeout_s=self._shutdown_grace_s)
-            self._release_quietly(worker, task.task_id)
+            if preacquired_lease is not None:
+                # 数据库 RELEASED 只能由外层 ConcurrentWorkerPool 的
+                # queue.ack()/nack() 写；此处仅清内存引用，避免旧 token
+                # 在 ack 时被判成 StaleFencingToken。
+                detach = getattr(worker, "detach_lease", None)
+                if callable(detach):
+                    detach()
+                elif hasattr(worker, "_lease"):
+                    setattr(worker, "_lease", None)
+            else:
+                self._release_quietly(worker, task.task_id)
 
         outcome = _classify(result)
         logger.info(
@@ -757,7 +902,8 @@ class WorkerRunner:
                 task, tool_call_id=tool_call_id, succeeded=succeeded
             )
         except Exception as exc:  # noqa: BLE001 - 下游失败不得中断主循环
-            self._report_failed += 1
+            with self._metrics_lock:
+                self._report_failed += 1
             logger.error(
                 "报告发布抛错，本轮继续（不回滚、不阻塞、不冒泡）",
                 extra={
@@ -774,7 +920,8 @@ class WorkerRunner:
             )
             return
         if getattr(outcome, "generated", False):
-            self._reports_generated += 1
+            with self._metrics_lock:
+                self._reports_generated += 1
             logger.info(
                 "报告已生成",
                 extra={
@@ -785,7 +932,8 @@ class WorkerRunner:
             )
             return
         if getattr(outcome, "failed", False):
-            self._report_failed += 1
+            with self._metrics_lock:
+                self._report_failed += 1
             logger.error(
                 "报告生成失败，本轮继续（不回滚、不阻塞、不冒泡）",
                 extra={

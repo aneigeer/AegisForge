@@ -12,13 +12,28 @@ import pytest
 from pydantic import ValidationError
 
 from core.config import Settings
+from core.security.env_sanitize import sanitize_no_proxy
 from database.mysql.connection import MysqlClient
 from database.postgres.connection import PgClient
+
+
+def _sanitize_no_proxy_env() -> None:
+    """把 `NO_PROXY`/`no_proxy` 中的 `[::1]` 归一为裸 `::1`。
+
+    部分开发机的 `NO_PROXY` 含带方括号的 `[::1]`，导致本机服务被误判需走代理。
+    只需在进程导入时清洗一次，对大小写两个键同值处理。
+    """
+    for key in ("NO_PROXY", "no_proxy"):
+        current = os.environ.get(key)
+        if current is not None:
+            os.environ[key] = sanitize_no_proxy(current)
+
 
 # 测试进程默认关闭启动恢复：`TestClient(app)` 会触发 lifespan，历史未完成任务
 # （本机实测 763 条非终态）会被逐条 transition / emit，而每条 SQL 都新建 TCP 连接，
 # 形成「启动恢复风暴」。仅影响本测试进程；tests/ 下没有用例依赖 recover_on_startup=True。
 os.environ.setdefault("DG_RECOVER_ON_STARTUP", "false")
+_sanitize_no_proxy_env()
 
 
 @pytest.fixture(scope="session")

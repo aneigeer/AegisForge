@@ -161,7 +161,7 @@ def test_console_is_served_and_wired() -> None:
         page = client.get("/console/")
         assert page.status_code == 200, page.text
         body = page.text
-        assert "DBGuardian" in body
+        assert "AegisForge" in body
         assert "/v1/knowledge" in body
         assert "/v1/model-providers" in body
         assert "两级确认" in body

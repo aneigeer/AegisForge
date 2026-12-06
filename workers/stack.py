@@ -29,6 +29,7 @@ from adapters.lab_assembly import build_lab_stack, is_lab_mysql_target
 from adapters.mysql.readback import MysqlReadbackAdapter
 from core.approval.service import ApprovalService
 from core.audit.service import AuditService
+from core.audit.worm import ArchiveDispatcher, build_archive_dispatcher
 from core.config import Settings
 from core.errors import ConfigError
 from core.execution.reconciler import Reconciler
@@ -44,6 +45,7 @@ from core.security.roles import Role
 from core.tasks.models import Task
 from core.tasks.repository import TaskRepository
 from core.tasks.service import TaskService
+from core.telemetry.tracing import SiemWebhookSender, build_siem_sender
 from core.tools.contracts import ToolContext
 from core.tools.registry import ToolRegistry
 from core.verification.repository import VerificationResultRepository
@@ -51,6 +53,7 @@ from core.verification.verifier import Verifier
 from core.worker.worker import Worker
 from database.mysql.connection import MysqlClient
 from workers import __version__ as WORKERS_VERSION
+from workers.queue import TaskQueuePort
 from workers.report_assembly import TaskReportPublisher, build_report_publisher
 
 CONTROL_DATABASE_ID = "dg_system"
@@ -136,6 +139,12 @@ class WorkerStack:
     report_publisher: TaskReportPublisher | None = None
     #: P6-T1：只读诊断派发消费者；`None` 表示历史替身未装配。
     readonly_dispatcher: Any | None = None
+    #: V7-04B：审计归档批量写入器（local / s3_object_lock）。
+    archive: ArchiveDispatcher | None = None
+    #: V7-04B：可选 SIEM Webhook 投递器（未配置时为 None）。
+    siem_sender: SiemWebhookSender | None = None
+    #: V7.2 / C-RUNNER-CONCURRENCY@1：受控多并发任务队列；None 表示走单并发原路径。
+    task_queue: TaskQueuePort | None = None
 
     @property
     def lab_write_enabled(self) -> bool:
@@ -236,6 +245,10 @@ def build_worker_stack(
             },
         )
 
+    # V7-04B：审计归档与 SIEM 在主运行链装配（归档失败不阻断关键事务）。
+    archive = build_archive_dispatcher(settings)
+    siem_sender = build_siem_sender(settings)
+
     # AC④：生产装配**必须**引用唯一装配点，不得在 workers/ 里手搓注册表。
     lab_stack = build_lab_stack(
         settings=settings,
@@ -243,6 +256,7 @@ def build_worker_stack(
         environment_row=environment_row,
         ro_client=ro_client,
         rw_client=rw_client,
+        archive=archive,
     )
     registry: ToolRegistry = lab_stack["registry"]
     repository = lab_stack["repository"]
@@ -330,6 +344,17 @@ def build_worker_stack(
         redaction_gate=redaction_gate,
     )
 
+    # V7.2 / C-RUNNER-CONCURRENCY@1：仅在受控多并发开关打开且并发>1 时装配
+    # 跨进程安全的 ControlDbTaskQueue，否则保持 None（走单并发原路径）。
+    task_queue: TaskQueuePort | None = None
+    if (
+        settings.worker_multi_concurrency_enabled
+        and settings.worker_max_concurrency > 1
+    ):
+        from workers.queue import ControlDbTaskQueue
+
+        task_queue = ControlDbTaskQueue(control_client, repository=repository)
+
     return WorkerStack(
         settings=settings,
         worker_id=resolved_worker_id,
@@ -354,6 +379,9 @@ def build_worker_stack(
         redaction=redaction_gate,
         report_publisher=report_publisher,
         readonly_dispatcher=readonly_dispatcher,
+        archive=archive,
+        siem_sender=siem_sender,
+        task_queue=task_queue,
     )
 
 

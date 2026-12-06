@@ -67,13 +67,19 @@ _CLEANUP_TABLES = (
 
 def _run_worker(*args: str, timeout_s: float = 180.0) -> subprocess.CompletedProcess[str]:
     """用**当前解释器**（venv 内 Python 3.14）拉起真实子进程。"""
+    env = dict(os.environ)
+    # Windows cp936 locale 下强制子进程以 UTF-8 输出，避免父进程解码失败。
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     return subprocess.run(
         [sys.executable, "-m", "workers", *args],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_s,
-        env=dict(os.environ),
+        env=env,
     )
 
 

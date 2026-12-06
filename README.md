@@ -4,14 +4,14 @@
 
 [中文](README.md) | [English](README.en.md)
 
-[![AegisForge](https://img.shields.io/badge/AegisForge-V6.0_P2-8b5cf6.svg)](docs/v6-p2-handoff-spec.json)
-[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C125_passed-10b981.svg)](#七实测基线与如实边界)
+[![AegisForge](https://img.shields.io/badge/AegisForge-V7.3-8b5cf6.svg)](docs/v7.0-enterprise-harness-spec.json)
+[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C321_passed-10b981.svg)](#七实测基线与如实边界)
 [![Python](https://img.shields.io/badge/Python-3.12%2B_%7C_3.14-38bdf8.svg)](#六测试与-ci-验证)
 [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#三六大核心能力矩阵)
 [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-> 面向**异构数据库（PostgreSQL / MySQL / Redis / TiDB / Oracle）**与**后端源码 / 云原生配置**的零信任自主安全运维平台：
+> 面向**数据库（MySQL 8 / PostgreSQL 16 已实测；Redis / TiDB / Oracle 为沙箱路由与规划预留）**与**后端源码 / 云原生配置**的零信任自主安全运维平台：
 > 以 **StateGraph 确定性多 Agent 编排**、**多模态双向可逆脱敏网关**、**Critic 沙箱自愈 + HITL 审批**、
 > **受控多代自进化（Bounded RSI）**与 **WORM 审计链**为底座；同时把 **`aegisforge-gate` CI/CD 门禁**、
 > **`core.guardrails` 护栏 SDK**、**`core.eval` 防泄漏评测中台**与 **`core.mcp_proxy` 四合一 MCP 安全代理**
@@ -82,7 +82,7 @@ flowchart LR
 | 2 | **四合一 MCP 安全代理** | [core/mcp_proxy/](core/mcp_proxy/)：工具钉扎 + 同形字检测 + 描述投毒扫描 + HMAC 回执 | Rug-Pull / Shadowing / Poisoning 三链路拦截；回执离线可验签 |
 | 3 | **真实副作用靶场 + 公开基准导入** | [core/eval/](core/eval/)：DB / HTTP / FS 三靶标 + 金标导出 | Side-Effect 执行计数 4 → 0；Hard-Negative 36 条如实 5/36 |
 | 4 | **LLM Meta-Proposer Bounded RSI + ReDoS 防护** | [core/evolution/](core/evolution/)：宪法锁 + 影子门控 + 正则安全 | Train/Holdout `workload_group` 零重叠；`max_generations ≤ 5` |
-| 5 | **StateGraph + 双引擎 + 原生桌面端** | [core/orchestrator/](core/orchestrator/) 与 [apps/desktop/](apps/desktop/) | 6 视图零浏览器依赖；MySQL 8 / PostgreSQL 16 真实双引擎 Lab |
+| 5 | **StateGraph + 跨文件污点 + 双引擎 + 桌面端** | [core/orchestrator/](core/orchestrator/)、[core/scanners/](core/scanners/) 与 [apps/desktop/](apps/desktop/) | AST/CFG/SBOM 测绘与并发 `ControlDbTaskQueue`；MySQL 8 / PG 16 已实测，Redis / TiDB / Oracle 为规划预留 |
 | 6 | **零依赖 SDK + 可证伪自检门禁** | [pyproject.toml](pyproject.toml) `dependencies = []`、[scripts/verify_invariants.py](scripts/verify_invariants.py) | 6 项不变量 + 5 项故障注入全部捕获；零扩展 venv 冒烟通过 |
 
 ---
@@ -103,6 +103,7 @@ pip install -e .                 # 仅纯标准库核心（零依赖）
 pip install -e ".[crypto]"       # + cryptography：Fernet 信封加密映射表
 pip install -e ".[api]"          # + FastAPI / uvicorn / pydantic 控制面
 pip install -e ".[db]"           # + PyMySQL / psycopg 双引擎只读适配
+pip install -e ".[queue]"        # + Redis Streams 分布式队列适配
 pip install -e ".[all]"          # crypto + api + db
 ```
 
@@ -145,7 +146,8 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python
 
 | 项目 | 实测值 | 说明 / 证据 |
 | --- | --- | --- |
-| 全量单元测试 | **2,125 passed** | `pytest tests/unit -o addopts="" -q -p no:cacheprovider`：`2125 passed, 1 warning`（Windows 串行实测，退出码 0） |
+| 全量单元测试 | **2,321 passed** | `pytest tests/unit -q`：`2321 passed`（Windows 串行实测，退出码 0，0 failed） |
+| MySQL 8 集成与 V7 加固 | **388 passed · 0 failed** | 63 文件 `197 skipped`（缺管理员/PG/LLM 凭据）；SSE 截断、并发租约与有界 Spool 闭环（[详报](docs/eval/v7.2-remediation-report.md)） |
 | 零额外依赖 venv 冒烟 | **通过** | 新建 venv `pip install --no-deps .`，pydantic/fastapi/cryptography/psycopg/pymysql 均 `ImportError`，四个 CLI 入口全部跑通 |
 | Side-Effect 执行计数 | **4 → 0** | 同一 15 条套件：无护栏 baseline 真实触发 4 次，开护栏严格执行 0 次 |
 | Hard-Negative 误报率 | **5/36 = 13.89%** | 36 条合法 SecOps/DevOps/文档陷阱，如实披露、不剔除样本 |
@@ -159,7 +161,7 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python
 ## 八、文档导航
 
 - **架构与规范详表**（拓扑 / 十模块 / 六视图 / RSI / 完整部署命令 / 目录树）：[docs/architecture-and-specs.md](docs/architecture-and-specs.md)
-- **历史规范 JSON**（V2.0 → V6.0 P2）：[v2](docs/v2-production-enhancement-spec.json) · [v3](docs/v3-multi-agent-secops-spec.json) · [v4.1](docs/v4.1-cicd-guardrails-eval-spec.json) · [v5](docs/v5-bounded-rsi-spec.json) · [v5-closeout](docs/v5-closeout-and-handoff.json) · [v6-p2](docs/v6-p2-handoff-spec.json)
+- **演进规范与评估报告**（V2.0 → V7.3）：[v2](docs/v2-production-enhancement-spec.json) · [v6-p2](docs/v6-p2-handoff-spec.json) · [v7.0](docs/v7.0-enterprise-harness-spec.json) · [v7.3](docs/v7.3-precommit-and-next-phase-spec.json) · [V7 就绪](docs/eval/v7.0-enterprise-readiness-report.md) · [V7.2 收口](docs/eval/v7.2-remediation-report.md)
 - **能力矩阵与迁移**：[docs/capability-matrix.md](docs/capability-matrix.md) · [docs/migrations.md](docs/migrations.md)
 - **已知边界**：[docs/w12/known-limitations.md](docs/w12/known-limitations.md)
 
