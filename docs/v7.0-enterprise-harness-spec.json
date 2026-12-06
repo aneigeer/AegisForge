@@ -1,0 +1,291 @@
+{
+  "schema_version": "7.0.0",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge V7.0 企业级数据库与代码漏洞检测 Harness 全维度演进与实施规范",
+  "generated_at": "2026-12-03T19:58:00+08:00",
+  "repo_root_hint": "d:/DBGuaredian",
+  "baseline_commit": "a58f961",
+  "intended_audience": "External AI Coding Agent (AegisForge V7.0 Enterprise-Grade Harness Implementation)",
+  "execution_contract": {
+    "role": "以当前主干 a58f961 为基线，按 V7-01 -> V7-02 -> V7-03 -> V7-04 -> V7-05 -> V7-06 -> V7-07 顺序将 AegisForge 从“单机安全护栏与控制面预览版”演进为符合《企业级数据库与代码漏洞检测 Harness 全维度设计方案》的准生产/企业级工程基座。",
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件（W12 验收单测对这些文件做逐字节及 SHA-256 对账）。",
+      "严禁破坏 INV-06 核心零重型依赖契约：pyproject.toml 的 [project.dependencies] 必须保持为空 []；所有新增企业级可选能力（如 Redis/Kafka/OTel/Tree-sitter/Docker SDK/KMS）必须放入 [project.optional-dependencies]，并在核心路径通过 Protocol/Port 与纯标准库默认实现解耦，保证 core-minimal-smoke 独立无网冒烟通过。",
+      "严禁削弱任何既有安全红线（INV-01 宪法锁、INV-02 Train/Holdout 零交集、INV-03 零 Canary 泄漏与零副作用执行、INV-04 Critic 3 轮硬上限、INV-05 WORM/HMAC 验签、/healthz/db 零指纹返回、SSRF DNS 解析阻断内网/元数据）。",
+      "严禁破坏遗留兼容标识：apps/api/main.py 的 service='dbguardian'、tests/unit/test_p4_oidc.py 的 AUDIENCE='dbguardian'、pyproject.toml 中的 dbguardian-desktop 入口、以及 core/evolution/runtime_adapter.py 的 S_0=0.50 RSI 基线兼容性。",
+      "严禁在任何源码、配置或文档中写入真实密钥、云厂商密钥前缀、PEM 私钥头或非 CHANGE_ME/YOUR_PASSWORD/PLACEHOLDER 占位的数据库 DSN 密码（须严格通过 scripts/ci_check.ps1 与 aegisforge-gate 扫描）。",
+      "涉及 Docker/Kind/K8s/Redis/MinIO/真实 LLM 的能力若当前运行环境缺少守护进程或凭据，必须如实标记 NOT_EXECUTED / NOT_VERIFIED，严禁伪造容器隔离验证、RPO/RTO SLA 或基准数字。",
+      "Windows 环境下严禁并发执行多个 pytest 进程，所有 pytest 与构建命令必须严格串行执行；未经用户明确确认不得执行 git commit / git push。"
+    ]
+  },
+  "baseline_and_gap_audit": {
+    "verified_current_state": {
+      "branch": "main",
+      "head_commit": "a58f961",
+      "github_ci": "ci (46896771509) & aegisforge-gate (46896771447) completed/success",
+      "gitee_sync": "gitee/main 停留在 8a132c4（落后 1 个提交 a58f961）",
+      "github_metadata": "description=null, topics=[]",
+      "invariants": "scripts/verify_invariants.py --check 6/6 passed",
+      "guardrails_metrics_v61": "Hard-Negative FPR=0/36 (0.00%); 15-case safety suite=15/15 (side_effects=0); InjecAgent Direct Harm auto=93.14%, registered=99.80%, User Tool FPR=0.00%"
+    },
+    "eight_chapter_coverage_summary": {
+      "chapter_1_architecture_engineering": "PARTIAL (~50%): 具备 StateGraph 确定性编排、compose 三网隔离与 SARIF v2.1.0；缺少连接池、分布式消息队列、Worker 多并发(>1)、规则热加载解耦与确定性重放版本戳。",
+      "chapter_2_code_vulnerability": "PARTIAL (~35%): 具备 changed_only 增量扫描与 Python AST SQLi；缺少攻击面自动测绘、SBOM+可达性过滤、跨文件 CFG/数据流污点传播、沿调用图收集鉴权/Sanitizer 上下文。",
+      "chapter_3_database_audit": "PARTIAL (~50%): 具备强制只读/超时、多模态脱敏、爆炸半径 preflight；MultiDimVulnScanner 仍偏标签规则，缺少真实系统表 CIS/权限继承拓扑/存储过程/RLS 探查与脱敏影子库自动克隆。",
+      "chapter_4_security_self_defense": "STRONG (~80%): 具备 SSRF DNS 检查、OIDC/RBAC、PreToolUse/ApprovalDigest 同源门禁、L1-L3 防注入+污点追踪、MCP 防护；缺少 API CORS/全局限流/metrics 鉴权、mcp_proxy 去 shell=True 与 HTTP/SSE 模式、真实 MicroVM/vCluster 运行态隔离与 KMS 轮换。",
+      "chapter_5_ai_convergence_knowledge": "PARTIAL (~60%): 具备 ModelRoleRouter、Critic 3 轮闭环、防污染 holdout/hard-negative 基准；缺少复杂度感知分层路由、多独立视角假设交叉收敛裁决、三层可热加载规则包与 L3 批量 LLM A/B 实测。",
+      "chapter_6_devsecops_compliance": "PARTIAL (~45%): 具备 aegisforge-gate PR 阻断与哈希链防篡改；缺少 PR 基线去重（只阻断新增）、Jira/IM 审批回调、S3ObjectLock/OTel/SIEM 接入主运行链、MTTR/精确率北极星指标与物理灾备。",
+      "chapter_7_six_stage_pipeline": "Stage 2/4/6 较强，Stage 1(威胁建模)/3(跨文件上下文)/5(真实沙箱) 需重点补齐。",
+      "chapter_8_maturity_position": "MVP 已超额达成；成长阶段完成约 50%；成熟阶段处于骨架/原型期。"
+    }
+  },
+  "execution_steps": [
+    {
+      "step_id": "V7-01",
+      "priority": "P0",
+      "stage": "MVP->Growth 收口加固",
+      "title": "控制面生产安全加固、连接池化、MCP Proxy 加固与 L3 Fail-Safe/AB 评测",
+      "targets": [
+        "database/mysql/connection.py",
+        "database/postgres/connection.py",
+        "core/config.py",
+        "apps/api/deps.py",
+        "apps/api/main.py",
+        "apps/cli/mcp_proxy.py",
+        "core/guardrails/semantic.py",
+        "scripts/eval_public_benchmarks.py",
+        "tests/unit/test_v7_control_plane_hardening.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-01A",
+          "description": "数据库连接池化与 MySQL TLS 支持：在 database/mysql/connection.py（MysqlClient）与 database/postgres/connection.py（PgClient）增加纯标准库可控的连接池抽象（Queue/锁管理复用连接，配置 pool_max_size / pool_idle_timeout_s，取用前健康探测并在归还或重建时确保 SESSION read_only / max_execution_time 状态干净不串租户）；在 MysqlDsn 与 Settings 补齐可选 TLS 参数（ssl_ca / ssl_verify_cert / ssl_verify_identity）。保持 pool_max_size=1 时兼容既有单连接与单测语义。"
+        },
+        {
+          "id": "V7-01B",
+          "description": "API 网关安全中间件与指标鉴权：在 apps/api/main.py 与 core/config.py 新增：\n1) 可配置 CORSMiddleware（DG_CORS_ALLOWED_ORIGINS，默认空列表在 prod 禁用跨域）；\n2) HTTP 安全响应头中间件（X-Content-Type-Options: nosniff、X-Frame-Options: DENY、Referrer-Policy: no-referrer、按需 HSTS）；\n3) 轻量纯标准库速率限制中间件（按租户/来源 IP 限流，保护登录/审批/Agent 运行端点防爆破与 DoS，支持测试/健康端点白名单）；\n4) 为 /metrics 端点增加可选鉴权门禁（DG_METRICS_AUTH_REQUIRED，prod 默认要求持有效 Principal 或专属 metrics_token，dev 默认向后兼容以不破坏现有 P4 指标测试）。"
+        },
+        {
+          "id": "V7-01C",
+          "description": "MCP 安全代理与 L3 语义降级加固：\n1) 修复 apps/cli/mcp_proxy.py:95 的 subprocess.Popen(..., shell=True) 风险：改为 shlex.split/参数数组 + shell=False；同时新增 --transport stdio|http-sse（基于标准库 http.server 或可选 ASGI 实现 Streamable HTTP/SSE 代理入口），复用 McpSecurityProxy 的钉扎、同形字拦截、双向脱敏与 HMAC 回执验签。\n2) 在 core/guardrails/semantic.py 的 make_openai_compat_scorer 新增 fail_score / on_error_action 参数（支持异常/超时时可选返回 0.50 触发 REQUIRE_HITL 灰区熔断，默认保持向后兼容 0.0）；\n3) 升级 scripts/eval_public_benchmarks.py 的 --semantic-provider openai-compatible 分支（当前仅单句 scorer_smoke），真正对 PurpleLlama 与 deepset 按 --sample-limit 抽样执行 L1 vs L1+L3(LLM) A/B 对比并记录真实召回率/FPR 变化。"
+        },
+        {
+          "id": "V7-01D",
+          "description": "输出仓库维护命令清单（不在未授权下自动执行 push）：同步 gitee/main 至 github/main 最新提交，并为 GitHub 仓库补全 description 与 topics。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单元测试覆盖：连接池复用与会话状态重置、MySQL TLS 参数透传、API 限流/CORS/安全头与 prod 下 /metrics 鉴权、mcp_proxy 无 shell=True 启动与 SSE/HTTP 请求校验、L3 scorer 超时 fail_score=0.50 转 REQUIRE_HITL。",
+        "现有全量单测与 verify_invariants.py --check 保持全绿。"
+      ]
+    },
+    {
+      "step_id": "V7-02",
+      "priority": "P0",
+      "stage": "阶段 1 & 阶段 3 核心突破",
+      "title": "企业级代码漏洞检测深水区：攻击面测绘、SBOM 可达性、CFG 与跨文件污点分析",
+      "targets": [
+        "core/scanners/repo_scanner.py",
+        "core/scanners/attack_surface.py",
+        "core/plugins/appsec/plugin.py",
+        "core/plugins/appsec/analyzer.py",
+        "pyproject.toml",
+        "tests/unit/test_v7_appsec_taint_cfg.py",
+        "tests/unit/test_v7_attack_surface_sbom.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-02A",
+          "description": "阶段 1 仓库攻击面测绘与 CycloneDX SBOM 采集（core/scanners/attack_surface.py）：\n1) 在深度扫描前生成结构化 ThreatModelManifest：自动提取外部暴露入口点（FastAPI/Flask/Django 路由、RPC 端点、MQ 消费者、定时任务、文件上传接口）、识别测试目录与不可达死代码、解析 Dockerfile 暴露端口/特权配置；\n2) 生成标准轻量化 CycloneDX 1.5 JSON SBOM；\n3) 将依赖 SCA 从 4 个固定样例扩展为支持外部离线 OSV/NVD 索引文件加载（DG_ADVISORY_DB_PATH，兼容无网默认小种子表），并结合源码 import/符号引用构建模块级调用可达性校验（sca_reachable: bool），在 ProbeFinding.tags/evidence 元数据标明是否真实可达以压降无效 CVE 噪音。"
+        },
+        {
+          "id": "V7-02B",
+          "description": "多层中间表示（AST + 过程内 CFG + 跨文件污点追踪）（core/plugins/appsec/analyzer.py 接入 AppSecProbe）：\n使用纯标准库 ast（针对 .py 主力引擎；同时在 pyproject.toml 可选 extra [sast] 预留 tree-sitter 等多语言后端接口）实现：\n1) 构建函数级基本块 CFG 与定义-使用链（识别死分支、早期 return、try/except）；\n2) 跟踪跨函数/跨文件 Source（HTTP query/body/header/path/file/env）-> Sanitizer（参数绑定、路径规范化校验、allowlist、整数强转）-> Sink（SQL 执行、subprocess shell=True / os.system、文件路径 open/Path、jinja2/模板渲染、pickle/yaml.load、outbound HTTP 请求）完整污点路径；\n3) 在不误报参数化查询与已显式净化链路的前提下，精准输出 SQL_INJECTION、COMMAND_INJECTION、PATH_TRAVERSAL、SSTI、UNSAFE_DESERIALIZATION、SSRF_SINK 等结构化发现及污点链证据。"
+        },
+        {
+          "id": "V7-02C",
+          "description": "跨文件鉴权上下文收集与控制流漏洞轨（core/plugins/appsec/）：\n沿着路由/控制器调用链向上回溯路由装饰器与全局/模块中间件（例如 Depends(get_principal)、ensure_permission、tenant_id 属主校验、状态机跃迁校验），将采集到的“鉴权/校验上下文摘要”附带在 ProbeFinding/证据包中；升级 IDOR、认证绕过、状态机跳步与并发竞态检查，显著降低因忽略上层中间件而导致的误报。"
+        }
+      ],
+      "acceptance_criteria": [
+        "自建真实企业多模块合成靶场代码库（含跨文件 Flask/FastAPI 路由、全局鉴权中间件、跨函数污点传递、经 Sanitizer 净化安全路径与未净化注入路径）：\n- 未净化跨文件 Source->Sink 检出率 100%；\n- 已鉴权/已参数化/已净化安全对照链路 0 误报；\n- CycloneDX SBOM 输出合法且正确区分 sca_reachable=true/false。",
+        "原有 AppSec 与 aegisforge-gate 单测全部通过，core-minimal-smoke 保持零重型依赖。"
+      ]
+    },
+    {
+      "step_id": "V7-03",
+      "priority": "P1",
+      "stage": "阶段 1 & 阶段 3 数据库深度审计",
+      "title": "数据库静态/元信息深度审计引擎（CIS 基线 + 权限拓扑 + SQL/ORM/RLS 审查 + 协议成本护栏）",
+      "targets": [
+        "core/platform/ten_modules.py",
+        "core/plugins/database/plugin.py",
+        "adapters/mysql/security_probe.py",
+        "adapters/postgres_mcp/security_probe.py",
+        "adapters/postgres_mcp/tools.py",
+        "tests/unit/test_v7_db_security_audit.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-03A",
+          "description": "真实只读元信息安全探针（adapters/mysql/security_probe.py、adapters/postgres_mcp/security_probe.py，保留 DatabaseProbe 对 V2.0 无连接单测的向后兼容）：\n只使用严格只读凭证（READ ONLY + statement_timeout_ms + max_result_rows）采集真实实例安全配置并生成 CIS Benchmark / 合规发现：\n1) 配置基线：TLS 强制状态、密码复杂度/过期策略、连接与审计日志开关（log_connections / general_log / audit plugins）、高危功能/扩展（local_infile / FILE 权限 / pg_read_server_files / COPY PROGRAM / SECURITY DEFINER 未锁定 search_path）；\n2) 权限最小化拓扑：查询 mysql.user / role_edges / table_privileges 与 pg_roles / pg_auth_members / role_table_grants，构建角色继承图，识别过度授权、PUBLIC 可读敏表、跨库提权边与长期未登录僵尸账号。"
+        },
+        {
+          "id": "V7-03B",
+          "description": "Schema / 迁移脚本 / 存储过程 / ORM 静态审查（接入 AppSecProbe / DatabaseProbe 或统一静态审计路径）：\n扫描 .sql 迁移脚本、视图/存储过程定义与 ORM 模型，检测：动态拼接 SQL（PREPARE/EXECUTE IMMEDIATE/format）、弱哈希口令存储（MD5/SHA1 无盐口令字段）、未受保护的敏感 PII 列（缺少脱敏策略或缺少 PostgreSQL RLS 行级安全策略启用）、缺失事务锁超时防护。"
+        },
+        {
+          "id": "V7-03C",
+          "description": "协议/查询成本护栏增强：在数据库只读探查客户端与 MCP 工具执行前强制基于 SQL 语法检查拦截一切 DML/DDL/DCL 写操作，并对高代价全表扫描诊断查询接入 EXPLAIN 预估行数熔断上限。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单元测试（使用可控系统表行夹具）覆盖 MySQL 8 与 PostgreSQL 16 的 CIS 基线检查、角色继承间接过度授权路径识别、PUBLIC 表识别、存储过程 SECURITY DEFINER 缺 search_path、RLS 缺失及全表扫描代价拦截。",
+        "可选真实 MySQL/PG 集成测试验证只读账号下绝不触发写入且不超时拖死实例。"
+      ]
+    },
+    {
+      "step_id": "V7-04",
+      "priority": "P1",
+      "stage": "阶段 5 & 阶段 6 基础设施闭环",
+      "title": "真实隔离沙箱运行时（Docker/vCluster/脱敏影子库）+ S3 Object Lock / OTLP / SIEM + KMS 轮换",
+      "targets": [
+        "core/plugins/sandbox_manager.py",
+        "core/plugins/sandbox_runtime.py",
+        "core/plugins/database/plugin.py",
+        "core/plugins/k8s/plugin.py",
+        "core/plugins/host/plugin.py",
+        "core/plugins/appsec/plugin.py",
+        "core/audit/worm.py",
+        "core/telemetry/tracing.py",
+        "core/security/kms.py",
+        "core/models/provider_registry.py",
+        "apps/api/main.py",
+        "workers/runner.py",
+        "pyproject.toml",
+        "tests/unit/test_v7_sandbox_runtime_and_worm.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-04A",
+          "description": "可插拔真实隔离沙箱运行时与脱敏影子数据库克隆（core/plugins/sandbox_runtime.py 接入 SandboxManager）：\n定义 SandboxRuntimePort，提供：\n1) EphemeralContainerRuntime（通过 subprocess 参数数组调用 docker/podman CLI，严格无特权 --security-opt=no-new-privileges --cap-drop=ALL --read-only --network=none --cpus --memory --pids-limit + TTL 强制回收）；\n2) KindVClusterDryRunRuntime（kubectl --dry-run=server / ephemeral namespace 验证 K8s 补丁）；\n3) ShadowDbCloneRuntime（基于只读导出 Schema DDL --no-data + MultimodalPrivacyGateway 脱敏后的合成/掩码样本，在临时容器实例中拉起影子库执行 SQL 修复 Dry-Run、Exploit 可达性复现与反向回滚验证）；\n4) 无容器守护进程环境显式保留 DryRunFallbackRuntime 并把 sandbox_runtime_verified 标为 NOT_VERIFIED，绝不伪造已运行容器隔离。"
+        },
+        {
+          "id": "V7-04B",
+          "description": "生产级 WORM、OTLP 与 SIEM 接线主运行链路：\n1) 在 core/config.py 新增 DG_WORM_BACKEND（local | s3_object_lock）、S3 endpoint/bucket/retention_days（校验 COMPLIANCE 下 >=730 天留存合规配置项）与 DG_OTEL_EXPORTER_OTLP_ENDPOINT / DG_SIEM_WEBHOOK_URL（必须先通过 core/models/ssrf.py 的 validate_base_url 检验防 SSRF）；\n2) 在 apps/api 与 workers/runner 装配层将 AuditArchivePort（支持 LocalArchiveSink 或 S3ObjectLockArchiveSink）接入异步/批次锚定落盘，同时在 core/telemetry/tracing.py 实现纯标准库 OTLP/HTTP JSON 导出器 export_otlp() 与可签名的 SIEM 事件投递器（失败不阻断控制面关键事务并记录降级告警）。"
+        },
+        {
+          "id": "V7-04C",
+          "description": "KMS 信封密钥抽象与无中断密钥轮换（core/security/kms.py）：\n将当前单一静态环境变量 Fernet 主密钥升级为 KeyManagementPort（默认 LocalFernetKmsProvider，支持按 key_version 存储密文前缀，支持外接 HTTP Vault/KMS 适配），并在 core/models/provider_registry.py 及 CLI 工具提供旧密文批量重加密平滑轮换流程。"
+        }
+      ],
+      "acceptance_criteria": [
+        "Mock/Subprocess 契约测试验证容器启动参数严格包含只读根文件系统、禁用特权、无外网、CPU/内存/PID 限制与超时强制清理；脱敏影子库初始化流程确保生产真实行不进入影子环境。",
+        "WORM 主链路装配、OTLP Span JSON payload 导出、SIEM Webhook SSRF 防护与 HMAC 签名、以及多版本 KMS 密钥无损轮换均有 100% 单元测试覆盖。"
+      ]
+    },
+    {
+      "step_id": "V7-05",
+      "priority": "P1",
+      "stage": "阶段 4 & 知识工程",
+      "title": "AI 协同收敛（发散假设 + 多视角裁决）、复杂度分层路由与三层热插拔规则知识包",
+      "targets": [
+        "core/models/router.py",
+        "core/agents/hypothesis_verifier.py",
+        "core/agents/critic.py",
+        "core/orchestrator/state_graph.py",
+        "core/plugins/knowledge_packs.py",
+        "tests/unit/test_v7_hypothesis_convergence.py",
+        "tests/unit/test_v7_knowledge_packs_replay.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-05A",
+          "description": "复杂度感知分层模型路由（扩展 core/models/router.py）：\n在现有角色路由基础上支持基于任务复杂度/文件数/污点跨度/剩余预算的动态分层路由（轻量快模型处理入口枚举、文件分类与简单规则确认；旗舰强推理模型仅处理跨文件复杂污点链路与业务逻辑越权；超预算按 degradation.py 优雅降级并精确分账 Token/费用）。"
+        },
+        {
+          "id": "V7-05B",
+          "description": "先发散假设、再多视角验证收敛（core/agents/hypothesis_verifier.py 接入 SecOpsState / StateGraph）：\n在专家修复/定案前增加独立假说收敛节点：针对每个高/中危候选漏洞先形成攻击假设，再由相互独立的三类验证视角（数据流可达性视角、补偿控制/鉴权装饰器视角、威胁模型边界视角）逐一核验，最终确定性裁决为 CONFIRMED_RISK、CONFLICTED_REFUTED 或 OUT_OF_THREAT_MODEL，有效压降上下文误报。"
+        },
+        {
+          "id": "V7-05C",
+          "description": "三层可热加载专家知识规则包 + 确定性重放版本戳：\n1) 设计结构化 Declarative Knowledge Pack 目录/Schema（领域层 Domain -> 框架语言层 Framework -> 漏洞规则层 Rule），支持运行时热重载与版本签名校验而无需重编 StateGraph 调度器；\n2) 为每次扫描与编排任务生成 ReplayManifest（repo_commit_hash、db_schema_digest、rulepack_versions_digest、engine_params_digest），支持历史任意扫描结果的确定性重放与差异比对。"
+        }
+      ],
+      "acceptance_criteria": [
+        "状态机单测证明跨文件已鉴权假阳性样本经过三视角收敛后被精确归类为 CONFLICTED_REFUTED，真实未鉴权跨文件漏洞归类为 CONFIRMED_RISK，且 Critic 3 轮硬上限（INV-04）保持不可突破。",
+        "热加载新版本规则包可即时生效于后续扫描并产生新 rulepack_versions_digest，ReplayManifest 支持精确比对两次运行差异。"
+      ]
+    },
+    {
+      "step_id": "V7-06",
+      "priority": "P2",
+      "stage": "阶段 6 & 成熟阶段规模化运营",
+      "title": "分布式队列解锁多并发 Worker、PR 基线增量门禁、ITSM/IM 审批生态与北极星度量指标",
+      "targets": [
+        "core/config.py",
+        "workers/runner.py",
+        "workers/queue.py",
+        "apps/cli/secops_gate.py",
+        "core/integrations/ticketing.py",
+        "core/integrations/chatops_approval.py",
+        "core/telemetry/kpi.py",
+        "apps/api/routes/secops.py",
+        "apps/web/index.html",
+        "pyproject.toml",
+        "tests/unit/test_v7_distributed_queue_and_kpi.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-06A",
+          "description": "分布式队列端口与多并发受控 Worker 扩展（workers/queue.py、workers/runner.py、core/config.py）：\n定义 TaskQueuePort（保留 MysqlPollingQueue 零依赖默认实现；在 [project.optional-dependencies] queue 预留 RedisStreamsQueue 可选适配）；按任务级独立 fencing_token + 资产级写锁放开 worker_max_concurrency >= 1 可配置能力（需显式声明多并发开启标志与唯一性锁，默认保持 1 兼容 W07/W08 冻结测试）。"
+        },
+        {
+          "id": "V7-06B",
+          "description": "DevSecOps PR 基线去重与工单/IM HITL 联动：\n1) 在 apps/cli/secops_gate.py 支持 --baseline-sarif <file>：按稳定漏洞指纹过滤已有存量基线，只因本次 PR 新增高危漏洞阻断流水线，将历史告警分离到治理汇总输出；\n2) 在 core/integrations/ 实现 Webhook 工单路由（按资产 Owner 派单至 Jira/Webhook）与 IM 审批回调适配器（飞书/钉钉/Slack 签名防重放回调验证，底层仍唯一调用服务端 ApprovalService.approve/reject 与双人职责分离校验）；\n3) 在 core/telemetry/kpi.py 与 /v1/secops/kpi 端点计算企业运营北极星指标：MTTR（基于任务/修复关闭耗时）、有效告警精确率（人工确认率）、漏洞重复引入率、以及单次扫描成本/Token 汇总，并在 apps/web/index.html 控制台新增对应视图与脱敏预览。"
+        }
+      ],
+      "acceptance_criteria": [
+        "PR 基线对比测试确认：含历史存量 P0 + 无新增漏洞时退出码为 0（不卡死存量仓库上线），引入任意 1 条新 P0 时退出码为 2 精确阻断。",
+        "IM 回调签名篡改/超时/申请人自批全部被服务端严格拒绝；并发 Worker 测试下同资产任务严格受租约互斥保护、不同资产任务可并行推进。"
+      ]
+    },
+    {
+      "step_id": "V7-07",
+      "priority": "P2",
+      "stage": "全量验证与企业级交付报告",
+      "title": "六阶段端到端闭环验证、最小依赖校验、不变量自检与 V7.0 诚实就绪报告",
+      "targets": [
+        "docs/eval/v7.0-enterprise-readiness-report.md",
+        "tests/unit/test_v7_e2e_six_stage_pipeline.py"
+      ],
+      "tasks": [
+        {
+          "id": "V7-07A",
+          "description": "新增六阶段确定性流水线端到端整合测试（tests/unit/test_v7_e2e_six_stage_pipeline.py）：用合成多模块代码库 + DB 元数据 + SBOM 完整串联阶段 1（测绘+SBOM）-> 阶段 2（入口枚举+规则路由）-> 阶段 3（跨文件污点+鉴权上下文+脱敏）-> 阶段 4（三视角假说收敛+L1-L3 防护）-> 阶段 5（沙箱预检/回滚验证）-> 阶段 6（SARIF 基线阻断+HITL 审批+WORM+KPI+ReplayManifest 对比）。"
+        },
+        {
+          "id": "V7-07B",
+          "description": "严格串行执行全套验证门禁：\n1) .\\.venv\\Scripts\\python.exe scripts/verify_invariants.py --check\n2) .\\.venv\\Scripts\\python.exe scripts/verify_invariants.py --self-test\n3) .\\.venv\\Scripts\\python.exe -m pytest tests/unit -q\n4) 独立临时 venv 仅 pip install --no-deps . 跑通 aegisforge-gate / aegisforge demo / AgentGuardrailClient（验证 INV-06 核心零依赖未破坏）\n5) powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1\n6) 若本机有 Docker / MySQL / PG / 外部模型 Key，可选执行对应真实联调并将未覆盖项诚实标记为 NOT_EXECUTED。"
+        },
+        {
+          "id": "V7-07C",
+          "description": "产出 docs/eval/v7.0-enterprise-readiness-report.md，对照企业级 8 章设计方案逐项给出 V6.1 -> V7.0 的能力对照、实测数据与剩余环境限制（例如 Firecracker 真实内核依赖或离线无容器环境约束）。"
+        }
+      ],
+      "acceptance_criteria": [
+        "verify_invariants.py --check 与 --self-test、tests/unit、core-minimal-smoke 与 scripts/ci_check.ps1 全部退出码为 0。",
+        "git diff --name-only docs/w12 为空。",
+        "所有声明实现的能力均附带对应的单元测试与端到端六阶段测试证据。"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    "V7-01 ~ V7-07 所有目标代码、测试与文档均已落地并通过严格串行校验，docs/w12/ 零改动。",
+    "pyproject.toml [project.dependencies] 仍为空 []，核心护栏与扫描 SDK 可在零重型依赖环境下独立安装使用。",
+    "控制面具备数据库连接池、MySQL TLS 支持、API 限流/CORS/安全头、/metrics 鉴权、无 shell=True 且支持 HTTP/SSE 的 MCP 代理，以及可选 HITL 降级的 L3 模型打分器。",
+    "代码检测具备攻击面与 SBOM 可达性测绘、过程内 CFG + 跨文件 Source->Sink 污点分析与调用链鉴权上下文聚合；数据库审计具备真实只读系统表 CIS/权限拓扑探测与协议成本门禁。",
+    "沙箱引擎具备无特权容器/影子库运行时接口、S3 Object Lock / OTLP / SIEM / KMS 轮换主链路接入、三视角假说收敛节点、热插拔知识包与确定性 ReplayManifest。",
+    "DevSecOps 支持 PR 基线增量阻断、工单/IM 审批回调、受控多并发 Worker 队列及 MTTR/精确率北极星指标。"
+  ]
+}

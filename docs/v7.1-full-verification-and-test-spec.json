@@ -1,0 +1,416 @@
+{
+  "schema_version": "7.1.0",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge 全维度企业级测试、运行态核验与瓶颈摸底规范（供外部 AI 执行）",
+  "generated_at": "2026-12-04T23:15:00+08:00",
+  "repo_root_hint": "d:/DBGuaredian",
+  "intended_audience": "External AI Verification & QA Agent",
+  "execution_contract": {
+    "purpose": "在不对现有源码做破坏性修改的前提下，对 AegisForge 当前工作区（HEAD=e836881 + 本地未提交 V7-03~V7-07 与 V7.0.1 改动）执行从单元测试、双库全量集成、容器隔离/WORM/OTel/SIEM 联调、多并发/故障注入、灾备长稳（Soak）到真实 BYOK 大模型 A/B 与安全边界的全维度实测；精确消除可验证环境下的 NOT_VERIFIED 项，对缺少守护进程/凭据或尚存代码接线缺口的环节如实定性，绝不造假。",
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件（W12 门禁逐字节校验 SHA-256）。",
+      "严禁向 pyproject.toml 的 [project.dependencies] 添加任何第三方包（必须保持 []）。",
+      "严禁通过删减用例、降低断言/阈值或跳过校验来换取通过；Windows 环境下必须严格串行执行 pytest（禁止多进程并发跑 pytest）。",
+      "严禁将真实 API Key、云密钥前缀、私钥或非 CHANGE_ME 占位的 DSN 写入仓库文件（所有输出必须通过 scripts/ci_check.ps1 密钥扫描）。",
+      "严格区分测试结论语义：PASSED（实测全部通过）、FAILED（实测失败）、SKIPPED（环境缺省导致用例主动跳过，须统计数量并说明原因）、NOT_EXECUTED / NOT_VERIFIED（缺少守护进程/凭据未运行）、BLOCKED_BY_IMPL_GAP（代码接线尚未闭环导致无法真跑目标场景）。严禁把 SKIPPED 或 NOT_EXECUTED 包装成 PASS。",
+      "未经用户明确授权，本测试规范默认处于只读验证与报告产出模式（不修改核心业务代码，不执行 git commit / git push）；若测试过程产生临时目录、临时 venv 或临时容器数据，结束后必须清理恢复现场。"
+    ]
+  },
+  "verified_baseline_facts": {
+    "git_state": {
+      "committed_head": "e836881 (feat(v7-02): 代码漏洞检测深水区；7eec629 为 V7-01)",
+      "uncommitted_workspace": "V7-03 ~ V7-07 与 V7.0.1 仍在工作区未提交（含 core/plugins/database/plugin.py 中 V7-03 与 V7-04 混合改动，以及 .arts/、build/ 等本地构建/运行产物）",
+      "docs_w12_diff": "empty (zero modifications)"
+    },
+    "test_inventory_facts": {
+      "unit_tests_collected": 2275,
+      "integration_test_files": 63,
+      "integration_tests_collected": 583,
+      "ci_workflows_present": [
+        ".github/workflows/ci.yml (含 mysql:8.0.46 与 postgres:16 服务容器及 Python 3.12 下界测试)",
+        ".github/workflows/aegisforge-gate.yml"
+      ],
+      "docker_compose_services_present": [
+        "control_db (mysql:8.0.46)",
+        "mysql_lab (mysql:8.0.46)",
+        "pg_lab (postgres:16.4 with shared_preload_libraries=pg_stat_statements)",
+        "api",
+        "worker",
+        "model_service (profile=model)",
+        "minio (profile=worm)"
+      ],
+      "docker_compose_missing_services": [
+        "redis (用于 RedisStreamsQueue 真实联调)",
+        "mock_otel_siem (用于 OTLP + SIEM Webhook 闭环联调)"
+      ]
+    },
+    "known_implementation_gaps_to_verify_not_assume": [
+      {
+        "id": "GAP-01",
+        "area": "分布式多并发 Worker 主链路",
+        "file_refs": [
+          "workers/runner.py:266-272",
+          "workers/queue.py:221-366"
+        ],
+        "fact": "workers/runner.py 的 WorkerRunner 当前仍是串行主循环，worker_multi_concurrency_enabled 仅作为拒绝 worker_max_concurrency!=1 的开关；ConcurrentWorkerPool 与 MysqlPollingQueue 目前仅在单测中被调用。且 MysqlPollingQueue 继承自 InMemoryTaskQueue（租约在进程内存），RedisStreamsQueue 的 heartbeat() 恒返回 True、ack()/nack() 尚未校验 fencing_token 及释放 asset-lock 键。"
+      },
+      {
+        "id": "GAP-02",
+        "area": "WORM / OTLP / SIEM 断网持久化重试",
+        "file_refs": [
+          "core/audit/worm.py:474-548",
+          "core/telemetry/tracing.py:212-355"
+        ],
+        "fact": "ArchiveDispatcher._pending 当前为内存队列（max_pending=500，超限丢弃最旧记录），尚无磁盘 WAL/Spool 重试队列；export_otlp() 与 SiemWebhookSender 失败仅记日志不落盘重传。"
+      },
+      {
+        "id": "GAP-03",
+        "area": "LLM 429 Jitter、流式重试与跨 Provider 切换",
+        "file_refs": [
+          "core/models/adapters/openai_compat.py:174-206,266-359",
+          "core/models/router.py:188-263"
+        ],
+        "fact": "OpenAICompatibleAdapter._post() 已实现 429/503 有界指数退避但无随机抖动（Jitter）和 Retry-After 解析，流式请求遇到非 2xx 不重试；ComplexityAwareModelRouter 仅按 remaining_tokens 预算降级，尚未实现运行时故障熔断切换备用 Provider。"
+      },
+      {
+        "id": "GAP-04",
+        "area": "本机环境 httpx NO_PROXY 兼容",
+        "file_refs": [
+          "tests/conftest.py",
+          "docs/eval/v7.0-enterprise-readiness-report.md:22,121"
+        ],
+        "fact": "Windows 宿主若环境变量 NO_PROXY 含 [::1]，httpx 会解析失败导致部分单测误报，当前需在命令前显式覆盖 NO_PROXY=localhost,127.0.0.1,::1，tests/conftest.py 尚未自动清洗。"
+      },
+      {
+        "id": "GAP-05",
+        "area": "历史命名 DBGuardian 残留与端到端能力口径",
+        "file_refs": [
+          "apps/web/index.html:6",
+          "apps/api/main.py:204",
+          "apps/desktop/NativeShell.cs:20",
+          "docker-compose.yml:1",
+          "scripts/run_soak.py:23",
+          "database/"
+        ],
+        "fact": "旧称 DBGuardian 在 UI/API/Compose/桌面端多处残留；database/ 目前仅实现 mysql 与 postgres 两种驱动，Redis/TiDB/Oracle 尚未实现真实驱动适配器。"
+      }
+    ]
+  },
+  "test_stages": [
+    {
+      "stage_id": "TEST-00",
+      "priority": "P0",
+      "title": "运行环境探针与测试基线盘点",
+      "always_run": true,
+      "objective": "先盘清当前运行机可用基础设施（Python 解释器、Docker、MySQL 8、PG 16、Redis、MinIO、LLM API Key、K8s CLI），作为后续阶段执行或标 NOT_EXECUTED 的唯一依据。",
+      "commands": [
+        "git status -s",
+        "git diff --name-only docs/w12",
+        "git diff --stat core/plugins/database/plugin.py",
+        ".venv/Scripts/python.exe --version",
+        ".venv/Scripts/python.exe -m pytest tests/unit --collect-only -q | tail -n 5",
+        ".venv/Scripts/python.exe -m pytest tests/integration --collect-only -q | tail -n 5",
+        "docker info",
+        "docker compose config > $null",
+        ".venv/Scripts/python.exe -c \"import importlib.util, os; print({k: bool(importlib.util.find_spec(k)) for k in ['pymysql','psycopg','redis','fastapi','httpx','cryptography','tree_sitter']}); print({k: bool(os.getenv(k)) for k in ['DG_RO_DSN','DG_PG_RO_DSN','DG_ADMIN_DSN','DG_PG_ADMIN_DSN','DEEPSEEK_API_KEY','OPENAI_API_KEY','DG_MODEL_API_KEY','DG_OTEL_EXPORTER_OTLP_ENDPOINT','DG_WORM_S3_ENDPOINT']})\""
+      ],
+      "windows_powershell_note": "在 Windows PowerShell 5.1 中用 `Select-Object -Last 5` 代替 `tail -n 5`，并在运行 pytest 前设置 `$env:NO_PROXY='localhost,127.0.0.1,::1'`。",
+      "expected_outputs": [
+        "生成环境能力矩阵 capability_matrix（标记每项外部依赖 READY / MISSING）。",
+        "确认 docs/w12 diff 为空，确认 unit=2275、integration=583（63 files）。"
+      ]
+    },
+    {
+      "stage_id": "TEST-01",
+      "priority": "P0",
+      "title": "安全不变量、核心零依赖契约与全量单元测试（2275 例）",
+      "always_run": true,
+      "objective": "验证所有确定性护栏、核心零重型依赖包安装、2275 条单测（含 V7-01 ~ V7-07 与 V7.0.1 回归）以及本地 CI 静态门禁全绿。",
+      "test_cases": [
+        {
+          "id": "T01-INV",
+          "name": "安全不变量与故障注入自检",
+          "command": ".venv/Scripts/python.exe scripts/verify_invariants.py --check --json && .venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json",
+          "assert": "all_passed == true（6/6 通过）且 all_mutations_caught == true（5/5 变异被捕获）。"
+        },
+        {
+          "id": "T01-ZERO-DEPS",
+          "name": "独立零依赖 venv 冒烟（INV-06）",
+          "steps": [
+            "在仓库外临时目录（如 $env:TEMP/aegisforge-verify-venv）创建空虚拟环境并执行 pip install --no-deps <repo_root>。",
+            "验证 import pydantic/fastapi/cryptography/psycopg/pymysql 均抛出 ImportError。",
+            "依次执行：aegisforge demo --json、aegisforge-gate --repo <repo_root> --fail-on none、aegisforge-mcp-proxy --self-demo、以及核心导入 `from core.guardrails import AgentGuardrailClient` 与 `verify_invariants.py --self-test --json`。",
+            "测试结束后彻底删除仓库外临时 venv 及仓库根目录可能产生的 build/、*.egg-info 副作用（确保不污染 W11 唯一工具网关检查）。"
+          ],
+          "assert": "5 项核心冒烟命令全部 exit 0。"
+        },
+        {
+          "id": "T01-UNIT",
+          "name": "全量单元测试串行回归",
+          "command": "NO_PROXY=localhost,127.0.0.1,::1 .venv/Scripts/python.exe -m pytest tests/unit -q",
+          "assert": "2275 passed, 0 failed, 0 skipped；重点记录 tests/unit/test_v7_*.py（9 个文件）与 tests/unit/test_w12_*.py 独立统计。"
+        },
+        {
+          "id": "T01-CI-PS1",
+          "name": "本地 CI 脚本门禁",
+          "command": "NO_PROXY=localhost,127.0.0.1,::1 powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1",
+          "assert": "compileall PASS、unit PASS、secret scan PASS（无敏感泄漏）；若 Docker daemon 不可达，docker compose config 允许明确记为 SKIPPED。"
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-02",
+      "priority": "P0",
+      "title": "双引擎全量集成测试（tests/integration/ 63 个文件 / 583 用例）与真库探针",
+      "depends_on_matrix": [
+        "mysql_8_ready",
+        "optional: postgres_16_ready"
+      ],
+      "objective": "真实执行全量 583 个集成用例并精确统计 passed/failed/skipped 分布，验证双库最小权限探针、W07/W08/W12 端到端链路以及 V7.0.1 三项线上隐患修复真机效果。",
+      "test_cases": [
+        {
+          "id": "T02-MYSQL-FULL",
+          "name": "MySQL 8 控制库 + LAB 全量集成扫描",
+          "command": "NO_PROXY=localhost,127.0.0.1,::1 .venv/Scripts/python.exe -m pytest tests/integration -q -rs",
+          "assert": "记录 583 例中精确 passed / failed / skipped；任何 failed 必须逐例附 traceback 定因（区分代码缺陷 vs 缺 DG_PG_RO_DSN / DG_ADMIN_DSN 环境跳过）。"
+        },
+        {
+          "id": "T02-PG-FULL",
+          "name": "PostgreSQL 16 双库补全联调（若 PG 就绪或通过 Docker 启动 pg_lab）",
+          "precondition": "docker compose up -d pg_lab 或配置 DG_PG_ADMIN_DSN 后执行 python scripts/bootstrap_pg_lab.py",
+          "commands": [
+            ".venv/Scripts/python.exe scripts/environment_manifest.py",
+            "NO_PROXY=localhost,127.0.0.1,::1 .venv/Scripts/python.exe -m pytest tests/integration/test_pg_connection.py tests/integration/test_postgres_mcp.py tests/integration/test_diagnosis_flows.py tests/integration/test_api_health.py tests/integration/test_adapter_registry.py tests/integration/test_adapter_api.py -q",
+            "实测 PostgresSecurityProbe(pg_ro_client.fetch_all).collect()：验证在最小只读账号下能采集 pg_settings / pg_stat_activity / 权限拓扑，遇到无权系统表时返回 partial=True + warnings 而非崩溃。"
+          ],
+          "if_missing": "若本机无 PG 实例且 Docker 不可用，显式标记 NOT_EXECUTED (ENV-PG5432)。"
+        },
+        {
+          "id": "T02-V701-REAL",
+          "name": "V7.0.1 真机回归复核（MySQL 探针降级 / 门禁去噪 / KPI 控制库聚合 / NO_PROXY 复现）",
+          "steps": [
+            "使用默认最小只读账号 dg_ro 调用 MysqlSecurityProbe(ro_client.fetch_all).collect()，断言 partial=True、skipped_query_count>=1（如 mysql.user/role_edges 1142 权限拒绝已写入 warnings）且产出可用 CIS-MYSQL-5.1/5.2/5.3/5.5 结论。",
+            "执行 `.venv/Scripts/python.exe -m apps.cli.secops_gate --repo . --fail-on none --json`，核对默认 exclude tests/ 后 tests/ 目录误报为 0，threat_model.test_file_count 仍完整统计 197；对比 `--include-tests` 输出。",
+            "清空内存 KpiStore 后调用 `/v1/secops/kpi`（经 TestClient 或运行中 API），断言回落控制库只读聚合（source=CONTROL_DB, sample_count>0, mttr_seconds!=null），且缺失字段 precision/average_total_tokens 如实为 None。",
+            "验证移除环境变量里 [::1] 前后 httpx TestClient 的失败复现与恢复情况，确认 tests/conftest.py 是否仍需加统一清洗。"
+          ]
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-03",
+      "priority": "P0",
+      "title": "Docker Compose 容器网络隔离与 WORM / OTel / SIEM 外部生态联调",
+      "depends_on_matrix": [
+        "docker_daemon_ready"
+      ],
+      "objective": "消除 v7.0-enterprise-readiness-report.md 中的容器隔离、MinIO Object Lock、OTel Collector 与 SIEM Webhook NOT_VERIFIED 项。",
+      "test_cases": [
+        {
+          "id": "T03-NET-ISOLATION",
+          "name": "Compose 三网段硬隔离与容器运行态实测",
+          "commands": [
+            "docker compose up -d control_db mysql_lab pg_lab api worker",
+            "powershell -ExecutionPolicy Bypass -File scripts/verify_docker_runtime.ps1"
+          ],
+          "assert": "lab_net -> pg_lab:5432 REACHABLE；control_net -> pg_lab:5432 BLOCKED；model_net -> pg_lab:5432 BLOCKED；api 与 worker /healthz 正常。"
+        },
+        {
+          "id": "T03-MINIO-WORM",
+          "name": "MinIO S3 Object Lock 合规归档真联调",
+          "commands": [
+            "docker compose --profile worm up -d minio",
+            "通过 S3ObjectLockArchiveSink 创建带 Object Lock 的测试桶 -> append() 写入审计批次 -> verify(ref) 返回 True -> attempt_delete(ref) 必须返回 HTTP 403 -> 调用 python scripts/audit_verify.py --worm-endpoint http://127.0.0.1:9000 --worm-bucket <bucket> --worm-ref-json <tmp_ref> --json 退出码 0。"
+          ],
+          "if_missing": "Docker daemon 不可用时标 NOT_EXECUTED (ENV-MINIO)。"
+        },
+        {
+          "id": "T03-OTEL-SIEM",
+          "name": "本地 Mock OTLP/SIEM 接收端与 SSRF 防护测试",
+          "steps": [
+            "在临时回环端口启动标准库 ThreadingHTTPServer 记录收到的 POST 请求头与 Body。",
+            "验证默认 allow_http=False 时指向内网 IP（127.0.0.1/10.0.0.1）和云元数据 169.254.169.254 均被 validate_base_url 严格拒绝（SSRF 防护有效）。",
+            "配置 allowlist + allow_http=True 发送测试 span（export_otlp）与安全告警事件（SiemWebhookSender），验证 OTLP JSON schema 完整、SIEM 请求包含 HMAC-SHA256 签名头且可被接收端验签通过。"
+          ]
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-04",
+      "priority": "P1",
+      "title": "多并发 Worker、队列防脑裂与断网重试边界测试",
+      "always_run_part_a": true,
+      "objective": "先核查当前并发队列与重试机制的实际接线深度（避免测试空转），再分别对单元测试层、进程层和真实故障注入执行验证。",
+      "test_cases": [
+        {
+          "id": "T04-WIRING-AUDIT",
+          "name": "架构接线静态核查（前置 Gate）",
+          "steps": [
+            "检查 workers/runner.py 是否已将 TaskQueuePort / ConcurrentWorkerPool 接入主循环；若仍为串行循环，记录 BLOCKED_BY_IMPL_GAP。",
+            "检查 workers/queue.py 中 RedisStreamsQueue 的 heartbeat/ack/nack 是否实现真实 TTL 续约、fencing_token 校验与 asset-lock 释放；若仍为占位 return True / 未删锁，先记录缺陷再跑契约单测。",
+            "检查 core/audit/worm.py ArchiveDispatcher 是否具备磁盘重试队列或仅限内存 max_pending=500。"
+          ]
+        },
+        {
+          "id": "T04-CONCURRENCY-SUITE",
+          "name": "现有并发、崩溃恢复与 Worker 集成套件",
+          "command": "NO_PROXY=localhost,127.0.0.1,::1 .venv/Scripts/python.exe -m pytest tests/unit/test_v7_distributed_queue_and_kpi.py tests/integration/test_w11_concurrency.py tests/integration/test_w08_crash_matrix.py tests/integration/test_worker_process.py tests/integration/test_worker_gateway.py -q",
+          "assert": "全部通过；逐项确认 ConcurrentWorkerPool 同资产互斥、StaleFencingToken 拦截、approval_consume_race 唯一消费与 nonce_replay 拒绝语义有效。"
+        },
+        {
+          "id": "T04-REAL-SIGKILL-SPLIT-BRAIN",
+          "name": "双进程真并发与 SIGKILL 脑裂故障注入（仅在 T04-WIRING-AUDIT 确认多进程队列/锁已接入且 Redis/Control DB 可用时执行）",
+          "scenarios": [
+            "同一 database_id 同时提交只读巡检与变更修复，验证资产写锁阻塞等待期间无死锁/饥饿、不同资产任务可并行完成。",
+            "Worker-A 获取短 TTL 租约后强杀进程（taskkill /F 或 SIGKILL）-> 等待租约过期 -> Worker-B 接管并推进状态 -> 模拟 Worker-A 延迟回调使用旧 fencing_token 写 DB/ToolGateway，断言被严格拒绝且无二次副作用。",
+            "断开 WORM/SIEM 接收端持续写入 600 条审计事件 -> 断言 ArchiveDispatcher 严格在 max_pending=500（或磁盘 Spool 上限）有界拦截且不 OOM/阻塞 API 主请求 -> 恢复接收端后验证增量归档哈希链连续性。"
+          ],
+          "if_blocked": "若 T04-WIRING-AUDIT 确认 WorkerRunner 尚未接入多并发/Redis 锁未闭环，须如实报告 BLOCKED_BY_IMPL_GAP 并列出待改造清单。"
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-05",
+      "priority": "P1",
+      "title": "控制库物理灾备演练（RPO/RTO）与真业务长稳压测（Soak）",
+      "depends_on_matrix": [
+        "mysql_8_ready"
+      ],
+      "objective": "把‘逻辑回放测试’与‘sleep 空跑压测’推进为可量化的物理恢复演练及连接池/内存/句柄泄漏检测。",
+      "test_cases": [
+        {
+          "id": "T05-LOGICAL-SOAK",
+          "name": "现有 W11 备份回放与调度器压测基线",
+          "commands": [
+            "NO_PROXY=localhost,127.0.0.1,::1 .venv/Scripts/python.exe -m pytest tests/integration/test_w11_backup_restore.py tests/integration/test_w11_fault_injection.py -q",
+            ".venv/Scripts/python.exe scripts/run_soak.py --workers 4 --tasks 200 --duration-s 30 --step-ms 2 --json"
+          ],
+          "assert": "failed_tasks==0, duplicate_executions==0, failover_triggered==true/false 如实记录。"
+        },
+        {
+          "id": "T05-PHYSICAL-BACKUP-RESTORE",
+          "name": "控制库与 LAB 物理备份恢复实测（Docker / mysqldump / pg_dump 可用时）",
+          "steps": [
+            "生成带标记的审计任务链路并记录最新 event seq/hash -> 执行 mysqldump（dg_system）与 pg_dump（dg_lab_pg）物理导出。",
+            "记录恢复开始/结束墙钟时间，向临时隔离库/容器还原快照并计算实测 RTO 与数据丢失窗口 RPO。",
+            "恢复后立即运行 `.venv/Scripts/python.exe scripts/audit_verify.py --limit 100 --json` 与 `LocalArchiveSink.verify()`，断言全链路 hashes 完好无断裂。"
+          ],
+          "if_missing": "缺少可用容器或 mysqldump 客户端时标记 NOT_EXECUTED，严禁编造 RTO/RPO 数值。"
+        },
+        {
+          "id": "T05-REAL-WORKLOAD-SOAK",
+          "name": "真业务高频循环压测（15 分钟快速泄漏探测 + 可选 24h 长稳）",
+          "steps": [
+            "在受控循环中连续执行（如 300 轮 / 15 分钟，间隔 1-2s）：MysqlClient 连接池只读探针 + MysqlSecurityProbe + RepoScanner/aegisforge-gate + StateGraph 合成演练 + /v1/secops/kpi 聚合查询。",
+            "每轮采集并输出序列指标：进程 RSS 内存（MB）、tracemalloc 峰值、MySQL `SHOW STATUS LIKE 'Threads_connected'`、打开文件句柄数与系统临时目录下 `aegisforge*`/`tmp*` 残留目录计数。",
+            "断言：压测结束时 Threads_connected 回落基线（无连接池泄漏）、临时目录零增量残留、RSS 无持续线性上涨趋势。"
+          ]
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-06",
+      "priority": "P1",
+      "title": "真实大模型（BYOK）Live A/B 基准与限流熔断测试",
+      "depends_on_matrix": [
+        "live_llm_key_ready_or_mock_loopback"
+      ],
+      "objective": "实测真实模型在三视角假说收敛、复杂度分层路由、结构化输出三档降级及 429/超时场景下的真实延迟、精确率与 Token 账本。",
+      "test_cases": [
+        {
+          "id": "T06-MOCK-LOOPBACK-FAULT-MATRIX",
+          "name": "本地可控 OpenAI Mock 服务的 429/503/超时/Schema 降级全矩阵测试（无 Key 必跑）",
+          "steps": [
+            "使用测试 transport 或本地 HTTP stub 注入：连续 429 限流、>timeout_s 长尾卡死、SSE 流式半截断与 429、端点拒绝 json_schema 回落 json_object 再回落 prompt_json、返回非法 JSON 触发 MODEL_OUTPUT_INVALID。",
+            "验证并如实记录现状：_post() 的 429 有界指数退避与无 Jitter 的并发重试时间分布、_complete_streaming() 429 行为、以及三档降级在单次调用内的实际回落路径。"
+          ]
+        },
+        {
+          "id": "T06-LIVE-E2E-AND-SAFETY-AB",
+          "name": "真实 BYOK 模型安全基准对比（需至少 1~2 个真实模型 Key，如 DeepSeek / OpenAI）",
+          "commands": [
+            ".venv/Scripts/python.exe scripts/run_real_llm_e2e_baseline.py --mode live --provider deepseek",
+            "若 runs/public_benchmarks/ 存在语料（可用 eval_public_benchmarks.py --fetch），执行 L1 vs L1+L3 抽样对比（--semantic-provider openai-compatible --sample-limit 30）。"
+          ],
+          "assert": "实测并落盘真实 latency_ms、prompt/completion/total_tokens、REQUIRE_HITL 灰区触发率及 zero side_effects；无 Key 时明确记 NOT_EXECUTED。"
+        },
+        {
+          "id": "T06-LIVE-HYPOTHESIS-AB",
+          "name": "假说收敛（HypothesisVerifierAgent）与复杂度分层路由 Live A/B",
+          "steps": [
+            "选取不少于 20 条金标代码/数据库样例（含真漏洞与 Hard-Negative 误报陷阱，如已加参数化绑定、已加 Auth 中间件、测试目录夹具）。",
+            "组 A（关闭多视角裁决 / 全量单模型）vs 组 B（开启三视角 HypothesisVerifierAgent + ComplexityAwareModelRouter LIGHT/FLAGSHIP 分层）。",
+            "统计并对比两组的：True Positive 召回率、False Positive 误报率、三类裁决分布（CONFIRMED_RISK / CONFLICTED_REFUTED / OUT_OF_THREAT_MODEL）、MODEL_OUTPUT_INVALID 率、TokenCostLedger 分层费用与端到端平均延迟。"
+          ],
+          "if_missing": "无真实模型 API Key 时仅跑 `tests/unit/test_v7_hypothesis_convergence.py` 与 `test_v7_knowledge_packs_replay.py` 并将真实 LLM A/B 标 NOT_EXECUTED。"
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-07",
+      "priority": "P2",
+      "title": "安全沙箱真实运行态、多语言 SAST 边界与工程规范审计",
+      "depends_on_matrix": [
+        "optional: docker_daemon_ready",
+        "optional: kubectl_kind_ready"
+      ],
+      "objective": "检验 Docker/Podman 与 K8s 沙箱真实执行参数与强制回收能力，划清当前 SAST 仅支持 Python AST/CFG 与跨语言支持的真实边界，并审计历史命名残留。",
+      "test_cases": [
+        {
+          "id": "T07-SANDBOX-RUNTIME",
+          "name": "容器隔离真实运行与 TTL 强制回收测试",
+          "steps": [
+            "运行 `tests/unit/test_v7_sandbox_runtime_and_worm.py` 校验命令参数数组与 shell=False。",
+            "若 Docker/Podman 就绪：通过 SandboxManager + EphemeralContainerRuntime 实际拉起最小测试镜像（如 alpine/python-slim），在容器内验证：根文件系统只读写入失败、ping/curl 外网不可达（--network=none）、普通非 root 用户无特权（--cap-drop=ALL）、TTL 到期后 reap() 彻底销毁容器（docker ps -a 无残留）。",
+            "若配置 Kind/vCluster 集群：执行 KindVClusterDryRunRuntime 真实 `--dry-run=server` 对非合规特权 Pod Manifest 拦截校验。"
+          ],
+          "if_missing": "无可用守护进程/集群时标 NOT_EXECUTED。"
+        },
+        {
+          "id": "T07-SAST-BOUNDARY",
+          "name": "AppSec 跨文件污点与多语言支持度摸底",
+          "steps": [
+            "运行 `tests/unit/test_v7_appsec_taint_cfg.py` 与 `tests/unit/test_v7_attack_surface_sbom.py`。",
+            "构造 4 类最小测试样本（Python FastAPI 跨文件 SQLi / Go net/http SQLi / Java Spring SQLi / TypeScript Express 命令注入）喂给 RepoScanner。",
+            "如实记录当前哪些语言能触发入口点/通用文本正则、哪些语言在跨文件 CFG/污点传播链上存在盲区（当前 Tree-sitter extra 仍为 []）。"
+          ]
+        },
+        {
+          "id": "T07-HYGIENE-SCAN",
+          "name": "历史品牌残留与文档/徽章一致性检查",
+          "steps": [
+            "统计 README.md / README.en.md（单测数徽章仍停在 2,125、产品矩阵仍列出 Redis/TiDB/Oracle）、apps/web/index.html（2601 行）、apps/desktop/NativeShell.cs（3714 行）与 docker-compose.yml 中的旧名称 DBGuardian / 本地路径残留清单，汇总进报告供后续治理拆单。"
+          ]
+        }
+      ]
+    },
+    {
+      "stage_id": "TEST-08",
+      "priority": "P0",
+      "title": "收口复核与结构化测试报告输出",
+      "always_run": true,
+      "objective": "汇总全部真实观测数据，检查测试未对仓库产生任何未清理副作用或破坏 W12 契约，生成可审计的完整报告。",
+      "steps": [
+        "核对 `git diff --name-only docs/w12` 必须为空。",
+        "核对 `git status -s` 与 TEST-00 初始快照对比无多余临时文件/测试库垃圾表残留。",
+        "将 TEST-00 ~ TEST-07 的所有命令、退出码、精确计数、瓶颈定位、真实失败/跳过原因与 NOT_EXECUTED 项写入 `docs/eval/v7.1-full-test-report.md`（若产生机器可读明细可写入已被 .gitignore 忽略的 `runs/v7.1-test-summary.json`）。"
+      ],
+      "acceptance_criteria": [
+        "报告中每一个数字均来自本次实测命令输出或文件原文，绝无估算/编造。",
+        "明确区分：已验证通过项、受环境缺失阻塞的 NOT_EXECUTED 项、以及受代码待接线阻塞的 BLOCKED_BY_IMPL_GAP 项（附文件与行号）。"
+      ]
+    }
+  ],
+  "report_schema_requirements": {
+    "required_sections": [
+      "1. 执行环境能力矩阵（Docker / MySQL8 / PG16 / Redis / MinIO / OTel-SIEM / Live LLM / K8s）",
+      "2. 全量门禁与单测实测表（不变量 / 零依赖 venv / 2275 单测 / ci_check.ps1）",
+      "3. 集成测试全量明细（583 用例真实 passed / failed / skipped 拆解及跳过根因）",
+      "4. 外部生态与隔离运行态实测结果（Compose 三网隔离 / MinIO WORM / OTLP-SIEM / 容器沙箱）",
+      "5. 并发与韧性实测结论（含代码接线阻塞 GAP 复核与真实 SIGKILL/断网压测结果）",
+      "6. 物理备份恢复 RPO/RTO 与真业务 Soak 泄漏监测曲线/表",
+      "7. Live LLM A/B 评测指标表（Recall / FPR / TokenCostLedger / Latency / Schema 降级统计）",
+      "8. 剩余未验证项清单与优先级返工建议（P0 -> P1 -> P2）"
+    ]
+  }
+}

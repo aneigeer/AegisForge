@@ -1,0 +1,150 @@
+{
+  "schema_version": "7.0.1",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge V7.0.1 真机实测隐患修复与全量验收集成规范",
+  "generated_at": "2026-12-04T15:35:00+08:00",
+  "repo_root_hint": "d:/DBGuaredian",
+  "intended_audience": "External AI Coding Agent (Targeted V7.0.1 Fixes & Pre-Push Verification)",
+  "execution_contract": {
+    "role": "在不推翻现有 V7-01 ~ V7-07 成果的前提下，精准修复真机 MySQL 与全仓 CLI 实测中暴露的 3 处生产可用性缺陷（权限容错、测试目录降噪、KPI 控制库持久化聚合），随后执行全量串行复测，待用户确认后再统一提交并推送双端仓库。",
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件，并保持 /v1/secops/kpi 的 include_in_schema=False 不破坏 W12 冻结的 openapi.json 摘要。",
+      "严禁向 pyproject.toml 的 [project.dependencies] 添加任何外部包，[project.dependencies] 必须保持为 []。",
+      "严禁破坏或降低现有 2264 项单测、6/6 安全不变量、5/5 自检故障注入及 MySQL W07/W08/W12/P2 集成测试通过率。",
+      "严禁将敏感凭据、真实密钥前缀、PEM 私钥头或非 CHANGE_ME/YOUR_PASSWORD/PLACEHOLDER 占位的 DSN 密码写入代码/测试/文档。",
+      "Windows 环境下必须严格串行运行 pytest（不得并发）；未经用户明确确认不得自行 git commit 或 git push。"
+    ]
+  },
+  "verified_baseline_before_hotfix": {
+    "git_state": {
+      "head_commit": "e836881 (V7-01 7eec629 与 V7-02 e836881 已在本地 commit；V7-03 ~ V7-07 尚在本地工作区未 commit，整体 ahead of gitee/main 3+)",
+      "docs_w12_diff": "empty (zero changes)"
+    },
+    "passing_checks": {
+      "verify_invariants_check": "6/6 PASSED",
+      "verify_invariants_self_test": "6/6 baseline, 5/5 mutations caught",
+      "unit_tests_total": "2264 passed (含 111 个 test_v7_*.py 用例)",
+      "minimal_zero_deps_venv_smoke": "PASSED (pip install --no-deps . 后 CORE_SMOKE_OK sql、aegisforge-gate、aegisforge-mcp-proxy --self-demo、aegisforge demo --json、verify_invariants.py --self-test 全 exit 0)",
+      "ci_check_ps1": "PASSED（曾遇到 1 次 CPython 3.14 Windows ast.walk 偶发访问违例，复跑 PASS）",
+      "local_mysql8_integration": "test_api_health / test_db_connection / test_db_permissions / test_mysql_adapter / test_p2_status_repair / test_w12_functional_acceptance / test_w12_security_acceptance / test_w07_repair_e2e / test_w08_recovery_e2e 全部通过（仅 PG 未启时 1 条显式 skip）"
+    },
+    "newly_discovered_gaps": [
+      {
+        "id": "BUG-701",
+        "severity": "HIGH",
+        "summary": "MysqlSecurityProbe（及 PostgresSecurityProbe）在最小只读账号（如本仓默认 dg_ro）下查询 mysql.user / mysql.role_edges 时无单条权限容错，直接抛 DatabasePermissionError 导致整包崩溃。",
+        "evidence": "2026-12-04 实测用本仓 .env 的 dg_ro 连接 127.0.0.1:3306 MySQL 8 调用 MysqlSecurityProbe(ro.fetch_all).collect() -> DatabasePermissionError: 数据库权限不足，操作被拒绝。"
+      },
+      {
+        "id": "BUG-702",
+        "severity": "MEDIUM",
+        "summary": "RepoScanner 在调用 AppSecProbe 扫描源码时未默认过滤测试目录（tests/ / test_*.py），导致对本仓直接运行 aegisforge-gate 时产出 213 条发现（171 条 P0），测试夹具噪音极大。",
+        "evidence": "core/scanners/attack_surface.py 已识别 test_files，但 core/scanners/repo_scanner.py 仍将 tests/ 全量传入 AppSecProbe。"
+      },
+      {
+        "id": "BUG-703",
+        "severity": "LOW_MEDIUM",
+        "summary": "apps/api/routes/secops.py 的 /v1/secops/kpi 仅读取内存 KpiStore()，重启后恒为空（NO_DATA），未兜底从控制库 dg_system.tasks/approvals 聚合真实只读统计指标。"
+      }
+    ]
+  },
+  "execution_steps": [
+    {
+      "step_id": "HOTFIX-01",
+      "priority": "P0",
+      "title": "数据库安全探针按查询权限优雅降级（MySQL + PostgreSQL）",
+      "targets": [
+        "adapters/mysql/security_probe.py",
+        "adapters/postgres_mcp/security_probe.py",
+        "tests/unit/test_v7_db_security_audit.py"
+      ],
+      "tasks": [
+        {
+          "id": "HOTFIX-01A",
+          "description": "在 adapters/mysql/security_probe.py (MysqlSecurityProbe.collect) 与 adapters/postgres_mcp/security_probe.py (PostgresSecurityProbe.collect) 为每条元数据查询增加按查询容错收集：若单条查询因最小权限策略抛 DatabasePermissionError（或 permission denied / 权限不足相关数据库错误），捕获后将该子集记为空列表、把失败查询与原因记入 SecurityAuditReport（如 partial=True, warnings/skipped_queries 字段），继续执行其余有权限的查询（如 SHOW GLOBAL VARIABLES、information_schema、pg_settings 等），绝不因单张系统表无权读而导致整个安全探针崩溃；非权限类的真实断连/配置非法错误仍须正常暴露或显式标为未完成。",
+          "constraints": [
+            "保持 pure function audit_mysql_security / audit_postgres_security 接口向后兼容。",
+            "严禁静默吞错：必须把被拒查询及原因写入报告 warnings / skipped_queries，并在 summary() 中体现 partial=True。"
+          ]
+        },
+        {
+          "id": "HOTFIX-01B",
+          "description": "补充单元回归测试（mock 单条 mysql.user 查询抛 DatabasePermissionError 仍产出 CIS 基线结果与 skipped_queries 警告）及针对本机真实 MySQL 8 dg_ro 账号的实测验证脚本。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单元测试覆盖 partial 权限降级且既有 15 条 DB 审计测试保持全绿。",
+        "用本仓默认 dg_ro 账号连接真实 MySQL 8 运行 MysqlSecurityProbe(ro.fetch_all).collect() 不再抛 DatabasePermissionError 崩溃，能够正常返回可见变量审计结论并如实列出 mysql.user/role_edges 权限受限提示。"
+      ]
+    },
+    {
+      "step_id": "HOTFIX-02",
+      "priority": "P1",
+      "title": "RepoScanner / aegisforge-gate 默认排除测试代码对 AppSec 告警的误报干扰",
+      "targets": [
+        "core/scanners/repo_scanner.py",
+        "apps/cli/secops_gate.py",
+        "core/scanners/attack_surface.py",
+        "tests/unit/test_v41_repo_gate.py",
+        "tests/unit/test_v7_attack_surface_sbom.py"
+      ],
+      "tasks": [
+        {
+          "id": "HOTFIX-02A",
+          "description": "先检查 tests/unit/test_v41_repo_gate.py、tests/unit/test_v7_attack_surface_sbom.py 与 tests/unit/test_v7_e2e_six_stage_pipeline.py 中有关测试文件识别的既有断言；然后为 RepoScanConfig 新增 include_tests: bool = False（并在 aegisforge-gate CLI 增加 --include-tests 开关）：\n1) 威胁模型 ThreatModelManifest 仍正常识别并统计 test_files（保持阶段 1 资产测绘完整性）；\n2) 当 include_tests=False（默认生产门禁行为）时，传给 AppSecProbe 的源码集合排除测试文件（匹配 attack_surface._TEST_PATH_RE 或 tests/ 路径的文件），同时把跳过的测试文件计数写进 inventory/warnings，避免单测假密码、规则测试串刷爆 P0 告警；显式传入 include_tests=True 时恢复全量扫描。"
+        }
+      ],
+      "acceptance_criteria": [
+        "tests/unit/test_v41_repo_gate.py、test_v7_attack_surface_sbom.py 与 test_v7_e2e_six_stage_pipeline.py 全部通过。",
+        "在当前仓库执行 python -m apps.cli.secops_gate --repo . --fail-on none 时不再输出大量 tests/ 目录测试夹具误报（请如实对比修复前后 finding_count 变化）。"
+      ]
+    },
+    {
+      "step_id": "HOTFIX-03",
+      "priority": "P1",
+      "title": "/v1/secops/kpi 接入只读控制库聚合兜底（重启可持久化读出真实统计）",
+      "targets": [
+        "core/telemetry/kpi.py",
+        "apps/api/routes/secops.py",
+        "tests/unit/test_v7_distributed_queue_and_kpi.py"
+      ],
+      "tasks": [
+        {
+          "id": "HOTFIX-03A",
+          "description": "在 core/telemetry/kpi.py 新增纯只读控制库聚合函数（例如 load_kpi_records_from_control_client(client) -> list[KpiRecord]），以参数化只读 SELECT 查询 dg_system.tasks（及关联 approvals/step_observed 统计已关闭任务 MTTR 等可用字段）；在 apps/api/routes/secops.py 的 get_kpi 中：优先使用内存 KpiStore 若有显式记录，否则当可用控制库配置存在时只读聚合历史记录计算真实 KPI（查询只读失败或无控制库连接时安全降级回 NO_DATA，绝不报错 500 阻断端点）。",
+          "constraints": [
+            "保持 /v1/secops/kpi 路由的 include_in_schema=False，确保不改动 docs/w12/openapi.json。"
+          ]
+        }
+      ],
+      "acceptance_criteria": [
+        "单元测试覆盖：内存 store 为空时从模拟/真实只读 control_client 聚合任务耗时与 MTTR，以及 DB 不可用时安全回落 NO_DATA。",
+        "W12 OpenAPI 一致性单测保持全绿。"
+      ]
+    },
+    {
+      "step_id": "HOTFIX-VERIFY",
+      "priority": "P0",
+      "title": "全量串行回归与真库验证收口",
+      "targets": [
+        "docs/eval/v7.0-enterprise-readiness-report.md"
+      ],
+      "tasks": [
+        {
+          "id": "HOTFIX-VERIFY-1",
+          "description": "修复完成后严格串行执行全部校验：\n1) .\\.venv\\Scripts\\python.exe scripts/verify_invariants.py --check\n2) .\\.venv\\Scripts\\python.exe scripts/verify_invariants.py --self-test\n3) .\\.venv\\Scripts\\python.exe -m pytest tests/unit -q\n4) 临时空 venv 执行 pip install --no-deps . 验证核心零依赖冒烟（CORE_SMOKE_OK + aegisforge-gate + aegisforge-mcp-proxy --self-demo + aegisforge demo）\n5) powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1\n6) 用本机真实 MySQL 8 跑通 non-root 集成套件与 MysqlSecurityProbe(dg_ro) 实测、以及本仓 aegisforge-gate --repo . --fail-on none 对比前后告警数量，将实测增补写入 docs/eval/v7.0-enterprise-readiness-report.md。"
+        }
+      ],
+      "acceptance_criteria": [
+        "以上 1~6 全部通过且退出码为 0（git diff --name-only docs/w12 保持空）。",
+        "汇报修复前后对比结果并列出待提交文件列表，等待用户确认后再执行 commit & push 至 GitHub 和 Gitee 并核查 Cloud CI。"
+      ]
+    }
+  ],
+  "definition_of_done": [
+    "BUG-701: MysqlSecurityProbe 与 PostgresSecurityProbe 支持按查询权限降级，使用默认最小权限 dg_ro 在真实 MySQL 8 上可无崩溃返回可见安全配置审计结果。",
+    "BUG-702: RepoScanner / aegisforge-gate 默认排除测试代码进入 AppSecProbe（保留 ThreatModel.test_files 测绘与 --include-tests 开关），本仓门禁告警噪音大幅下降。",
+    "BUG-703: /v1/secops/kpi 支持只读控制库聚合兜底且不改变 OpenAPI schema。",
+    "全量单测、不变量、零依赖 venv 冒烟、ci_check.ps1 与本机 MySQL 8 实测全部通过。"
+  ]
+}
