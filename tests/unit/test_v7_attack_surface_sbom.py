@@ -9,6 +9,7 @@ from core.scanners.attack_surface import (
     build_cyclonedx_sbom,
     build_threat_model,
     evaluate_sca_reachability,
+    is_test_path,
     load_advisory_db,
 )
 from core.scanners.repo_scanner import RepoScanConfig, scan_repository
@@ -112,6 +113,16 @@ def main():
     assert "app/test_helpers.py" in manifest.test_files
     assert any("dead_function" in item for item in manifest.dead_code)
     assert not any("used_function" in item for item in manifest.dead_code)
+
+
+def test_is_test_path_covers_repo_conventions() -> None:
+    """HOTFIX-02：测试路径判定与威胁模型共用同一口径。"""
+    assert is_test_path("tests/test_orders.py")
+    assert is_test_path("app/tests/helpers.py")
+    assert is_test_path("pkg/orders_test.py")
+    assert is_test_path("web/orders.spec.ts")
+    assert not is_test_path("app/orders.py")
+    assert not is_test_path("core/scanners/attack_surface.py")
 
 
 def test_threat_model_parses_dockerfile_exposures() -> None:

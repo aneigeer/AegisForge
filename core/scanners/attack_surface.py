@@ -55,6 +55,16 @@ _TEST_PATH_RE = re.compile(
 )
 
 
+def is_test_path(path: str) -> bool:
+    """判断相对路径是否指向测试代码（测试目录 / ``test_*.py`` / ``*_test.py`` / ``*.spec.ts``）。
+
+    该判定同时用于两处且语义不同：
+    - 威胁模型：识别并统计 ``test_files``（资产测绘完整性）；
+    - AppSec 扫描输入：默认排除，避免测试夹具的假密码/规则样例刷爆 P0 告警。
+    """
+    return bool(_TEST_PATH_RE.search(str(path).replace("\\", "/")))
+
+
 @dataclass(frozen=True)
 class EntryPoint:
     """一个外部暴露入口点（路由 / RPC / MQ / 定时任务 / 上传）。"""
@@ -610,6 +620,7 @@ __all__ = [
     "build_threat_model",
     "evaluate_sca_reachability",
     "is_dockerfile",
+    "is_test_path",
     "load_advisory_db",
     "resolve_advisory",
 ]

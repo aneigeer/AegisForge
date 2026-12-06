@@ -172,6 +172,34 @@ def test_scanner_rejects_missing_root(tmp_path: Path) -> None:
         collect_repo_inventory(RepoScanConfig(repo_root=tmp_path / "nope"))
 
 
+def test_scanner_excludes_tests_from_appsec_by_default(tmp_path: Path) -> None:
+    """HOTFIX-02：默认不把测试夹具送入 AppSec，但威胁模型仍统计 test_files。"""
+    root = tmp_path / "repo"
+    _write(root / "app" / "safe.py", SAFE_SOURCE)
+    _write(root / "tests" / "test_orders.py", VULN_SOURCE)
+
+    default = scan_repository(RepoScanConfig(repo_root=root))
+    assert default.threat_model is not None
+    assert "tests/test_orders.py" in default.threat_model.test_files
+    assert default.threat_model.summary()["test_file_count"] == 1
+    assert not any("tests/test_orders.py" in item.location for item in default.findings)
+    assert any("测试文件" in warning for warning in default.warnings)
+
+    full = scan_repository(RepoScanConfig(repo_root=root, include_tests=True))
+    assert any("tests/test_orders.py" in item.location for item in full.findings)
+
+
+def test_cli_include_tests_flag_restores_test_scan(tmp_path: Path) -> None:
+    """--include-tests 显式恢复测试代码扫描（默认生产门禁放行测试夹具）。"""
+    from apps.cli.secops_gate import main
+
+    root = tmp_path / "tests_only"
+    _write(root / "tests" / "test_orders.py", VULN_SOURCE)
+
+    assert main(["--repo", str(root), "--fail-on", "P0"]) == 0
+    assert main(["--repo", str(root), "--fail-on", "P0", "--include-tests"]) == 2
+
+
 def _git(root: Path, *args: str, env_author: bool = False) -> str:
     cmd = ["git", "-C", str(root)]
     if env_author:

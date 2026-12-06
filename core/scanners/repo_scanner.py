@@ -47,6 +47,7 @@ from core.scanners.attack_surface import (
     build_threat_model,
     evaluate_sca_reachability,
     is_dockerfile,
+    is_test_path,
     load_advisory_db,
     resolve_advisory,
 )
@@ -129,6 +130,9 @@ class RepoScanConfig:
     base_ref: str | None = None
     max_files: int = DEFAULT_MAX_FILES
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
+    #: V7.0.1 HOTFIX-02：默认不把测试代码送入 AppSecProbe（测试夹具假密码/规则样例
+    #: 会刷爆 P0 告警）；威胁模型仍完整统计 test_files。显式 True 恢复全量扫描。
+    include_tests: bool = False
 
     def resolved_root(self) -> Path:
         root = Path(self.repo_root).expanduser()
@@ -537,6 +541,12 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
         warnings.append(
             f"增量模式：{'git diff 白名单 ' + str(len(allowlist)) + ' 个文件' if allowlist is not None else '全量回退'}"
         )
+    test_file_count = sum(1 for rel in sources if is_test_path(rel))
+    if test_file_count and not config.include_tests:
+        warnings.append(
+            f"默认排除 {test_file_count} 个测试文件进入 AppSec 扫描"
+            "（aegisforge-gate --include-tests 可恢复全量；威胁模型仍完整统计 test_files）"
+        )
     return RepoInventory(
         asset_id=asset_id,
         sources=sources,
@@ -639,11 +649,21 @@ def scan_repository(
     )
 
     appsec = _resolve_plugin(plugins, DOMAIN_APPSEC, AppSecPlugin)
-    if inventory.sources or inventory.dependencies:
+    if config.include_tests:
+        appsec_sources = inventory.sources
+    else:
+        # 只裁剪 AppSec 输入；威胁模型与 SBOM 仍消费完整 inventory.sources，
+        # 保证阶段 1 资产测绘（test_files）不被削弱。
+        appsec_sources = {
+            path: text
+            for path, text in inventory.sources.items()
+            if not is_test_path(path)
+        }
+    if appsec_sources or inventory.dependencies:
         setter_sources = getattr(appsec, "set_sources", None)
         setter_deps = getattr(appsec, "set_dependencies", None)
         if callable(setter_sources):
-            setter_sources(asset_id, inventory.sources)
+            setter_sources(asset_id, appsec_sources)
         if callable(setter_deps):
             setter_deps(asset_id, dependencies)
         report = appsec.probe().collect(app_asset, budget=ProbeBudget())
