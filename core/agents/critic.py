@@ -56,6 +56,38 @@ class CriticAgent(BaseAgent):
 
         proposal_id = str(proposal["proposal_id"])
         round_no = max(1, int(proposal.get("round", state.self_correction_round or 1)))
+        hypothesis = state.hypothesis_verdicts.get(state.active_ticket_id) or (
+            state.hypothesis_verdicts.get(str(proposal.get("finding_id", "")))
+        )
+        if hypothesis and hypothesis.get("verdict") in {
+            "CONFLICTED_REFUTED",
+            "OUT_OF_THREAT_MODEL",
+        }:
+            state.mark_ticket(ticket.get("ticket_id", ""), TICKET_FILTERED)
+            self.worm(
+                "AGENT_CRITIC_HYPOTHESIS_REFUTED",
+                {
+                    "proposal_id": proposal_id,
+                    "finding_id": proposal.get("finding_id", ""),
+                    "verdict": hypothesis.get("verdict", ""),
+                    "reason": hypothesis.get("reason", ""),
+                },
+            )
+            return NodeOutcome(
+                patches={
+                    "critic_verdicts": state.critic_verdicts,
+                    "triage_tickets": state.triage_tickets,
+                },
+                events=[
+                    {
+                        "event": "CRITIC_HYPOTHESIS_FALSE_POSITIVE_FILTERED",
+                        "detail": {
+                            "proposal_id": proposal_id,
+                            "verdict": hypothesis.get("verdict", ""),
+                        },
+                    }
+                ],
+            )
         long_tx = self._long_tx(state, proposal)
 
         result = self.ctx.tools.call(

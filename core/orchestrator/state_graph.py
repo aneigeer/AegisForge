@@ -58,6 +58,9 @@ class SecOpsState:
     triage_tickets: list[dict[str, Any]] = field(default_factory=list)
     domain_patches: dict[str, dict[str, Any]] = field(default_factory=dict)
     critic_verdicts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # V7-05B：假说收敛输入/输出（三视角裁决）。
+    hypothesis_candidates: list[dict[str, Any]] = field(default_factory=list)
+    hypothesis_verdicts: dict[str, dict[str, Any]] = field(default_factory=dict)
     self_correction_round: int = 0
     hitl_status: str = "NOT_RAISED"               # NOT_RAISED | PENDING | APPROVED | REJECTED
     execution_observations: list[dict[str, Any]] = field(default_factory=list)

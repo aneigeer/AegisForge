@@ -3,7 +3,7 @@
 图拓扑（确定性 DAG，唯一回环是 Critic 自愈边）：
 
 ```
-supervisor_intake -> triage -> dispatch
+supervisor_intake -> triage -> hypothesis -> dispatch
 dispatch --(router: 下一个 OPEN 工单)--> specialist_<domain> | evolution
 specialist_<domain> -> critic
 critic --(router, 自愈边)--> specialist_<domain> | hitl
@@ -25,6 +25,7 @@ from typing import Any, Callable
 from core.agents.base import AgentContext, asset_from_dict
 from core.agents.critic import CriticAgent
 from core.agents.evolution import EvolutionAgent
+from core.agents.hypothesis_verifier import HypothesisVerifierAgent
 from core.agents.specialists.appsec_agent import AppSecSpecialistAgent
 from core.agents.specialists.db_agent import DbSpecialistAgent
 from core.agents.specialists.host_agent import HostSpecialistAgent
@@ -172,6 +173,7 @@ class SecOpsOrchestrator:
         )
         supervisor = SupervisorAgent(context, budget=self.budget)
         triage = TriageAgent(context)
+        hypothesis = HypothesisVerifierAgent(context)
         critic = CriticAgent(context, max_rounds=self.budget.max_self_correction_rounds)
         evolution = EvolutionAgent(context, engine=self.engine, memory=self.memory)
         specialists = self._specialists(context)
@@ -184,6 +186,12 @@ class SecOpsOrchestrator:
             description="识别受影响资产域并构造确定性执行计划",
         )
         graph.add_node("triage", triage.run, role=triage.agent_id, description="上下文定级 P0~P3 工单")
+        graph.add_node(
+            "hypothesis",
+            hypothesis.run,
+            role=hypothesis.agent_id,
+            description="高/中危候选漏洞的三视角假说收敛（数据流/补偿控制/威胁模型）",
+        )
         graph.add_node("dispatch", supervisor.dispatch, role=supervisor.agent_id, description="按优先级分发领域专家")
         for domain, agent in specialists.items():
             graph.add_node(
@@ -200,7 +208,8 @@ class SecOpsOrchestrator:
 
         graph.set_entry_point("supervisor_intake")
         graph.add_edge("supervisor_intake", "triage")
-        graph.add_edge("triage", "dispatch")
+        graph.add_edge("triage", "hypothesis")
+        graph.add_edge("hypothesis", "dispatch")
         graph.add_conditional_edge("dispatch", supervisor.route_specialist)
         for domain in specialists:
             graph.add_edge(f"specialist_{domain}", "critic")

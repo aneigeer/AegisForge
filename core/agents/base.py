@@ -24,6 +24,7 @@ AGENT_ROLE_LABELS: dict[str, str] = {
     "AGENT_K8S_SPECIALIST": "K8s 领域专家 Agent",
     "AGENT_HOST_SPECIALIST": "Host 领域专家 Agent",
     "AGENT_APPSEC_SPECIALIST": "AppSec 领域专家 Agent",
+    "AGENT_HYPOTHESIS_VERIFIER": "多视角假说收敛 Agent",
     "AGENT_CRITIC": "红队审查与沙箱验证 Agent",
     "AGENT_EVOLUTION": "自主进化蒸馏 Agent",
 }
