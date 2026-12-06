@@ -475,6 +475,7 @@ class AppSecHarness:
         if self._sandbox is not None:
             lease = self._sandbox.acquire(domain=DOMAIN_APPSEC, asset_id=asset.asset_id)
             logs.append(f"Unified Sandbox Manager 租约: {lease['lease_id']} ({lease['mode']}, ttl={lease['ttl_sec']}s)")
+            logs.append(f"沙箱运行时: {lease.get('sandbox_runtime_verified', 'NOT_VERIFIED')}")
 
         try:
             probe = dict(probe or {})

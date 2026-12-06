@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from adapters.lab_assembly import build_lab_registry
 from adapters.mysql.prepare_probe import MysqlPrepareProbe
@@ -99,13 +99,16 @@ def get_task_service(
 
 
 def get_audit_service(
+    request: Request,
     repository: TaskRepository = Depends(get_task_repository),
 ) -> AuditService:
     """审计查询/完整性校验服务（只读编排，写入仍走仓储的哈希链实现）。"""
-    return AuditService(repository)
+    archive = getattr(request.app.state, "audit_archive", None)
+    return AuditService(repository, archive=archive)
 
 
 def get_approval_service(
+    request: Request,
     client: MysqlClient = Depends(get_control_client),
     repository: TaskRepository = Depends(get_task_repository),
     settings: Settings = Depends(get_settings),
@@ -140,7 +143,9 @@ def get_approval_service(
             settings=settings,
         ),
     )
-    audit = AuditService(repository)
+    audit = AuditService(
+        repository, archive=getattr(request.app.state, "audit_archive", None)
+    )
     return ApprovalService(
         ApprovalRepository(client),
         repository,

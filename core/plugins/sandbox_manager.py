@@ -21,7 +21,13 @@ from __future__ import annotations
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
+
+from core.plugins.sandbox_runtime import (
+    RUNTIME_NOT_VERIFIED,
+    RuntimeResult,
+    SandboxRuntimePort,
+)
 
 MODE_EPHEMERAL = "EPHEMERAL"
 MODE_WARM_POOL = "WARM_POOL"
@@ -70,12 +76,15 @@ class SandboxManager:
         max_concurrent: int = 4,
         clock: Callable[[], float] = time.monotonic,
         max_leases_per_asset: int = 3,
+        runtime: SandboxRuntimePort | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise ValueError("max_concurrent 至少为 1")
         self.max_concurrent = max_concurrent
         self.max_leases_per_asset = max_leases_per_asset
         self._clock = clock
+        self._runtime = runtime
+        self._runtime_handles: dict[str, RuntimeResult] = {}
         self._leases: dict[str, dict[str, Any]] = {}
         self._seq = 0
         self._reclaimed = 0
@@ -103,6 +112,7 @@ class SandboxManager:
         engine: str = "",
         mode: str | None = None,
         ttl_sec: int | None = None,
+        payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         self.reap()
         if len(self._leases) >= self.max_concurrent:
@@ -132,16 +142,58 @@ class SandboxManager:
             "ttl_sec": int(ttl_sec if ttl_sec is not None else policy.ttl_sec),
             "created_at_epoch": self._clock(),
             "created_at": datetime.now(timezone.utc).isoformat(),
+            "sandbox_runtime_verified": RUNTIME_NOT_VERIFIED,
         }
+        if payload:
+            lease["payload"] = dict(payload)
+        if self._runtime is not None:
+            self._attach_runtime(lease)
         self._leases[lease["lease_id"]] = lease
         return dict(lease)
+
+    def _attach_runtime(self, lease: dict[str, Any]) -> None:
+        """供给真实运行时；异常一律降级为 NOT_VERIFIED，不伪造隔离成功。"""
+
+        assert self._runtime is not None
+        try:
+            result = self._runtime.provision(dict(lease))
+        except Exception as exc:  # noqa: BLE001 - 运行时故障不得阻断资源账本
+            lease["runtime"] = {
+                "runtime_name": getattr(self._runtime, "runtime_name", "unknown"),
+                "verified": False,
+                "sandbox_runtime_verified": RUNTIME_NOT_VERIFIED,
+                "detail": f"运行时供给异常：{type(exc).__name__}: {exc}",
+            }
+            lease["sandbox_runtime_verified"] = RUNTIME_NOT_VERIFIED
+            return
+        self._runtime_handles[lease["lease_id"]] = result
+        lease["runtime"] = result.to_dict()
+        lease["sandbox_runtime_verified"] = result.sandbox_runtime_verified
+
+    def _teardown_runtime(self, lease: dict[str, Any]) -> None:
+        if self._runtime is None:
+            return
+        result = self._runtime_handles.pop(lease["lease_id"], None)
+        try:
+            self._runtime.teardown(dict(lease), result)
+        except Exception:  # noqa: BLE001 - 回收失败不能让租约无法释放
+            return
 
     def release(self, lease_id: str) -> dict[str, Any]:
         lease = self._leases.pop(lease_id, None)
         if lease is None:
             return {"lease_id": lease_id, "released": False, "reason": "NOT_FOUND"}
+        self._teardown_runtime(lease)
         lease["state"] = "RELEASED"
-        return {"lease_id": lease_id, "released": True, "mode": lease["mode"], "asset_id": lease["asset_id"]}
+        return {
+            "lease_id": lease_id,
+            "released": True,
+            "mode": lease["mode"],
+            "asset_id": lease["asset_id"],
+            "sandbox_runtime_verified": lease.get(
+                "sandbox_runtime_verified", RUNTIME_NOT_VERIFIED
+            ),
+        }
 
     def reap(self, *, now: float | None = None) -> list[dict[str, Any]]:
         """TTL 到期强制回收，返回被回收的租约清单。"""
@@ -150,9 +202,20 @@ class SandboxManager:
             lease for lease in self._leases.values() if moment - lease["created_at_epoch"] > lease["ttl_sec"]
         ]
         for lease in expired:
+            self._teardown_runtime(lease)
             self._leases.pop(lease["lease_id"], None)
             self._reclaimed += 1
-        return [{"lease_id": item["lease_id"], "mode": item["mode"], "asset_id": item["asset_id"]} for item in expired]
+        return [
+            {
+                "lease_id": item["lease_id"],
+                "mode": item["mode"],
+                "asset_id": item["asset_id"],
+                "sandbox_runtime_verified": item.get(
+                    "sandbox_runtime_verified", RUNTIME_NOT_VERIFIED
+                ),
+            }
+            for item in expired
+        ]
 
     # -- 可观测性 ------------------------------------------------------
     def active_leases(self) -> list[dict[str, Any]]:
@@ -162,11 +225,19 @@ class SandboxManager:
         by_mode: dict[str, int] = {}
         for lease in self._leases.values():
             by_mode[lease["mode"]] = by_mode.get(lease["mode"], 0) + 1
+        verified = sum(
+            1
+            for lease in self._leases.values()
+            if lease.get("sandbox_runtime_verified") == "VERIFIED"
+        )
         return {
             "max_concurrent": self.max_concurrent,
             "active": len(self._leases),
             "by_mode": by_mode,
             "reclaimed_total": self._reclaimed,
+            "runtime_configured": self._runtime is not None,
+            "runtime_name": getattr(self._runtime, "runtime_name", None),
+            "sandbox_runtime_verified_leases": verified,
             "policies": {mode: asdict(policy) for mode, policy in POLICIES.items()},
         }
 

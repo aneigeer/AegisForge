@@ -65,8 +65,10 @@ def _decode_cursor(cursor: str) -> tuple[datetime, str]:
 class AuditService:
     """审计查询与完整性校验编排；所有写入都经 `insert_event` 维护哈希链。"""
 
-    def __init__(self, repository: TaskRepository) -> None:
+    def __init__(self, repository: TaskRepository, *, archive: Any | None = None) -> None:
         self._repository = repository
+        # V7-04B：可选审计归档端口（ArchiveDispatcher）；None = 仅控制库哈希链。
+        self._archive = archive
 
     @property
     def repository(self) -> TaskRepository:
@@ -228,7 +230,7 @@ class AuditService:
         - `actor_user_id` 只来自服务端 Principal（显式传参），不信任 payload。
         """
         try:
-            return self._repository.insert_event(
+            inserted = self._repository.insert_event(
                 event,
                 trace_id=event.trace_id,
                 tenant_id=tenant_id or self._resolve_tenant(event.task_id),
@@ -244,6 +246,31 @@ class AuditService:
                     "reason_code": exc.code.value,
                 },
             ) from None
+        self._submit_archive(inserted, tenant_id=tenant_id)
+        return inserted
+
+    def _submit_archive(self, event: TaskEvent, *, tenant_id: str | None = None) -> None:
+        """把已成功落库的事件提交到归档缓冲；任何故障只告警，绝不阻断主事务。"""
+
+        if self._archive is None:
+            return
+        try:
+            if hasattr(event, "model_dump"):
+                record = event.model_dump(mode="json")
+            else:  # pragma: no cover - TaskEvent 始终是 pydantic 模型
+                record = dict(event)
+            if tenant_id:
+                record["tenant_id"] = tenant_id
+            submit = getattr(self._archive, "submit", None)
+            if callable(submit):
+                submit(record)
+            else:
+                self._archive.append([record])
+        except Exception as exc:  # noqa: BLE001 - 归档不得阻断审计主链路
+            logger.warning(
+                "审计归档提交失败（降级告警，不阻断主事务）",
+                extra={"alert": "ARCHIVE_WRITE_FAILED", "reason": type(exc).__name__},
+            )
 
     def try_emit(
         self,

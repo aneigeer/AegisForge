@@ -14,9 +14,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 
 from core import __version__
+from core.audit.worm import build_archive_dispatcher
 from core.config import Settings, get_settings
 from core.errors import ConfigError, DBGuardianError
 from core.logging import configure_logging, get_logger
+from core.telemetry.kpi import KpiStore
+from core.telemetry.tracing import build_siem_sender
 from core.tasks.repository import TaskRepository
 from core.tasks.service import TaskService
 from database.mysql.connection import MysqlClient
@@ -135,6 +138,23 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        # V7-04B：装配审计归档（local / s3_object_lock）与可选 SIEM 投递器。
+        archive = None
+        if settings is not None:
+            try:
+                archive = build_archive_dispatcher(settings)
+                application.state.audit_archive = archive
+                application.state.siem_sender = build_siem_sender(settings)
+            except Exception:  # noqa: BLE001 - 归档装配失败不得阻断控制面启动
+                application.state.audit_archive = None
+                application.state.siem_sender = None
+                logger.exception(
+                    "审计归档/SIEM 装配失败，控制面继续启动",
+                    extra={"alert": "ARCHIVE_WIRING_FAILED"},
+                )
+        else:
+            application.state.audit_archive = None
+            application.state.siem_sender = None
         # W04：启动时恢复未完成任务；EXECUTING 任务只标记待人工核对，不自动续跑。
         if settings is not None and settings.recover_on_startup:
             try:
@@ -170,6 +190,15 @@ def create_app() -> FastAPI:
         else:
             application.state.recovery_status = "skipped"
         yield
+        # 优雅停机：冲刷归档缓冲；S3 归档同时关闭 HTTP 客户端。
+        if archive is not None:
+            try:
+                archive.flush()
+                close = getattr(archive, "close", None)
+                if callable(close):
+                    close()
+            except Exception:  # noqa: BLE001 - 停机清理不得影响进程退出
+                logger.warning("审计归档停机冲刷失败", extra={"alert": "ARCHIVE_WRITE_FAILED"})
 
     app = FastAPI(
         title="DBGuardian API",
@@ -179,6 +208,11 @@ def create_app() -> FastAPI:
     )
     # 启动恢复状态初始值；lifespan 会覆盖为 ok / failed / skipped。
     app.state.recovery_status = "skipped"
+    # V7-04B：归档/SIEM 初始值；lifespan 装配成功后覆盖。
+    app.state.audit_archive = None
+    app.state.siem_sender = None
+    # V7-06B：企业运营 KPI 记录仓储（可由 Worker/审计链路写入）。
+    app.state.kpi_store = KpiStore()
 
     @app.middleware("http")
     async def attach_trace_id(request: Request, call_next):

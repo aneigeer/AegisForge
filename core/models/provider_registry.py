@@ -30,6 +30,7 @@ from core.errors import (
     SecretKeyMissingError,
 )
 from core.models.ssrf import validate_base_url
+from core.security.kms import KeyManagementPort, build_kms_provider
 
 ProviderType = Literal["openai_compat", "azure_openai", "anthropic_compat", "disabled"]
 PROVIDER_TYPES: tuple[str, ...] = (
@@ -176,19 +177,21 @@ class ModelProviderRepository:
         *,
         box: SecretBox | None = None,
         master_key: str | None = None,
+        kms: KeyManagementPort | None = None,
         allowlist: Iterable[str] = (),
         allow_http: bool = False,
         resolver: Any | None = None,
     ) -> None:
-        if box is None:
+        if box is None and kms is None:
             if master_key is None:
                 raise SecretKeyMissingError(
-                    "未提供 SecretBox 或主密钥，无法管理 BYOK 供应商",
+                    "未提供 SecretBox、KMS 或主密钥，无法管理 BYOK 供应商",
                     details={"field": "secret_master_key"},
                 )
             box = SecretBox(master_key)
         self._client = client
         self._box = box
+        self._kms = kms
         self._allowlist = tuple(str(item) for item in allowlist)
         self._allow_http = bool(allow_http)
         # 解析器可注入：测试用确定性桩，生产走 socket.getaddrinfo（连接前判定，防 rebinding）。
@@ -229,7 +232,7 @@ class ModelProviderRepository:
             name=name,
             provider_type=provider_type,
             base_url=safe_url,
-            cipher=self._box.encrypt(key_value) if key_value else "",
+            cipher=self._encrypt_value(key_value) if key_value else "",
             preview=mask_api_key(key_value) if key_value else "***",
             role_models=dict(role_models or {}),
             timeout_s=int(timeout_s),
@@ -279,7 +282,7 @@ class ModelProviderRepository:
         next_preview = record.api_key_preview
         if api_key is not None:
             raw = api_key.strip()
-            next_cipher = self._box.encrypt(raw) if raw else ""
+            next_cipher = self._encrypt_value(raw) if raw else ""
             next_preview = mask_api_key(raw) if raw else "***"
 
         self._insert(
@@ -388,6 +391,74 @@ class ModelProviderRepository:
         return _row_to_record(row), row.get("api_key_cipher") or ""
 
     def decrypt_key(self, cipher: str) -> str:
+        return self._decrypt_value(str(cipher))
+
+    def rotate_tenant_ciphers(self, tenant_id: str, *, apply: bool = True) -> dict[str, Any]:
+        """V7-04C：把租户下所有非删除版本的最新密文重加密到 KMS 当前版本。
+
+        - ``apply=False`` 仅预览（不写新 revision）；
+        - 只追加新 revision，不修改历史行，实现平滑无损轮换；
+        - 单条失败不阻塞其它记录，计入 ``failed``。
+        """
+        records = self._latest(tenant_id)
+        candidates = [
+            row
+            for row in records.values()
+            if str(row.get("status") or "") != "DELETED"
+            and str(row.get("api_key_cipher") or "").strip()
+        ]
+        summary: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "scanned": len(candidates),
+            "rotated": 0,
+            "skipped": 0,
+            "failed": 0,
+            "apply": bool(apply),
+        }
+        if not apply:
+            return summary
+        for row in candidates:
+            cipher = str(row.get("api_key_cipher") or "")
+            try:
+                plain = self._decrypt_value(cipher)
+                new_cipher = self._encrypt_value(plain)
+            except Exception:  # noqa: BLE001 - 单条失败不阻塞批量轮换
+                summary["failed"] += 1
+                continue
+            if new_cipher == cipher:
+                summary["skipped"] += 1
+                continue
+            record = _row_to_record(row)
+            self._insert(
+                root_id=record.provider_id,
+                revision=int(row.get("revision") or 1) + 1,
+                tenant_id=tenant_id,
+                name=record.name,
+                provider_type=record.provider_type,
+                base_url=record.base_url,
+                cipher=new_cipher,
+                preview=record.api_key_preview,
+                role_models=dict(record.role_models),
+                timeout_s=record.timeout_s,
+                stream=record.stream,
+                status=(
+                    str(row.get("status") or "")
+                    or ("ACTIVE" if row.get("active") else "INACTIVE")
+                ),
+            )
+            summary["rotated"] += 1
+        return summary
+
+    def _encrypt_value(self, raw: str) -> str:
+        if self._kms is not None:
+            return self._kms.encrypt(str(raw))
+        assert self._box is not None
+        return self._box.encrypt(str(raw))
+
+    def _decrypt_value(self, cipher: str) -> str:
+        if self._kms is not None:
+            return self._kms.decrypt(str(cipher))
+        assert self._box is not None
         return self._box.decrypt(str(cipher))
 
     # ---- 内部 ------------------------------------------------------------
@@ -557,11 +628,13 @@ def resolve_tenant_gateway(
     from core.models.factory import build_model_gateway
 
     master = getattr(settings, "secret_master_key", None)
-    if master is None:
+    kms = build_kms_provider(settings)
+    if master is None and kms is None:
         return build_model_gateway(settings), None
     repository = ModelProviderRepository(
         control_client,
-        master_key=master.get_secret_value(),
+        master_key=(master.get_secret_value() if master is not None else None),
+        kms=kms,
         allowlist=getattr(settings, "byok_allowed_hosts", ()) or (),
         allow_http=bool(getattr(settings, "byok_allow_http", False)),
     )

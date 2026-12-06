@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -35,6 +36,20 @@ CONTRACTS_VERSION = "3.0.0"
 _MANIFEST_ID_RE = re.compile(r"^plugin\.[a-z][a-z0-9_]*$")
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _FILE_LOCATION_RE = re.compile(r"^file://(?P<path>[^#]+)(?:#L(?P<line>\d+))?$")
+
+
+def finding_fingerprint(finding: ProbeFinding) -> str:
+    """稳定漏洞指纹：domain + rule + asset + location（SARIF 基线与增量门禁共用）。"""
+
+    material = "|".join(
+        (
+            str(finding.domain or ""),
+            str(finding.rule_id or ""),
+            str(finding.asset_id or ""),
+            str(finding.location or ""),
+        )
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 class PluginManifestError(ValueError):
@@ -213,6 +228,7 @@ class CrossStackSarifReporter:
             if line is not None:
                 physical["region"] = {"startLine": line}
 
+            fingerprint = finding_fingerprint(finding)
             properties: dict[str, Any] = {
                 "domain": finding.domain,
                 "assetId": finding.asset_id,
@@ -220,6 +236,7 @@ class CrossStackSarifReporter:
                 "baseCvss": finding.base_cvss,
                 "cveId": finding.cve_id,
                 "tags": list(finding.tags),
+                "fingerprint": fingerprint,
             }
             if proposal is not None:
                 properties.update(
@@ -237,6 +254,7 @@ class CrossStackSarifReporter:
                     "level": "error" if finding.base_cvss >= 7.0 else "warning",
                     "message": {"text": f"{finding.title} ({finding.asset_id})"},
                     "locations": [{"physicalLocation": physical}],
+                    "partialFingerprints": {"aegisforge/v1": fingerprint},
                     "properties": properties,
                 }
             )
@@ -286,5 +304,6 @@ __all__ = [
     "ThirdPartyPlugin",
     "build_third_party_plugin",
     "describe_plugin",
+    "finding_fingerprint",
     "validate_manifest",
 ]
