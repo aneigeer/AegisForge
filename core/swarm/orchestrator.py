@@ -1192,13 +1192,21 @@ class SwarmOrchestrator:
         return row
 
     def list_runs(self, *, tenant_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """一次查询取回列表（原实现是 1+N 次查询，20 条要建 21 条连接）。"""
+        safe_limit = max(1, min(limit, 100))
         rows = self._client.fetch_all(
-            f"SELECT run_id FROM {_RUNS} WHERE tenant_id = %s "
+            f"SELECT * FROM {_RUNS} WHERE tenant_id = %s "
             "ORDER BY started_at DESC LIMIT %s",
-            (tenant_id, max(1, min(limit, 100))),
-            max_rows=max(1, min(limit, 100)),
+            (tenant_id, safe_limit),
+            max_rows=safe_limit,
         )
-        return [self.get_run(tenant_id=tenant_id, run_id=str(row["run_id"])) for row in rows]
+        items: list[dict[str, Any]] = []
+        for raw in rows:
+            row = dict(raw)
+            for key in ("budget_json", "trigger_payload", "summary_json", "metrics_json"):
+                row[key] = _loads(row.get(key), {} if key != "metrics_json" else None)
+            items.append(row)
+        return items
 
     def graph(self, *, tenant_id: str, run_id: str) -> GraphSnapshot:
         self.get_run(tenant_id=tenant_id, run_id=run_id)

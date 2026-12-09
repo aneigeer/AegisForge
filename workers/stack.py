@@ -186,6 +186,8 @@ def _mysql_client(settings: Settings, dsn: Any, *, database_id: str, read_only: 
         connect_timeout_s=settings.connect_timeout_s,
         statement_timeout_ms=settings.statement_timeout_ms,
         max_result_rows=settings.max_result_rows,
+        pool_max_size=settings.db_pool_max_size,
+        pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
     )
 
 

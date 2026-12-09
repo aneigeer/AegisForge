@@ -63,8 +63,9 @@ class Settings(BaseSettings):
     max_result_rows: int = Field(default=500, ge=1, le=100_000)
 
     # ---- V7-01A：数据库连接池与 MySQL TLS ------------------------------
-    # 默认 1 = 不池化（保持既有单连接语义）；>1 启用进程内复用池。
-    db_pool_max_size: int = Field(default=1, ge=1, le=64)
+    # 实测：每条 SQL 新建连接在本机约 35–45ms，20 条列表因此要 900ms。
+    # 默认 4 = 进程内复用（取用前 ping，归还时会话重置）；置 1 回到旧语义。
+    db_pool_max_size: int = Field(default=4, ge=1, le=64)
     db_pool_idle_timeout_s: float = Field(default=300.0, gt=0, le=86_400)
     # MySQL TLS：配置 CA 后新建连接启用证书校验（可选链校验/主机名校验）。
     mysql_ssl_ca: str | None = None
