@@ -134,3 +134,38 @@ body {
 .replay input {
   width: 120px;
 }
+
+.drawer {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  justify-content: flex-end;
+  z-index: 50;
+}
+
+.drawer-body {
+  width: min(520px, 92vw);
+  height: 100%;
+  background: var(--background, #fff);
+  padding: 16px;
+  overflow: auto;
+  border-left: 1px solid var(--border, #ddd);
+}
+
+.drawer-body h2 {
+  font-size: 15px;
+  margin: 0 0 12px;
+}
+
+.drawer-body pre {
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.drawer-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}

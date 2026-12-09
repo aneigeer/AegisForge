@@ -8,11 +8,15 @@ import {
   type Node,
 } from "@xyflow/react";
 import {
+  approveApproval,
+  getApproval,
+  getApprovals,
   getEvents,
   getGraph,
   getRuns,
   killRun,
   pauseRun,
+  rejectApproval,
   resumeRun,
 } from "./api";
 
@@ -23,6 +27,8 @@ export default function App() {
   const [selected, setSelected] = useState("");
   const [graph, setGraph] = useState<Row | null>(null);
   const [events, setEvents] = useState<Row[]>([]);
+  const [approvals, setApprovals] = useState<Row[]>([]);
+  const [drawer, setDrawer] = useState<Row | null>(null);
   const [replaySeq, setReplaySeq] = useState<number | null>(null);
   const [inspector, setInspector] = useState<Node | null>(null);
   const [error, setError] = useState("");
@@ -36,9 +42,18 @@ export default function App() {
     }
   }, []);
 
+  const loadApprovals = useCallback(async () => {
+    try {
+      setApprovals(await getApprovals());
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
   useEffect(() => {
     void loadRuns();
-  }, [loadRuns]);
+    void loadApprovals();
+  }, [loadRuns, loadApprovals]);
 
   const loadGraph = useCallback(async (runId: string, seq: number | null) => {
     try {
@@ -108,6 +123,25 @@ export default function App() {
     }
   }
 
+  async function openApproval(approvalId: string) {
+    try {
+      setDrawer(await getApproval(approvalId));
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function decide(approvalId: string, kind: "approve" | "reject") {
+    try {
+      if (kind === "approve") await approveApproval(approvalId);
+      else await rejectApproval(approvalId, "canvas-reject");
+      setDrawer(null);
+      await loadApprovals();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -128,6 +162,19 @@ export default function App() {
             );
           })}
         </ul>
+        <h2>待审批</h2>
+        <ul>
+          {approvals.map((item, index) => {
+            const id = String(item.approval_id ?? index);
+            return (
+              <li key={id} onClick={() => void openApproval(id)}>
+                <div>{id}</div>
+                <small>{String(item.status ?? "")}</small>
+              </li>
+            );
+          })}
+        </ul>
+        {!approvals.length && <p className="hint">暂无待审批</p>}
         {error && <p className="error">{error}</p>}
       </aside>
 
@@ -203,6 +250,30 @@ export default function App() {
         </ol>
         {!events.length && <p className="hint">选择 Run 后加载事件</p>}
       </aside>
+
+      {drawer && (
+        <div className="drawer" onClick={() => setDrawer(null)}>
+          <div className="drawer-body" onClick={(e) => e.stopPropagation()}>
+            <h2>审批披露 · {String(drawer.approval_id ?? "")}</h2>
+            <pre>{JSON.stringify(drawer.disclosure ?? drawer, null, 2)}</pre>
+            <div className="drawer-actions">
+              <button
+                onClick={() =>
+                  void decide(String(drawer.approval_id), "approve")
+                }
+              >
+                批准
+              </button>
+              <button
+                onClick={() => void decide(String(drawer.approval_id), "reject")}
+              >
+                拒绝
+              </button>
+              <button onClick={() => setDrawer(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

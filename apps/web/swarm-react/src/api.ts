@@ -50,3 +50,29 @@ export const killRun = (runId: string) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ reason: "canvas" }),
   });
+
+export async function getApprovals(): Promise<Record<string, unknown>[]> {
+  const data = await fetchJson<Record<string, unknown>>(
+    "/v1/approvals?status=PENDING&limit=20"
+  );
+  return (data.items ?? []) as Record<string, unknown>[];
+}
+
+export const getApproval = (approvalId: string) =>
+  fetchJson<Record<string, unknown>>(
+    `/v1/approvals/${encodeURIComponent(approvalId)}`
+  );
+
+export const approveApproval = (approvalId: string) =>
+  fetchJson(`/v1/approvals/${encodeURIComponent(approvalId)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: "canvas-approve" }),
+  });
+
+export const rejectApproval = (approvalId: string, reason: string) =>
+  fetchJson(`/v1/approvals/${encodeURIComponent(approvalId)}/reject`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
