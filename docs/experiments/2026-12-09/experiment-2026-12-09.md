@@ -95,3 +95,19 @@ AST 启发式分析（`runs/dead_code_report.json`，仅 `core/apps/workers/adap
 - Bug→属性测试：35 个，覆盖 17+ 类缺陷；新增 16 个。
 - 不变量：6/6 PASS；再补 3 条属性化即可覆盖主要隐含约束。
 - 风险：Python 3.14 联合收集 segfault，需固定 3.12 或修复。
+
+---
+
+## 六、精简重构（同日补充）
+
+目标：把重复、繁琐的实现改短，行为与公共接口不变。
+
+| 位置 | 改动 | 行数变化 | 验证 |
+|---|---|---|---|
+| `apps/api/routes/approvals.py::_disclosure` | 抽 `_field()` 助手，消除 13 处 `None if x is None else x.get(...)` 三元表达式；`impact_missing` 改列表推导 | −24 行 | `test_w07_disclosure_integrity.py` 5 passed；`test_approval_api.py` 无失败 |
+| `adapters/postgres_mcp/security_probe.py` | 复用 `adapters.mysql.security_probe._finding`，删除本地 18 行完全重复实现 | −20 行 | `test_v7_db_security_audit.py` + `test_diagnosis_analyzers.py` 37 passed |
+
+合计：`+28 / −71`，净减 **43 行**。未改函数签名、返回结构、错误语义。
+
+未继续大幅精简的原因：剩余热点是 `create_app`（375 行）、`ApprovalService.consume`（340 行）、`AgentLoop.run`（331 行）、`ToolGateway.execute`（313 行）等核心链路，拆分会改变控制流与异常边界，必须以逐函数等价性测试为前提，不适合与本次改动混在一起。
+

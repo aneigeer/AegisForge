@@ -62,6 +62,11 @@ class RevokeRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=MAX_REASON)
 
 
+def _field(block: dict[str, Any] | None, key: str) -> Any:
+    """从可选快照块取字段；块缺失时统一返回 None，消除重复三元表达式。"""
+    return None if block is None else block.get(key)
+
+
 def _disclosure(detail: ApprovalDetail) -> dict[str, Any]:
     """按 PRD §4 组装披露块：每个字段都出现，缺失的显式标注"未提供"。
 
@@ -87,10 +92,9 @@ def _disclosure(detail: ApprovalDetail) -> dict[str, Any]:
     legacy_reason = "LEGACY_ROW_WITHOUT_DISCLOSURE"
     captured_at = snapshot.get("captured_at")
 
-    impact_missing: list[str] = []
-    for key in ("reversible", "affects_other_tasks"):
-        if impact is None or impact.get(key) is None:
-            impact_missing.append(key)
+    impact_missing = [
+        key for key in ("reversible", "affects_other_tasks") if _field(impact, key) is None
+    ]
 
     return {
         "操作": {
@@ -112,28 +116,20 @@ def _disclosure(detail: ApprovalDetail) -> dict[str, Any]:
             "idempotent": operation.get("idempotent"),
             "object_count": len(targets),
             # W07：可逆性与跨任务影响来自服务端快照（P1-W07-01 的事实来源）。
-            "reversible": None if impact is None else impact.get("reversible"),
-            "affects_other_tasks": (
-                None if impact is None else impact.get("affects_other_tasks")
-            ),
-            "reversible_reason": (
-                None if impact is None else impact.get("reversible_reason")
-            ),
-            "affects_other_tasks_reason": (
-                None if impact is None else impact.get("affects_other_tasks_reason")
-            ),
+            "reversible": _field(impact, "reversible"),
+            "affects_other_tasks": _field(impact, "affects_other_tasks"),
+            "reversible_reason": _field(impact, "reversible_reason"),
+            "affects_other_tasks_reason": _field(impact, "affects_other_tasks_reason"),
             "missing": impact_missing,
         },
         "风险等级": {
             "provided": risk is not None,
-            "effective_risk": None if risk is None else risk.get("effective_risk"),
-            "factors": [] if risk is None else list(risk.get("factors") or []),
-            "notes": [] if risk is None else list(risk.get("notes") or []),
-            "model_hint": None if risk is None else risk.get("model_hint"),
-            "model_hint_accepted": (
-                None if risk is None else risk.get("model_hint_accepted")
-            ),
-            "source": None if risk is None else risk.get("source"),
+            "effective_risk": _field(risk, "effective_risk"),
+            "factors": list(_field(risk, "factors") or []),
+            "notes": list(_field(risk, "notes") or []),
+            "model_hint": _field(risk, "model_hint"),
+            "model_hint_accepted": _field(risk, "model_hint_accepted"),
+            "source": _field(risk, "source"),
             "captured_at": captured_at,
             **({"reason": legacy_reason} if risk is None else {}),
         },
@@ -144,40 +140,20 @@ def _disclosure(detail: ApprovalDetail) -> dict[str, Any]:
         },
         "补偿方案": {
             "provided": compensation is not None,
-            "action": None if compensation is None else compensation.get("action"),
-            "description": (
-                None if compensation is None else compensation.get("description")
-            ),
-            "tool_name": (
-                None if compensation is None else compensation.get("tool_name")
-            ),
-            "tool_version": (
-                None if compensation is None else compensation.get("tool_version")
-            ),
+            "action": _field(compensation, "action"),
+            "description": _field(compensation, "description"),
+            "tool_name": _field(compensation, "tool_name"),
+            "tool_version": _field(compensation, "tool_version"),
             # 补偿不是回滚，且补偿本身是独立操作、需独立策略与必要时独立审批。
-            "is_rollback": (
-                False if compensation is None else bool(compensation.get("is_rollback"))
-            ),
-            "requires_own_approval": (
-                None
-                if compensation is None
-                else compensation.get("requires_own_approval")
-            ),
+            "is_rollback": bool(_field(compensation, "is_rollback")),
+            "requires_own_approval": _field(compensation, "requires_own_approval"),
             **({"reason": legacy_reason} if compensation is None else {}),
         },
         "验证计划": {
             "provided": verification is not None,
-            "assertions": (
-                [] if verification is None else list(verification.get("assertions") or [])
-            ),
-            "assertion_count": (
-                0
-                if verification is None
-                else len(verification.get("assertions") or [])
-            ),
-            "min_assertions": (
-                None if verification is None else verification.get("min_assertions")
-            ),
+            "assertions": list(_field(verification, "assertions") or []),
+            "assertion_count": len(_field(verification, "assertions") or []),
+            "min_assertions": _field(verification, "min_assertions"),
             **({"reason": legacy_reason} if verification is None else {}),
         },
         "有效期": {

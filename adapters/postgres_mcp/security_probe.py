@@ -14,6 +14,7 @@ from adapters.mysql.security_probe import (
     SENSITIVE_TABLE_TOKENS,
     SecurityAuditFinding,
     SecurityAuditReport,
+    _finding,
     _is_public_grantee,
     _is_query_permission_error,
     _is_sensitive_table,
@@ -98,26 +99,6 @@ def _is_stale_role(row: Mapping[str, Any], now: datetime) -> bool:
     if until.tzinfo is None:
         until = until.replace(tzinfo=timezone.utc)
     return until < now - timedelta(days=0) and (now - until) > timedelta(days=_STALE_DAYS)
-
-
-def _finding(
-    asset_id: str,
-    category: str,
-    rule_id: str,
-    title: str,
-    severity: str,
-    evidence: str,
-    **metadata: Any,
-) -> SecurityAuditFinding:
-    return SecurityAuditFinding(
-        finding_id=f"DB-{asset_id[:8].upper()}-{rule_id}",
-        category=category,
-        rule_id=rule_id,
-        title=title,
-        severity=severity,
-        evidence=evidence,
-        metadata=dict(metadata),
-    )
 
 
 def audit_postgres_security(
