@@ -316,6 +316,9 @@ export default function App() {
           <button disabled={!selected} onClick={() => void act("kill")}>
             Kill
           </button>
+          <a className="export" href="/v1/swarm/reports/daily.csv" download>
+            导出日报
+          </a>
           <label className="replay">
             回放
             <input
