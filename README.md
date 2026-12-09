@@ -20,6 +20,13 @@
 > **项目状态：技术预览（TECH_PREVIEW）**。接口、规则与部署方式持续演进，不建议未评估直接用于生产环境；
 > 已知边界见 [docs/w12/known-limitations.md](docs/w12/known-limitations.md)，安全披露流程见 [SECURITY.md](SECURITY.md)。
 
+> **蜂群（Swarm）控制面**：`/v1/swarm` 提供 Mission → Run → DAG → FIXER 提案 → 审批 → 受控执行闭环，
+> 后台由 `swarmd` 的 scheduler / reasoning / execution 三权分立驱动。Web 画布 `/swarm-next`（React Flow）
+> 支持节点图、事件时间线、按 `seq` 回放、审批披露抽屉、Mission 管理与日报 CSV 导出。
+> 总开关 `DG_SWARM_ENABLED`（默认开启），关闭后 `/v1/swarm/*` 与 `/swarm*` 均不注册。
+> 认证支持 `token` 与 `oidc` 两种模式；登录同时写入 httpOnly 会话 Cookie（`DG_AUTH_COOKIE_ENABLED`），
+> 前端无需把 token 放进 `localStorage`。
+
 ---
 
 ## 一、30 秒离线体验（3 条命令）
@@ -126,6 +133,24 @@ pip install -e ".[all]"          # crypto + api + db
 
 ---
 
+## 五-B、Web 控制台与蜂群画布
+
+启动 API 后可直接访问三个入口（静态资源随仓库提供，无需构建）：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn apps.api.main:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+| 入口 | 内容 |
+| --- | --- |
+| `/console` | 单页控制台（任务 / 审批 / 审计） |
+| `/swarm` | 旧版静态蜂群页（保留，含 Cron 与历史交互） |
+| `/swarm-next` | **React Flow 画布**：Run 图与 Inspector、事件时间线、按 `seq` 回放、待审批列表与披露抽屉、Mission 创建/运行/暂停/删除、日报 CSV 导出、非回放态 3 秒自动刷新 |
+
+React 画布源码位于 [apps/web/swarm-react](apps/web/swarm-react)，构建产物已纳入仓库；修改后执行 `npm install && npm run build` 重新生成 `dist/`。CSP 对该路径单独放宽 `style-src 'unsafe-inline'`（React Flow 需要 inline 样式），`script-src` 仍限同源。
+
+---
+
 ## 六、测试与 CI 验证
 
 ```powershell
@@ -135,10 +160,21 @@ pip install -e ".[all]"          # crypto + api + db
 
 # 2. 本地全套 CI（compileall + 全量单测 + Compose 校验 + 密钥扫描）
 powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
+
+# 3. 蜂群短时 soak（需 control_db 可用；输出 runs/soak_report.json）
+.\.venv\Scripts\python.exe scripts/soak_swarm.py --iterations 15
+
+# 4. 蜂群集成回归（需 Docker + control_db）
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_swarm_p0_mysql.py tests/integration/test_swarm_wave1_mysql.py -q
+
+# 5. 真实本地模型（Ollama，可选；不设则相关用例自动跳过）
+$env:DG_TEST_REAL_LLM="1"
+$env:DG_TEST_REAL_LLM_BASE_URL="http://127.0.0.1:11434/v1"
+$env:DG_TEST_REAL_LLM_MODEL="qwen2.5-7b-instruct-baseline:latest"
+.\.venv\Scripts\python.exe -m pytest tests/integration/test_p1_real_llm.py -o addopts="" -q
 ```
 
-GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python **3.12（下界）/ 3.14** 双版本
-全量单测、MySQL 集成、PostgreSQL 集成、`core-minimal-smoke`（零扩展安装 + 四个 CLI 入口 + 不变量自检）。
+GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：全量单测 job 固定 **Python 3.12**（3.14 在 AST 收集阶段存在解释器级崩溃）；集成 / 门禁 job 覆盖 3.12 与 3.14，另含 MySQL 集成、PostgreSQL 集成与 `core-minimal-smoke`（零扩展安装 + 四个 CLI 入口 + 不变量自检）。
 
 ---
 
@@ -155,6 +191,11 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python
 | DeepSeek Live E2E | **P95 4.92s · 均 2,077 tok** | `deepseek-chat` 实调：StateGraph/副作用全绿，RSI `S_0` 安全拒放无增益提案（[详报](docs/eval/v6-deepseek-live-baseline.md)） |
 | 公开安全基准（1,429 例） | **InjecAgent 96.1% DS / 89.8% DH** | `L2` 来源污点拦截与 `0%` 正常对照误报；PurpleLlama `11.95%` / deepset FPR `0%`（[详报](docs/eval/v6-full-coverage-and-public-benchmarks.md)） |
 | 可证伪自检门禁 | **6 不变量 + 5 变异全捕获** | [scripts/verify_invariants.py](scripts/verify_invariants.py) `--self-test`，退出码 0 |
+| 蜂群 soak（15 轮） | **15/15 · 0 失败** | P95 创建 585ms / 图查询 224ms / Kill 471ms（[scripts/soak_swarm.py](scripts/soak_swarm.py)） |
+| 蜂群集成回归 | **12 passed** | P0 + Wave1/2/4 新代码实测；六文件复跑 15 passed / 1 skipped（缺管理员清理权限） |
+| 蜂群策略自动授信 | **默认关闭 · 可开启** | 环境开关 + Mission 策略 + 风险上限同时满足才经 `ApprovalService` 自动批准；失败退回人工 |
+| 真实本地模型适配器 | **通过（67s）** | Ollama `qwen2.5-7b`：非空文本、`usage.total_tokens > 0`、真实延迟 |
+| 真实模型多步诊断 | **未达标（如实保留）** | 7B 模型仅 1 次工具调用，未达 `>=2` 阈值；判定为模型能力限制而非代码缺陷（[记录](docs/experiments/2026-12-09/g23-real-model.md)） |
 
 未真实测量的指标一律保留 `null`；模型延迟/Token 仅在 `--mode live` 记录。完整边界见 [docs/w12/known-limitations.md](docs/w12/known-limitations.md) 与 [docs/architecture-and-specs.md](docs/architecture-and-specs.md)。
 
@@ -164,6 +205,7 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python
 - **演进规范与评估报告**（V2.0 → V7.3）：[v2](docs/v2-production-enhancement-spec.json) · [v6-p2](docs/v6-p2-handoff-spec.json) · [v7.0](docs/v7.0-enterprise-harness-spec.json) · [v7.3](docs/v7.3-precommit-and-next-phase-spec.json) · [V7 就绪](docs/eval/v7.0-enterprise-readiness-report.md) · [V7.2 收口](docs/eval/v7.2-remediation-report.md)
 - **能力矩阵与迁移**：[docs/capability-matrix.md](docs/capability-matrix.md) · [docs/migrations.md](docs/migrations.md)
 - **已知边界**：[docs/w12/known-limitations.md](docs/w12/known-limitations.md)
+- **本轮实验与验收**：[实验总报告](docs/experiments/2026-12-09/experiment-2026-12-09.md) · [soak 实测](docs/experiments/2026-12-09/soak_report.json) · [真实模型验收](docs/experiments/2026-12-09/g23-real-model.md)
 
 ---
 
@@ -173,6 +215,8 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：Python
 - **宪法锁**：自我进化仅可写入声明式策略包，严禁改写 `core/guardrails/`、`core/security/`、
   `core/audit/`、`core/orchestrator/state_graph.py`。
 - **凭证与映射零明文**：DSN / BYOK Key / 脱敏映射均经 `Fernet / KMS` 加密；PII 永不明文还原。
+- **会话不落 localStorage**：登录默认写 httpOnly + SameSite=Strict Cookie（生产自动加 Secure），前端不持久化 Bearer token。
+- **自动授信双重开关**：L3/L4 自动批准需环境开关与 Mission 策略同时开启，并按风险上限判定；任一缺失即拒绝并退回人工。
 - **失败闭环**：Critic 超 3 轮、缺有效 Rollback、发现 >30s 长事务一律阻断并转人工。
 
 ---
