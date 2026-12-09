@@ -14,3 +14,5 @@
 .billing table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .billing th, .billing td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .billing th { color: var(--muted); font-weight: 500; }
+.session-badge { color: var(--muted); font-size: 12px; padding: 0 6px; }
+.controls input[type="text"], .controls input[type="password"] { max-width: 120px; }

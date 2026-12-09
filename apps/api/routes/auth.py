@@ -49,6 +49,26 @@ def _login_payload(result: LoginResult) -> dict[str, Any]:
     }
 
 
+def _set_session_cookie(
+    response: Response, settings: Settings, result: LoginResult
+) -> None:
+    if not settings.auth_cookie_enabled:
+        return
+    # G21：httpOnly 会话，前端不再需要把 token 存 localStorage。
+    max_age = max(
+        1, int((result.expires_at - datetime.now(timezone.utc)).total_seconds())
+    )
+    response.set_cookie(
+        key=settings.auth_cookie_name,
+        value=result.token,
+        max_age=max_age,
+        httponly=True,
+        samesite="strict",
+        secure=settings.env == "prod",
+        path="/",
+    )
+
+
 @router.post("/login")
 def login(
     body: LoginRequest,
@@ -67,20 +87,7 @@ def login(
         source_ip=source_ip,
         user_agent=user_agent,
     )
-    if settings.auth_cookie_enabled:
-        # G21：httpOnly 会话，前端不再需要把 token 存 localStorage。
-        max_age = max(
-            1, int((result.expires_at - datetime.now(timezone.utc)).total_seconds())
-        )
-        response.set_cookie(
-            key=settings.auth_cookie_name,
-            value=result.token,
-            max_age=max_age,
-            httponly=True,
-            samesite="strict",
-            secure=settings.env == "prod",
-            path="/",
-        )
+    _set_session_cookie(response, settings, result)
     return _login_payload(result)
 
 
@@ -113,16 +120,18 @@ def logout(
 @router.post("/refresh")
 def refresh(
     request: Request,
+    response: Response,
     settings: Settings = Depends(get_settings),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> dict[str, Any]:
     if settings.auth_mode != "token":
         raise AuthRequiredError("dev_local 模式不支持刷新 Token")
-    token = extract_bearer_token(request)
+    token = extract_bearer_token(request, settings)
     source_ip, user_agent = _client_meta(request)
     result = auth_service.rotate(
         token, source_ip=source_ip, user_agent=user_agent
     )
+    _set_session_cookie(response, settings, result)
     return _login_payload(result)
 
 

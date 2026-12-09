@@ -688,7 +688,11 @@ class SwarmOrchestrator:
                 node_key="critic:root",
                 role="CRITIC",
                 depends_on=specialist_nodes or [specialist_dep],
-                input={"mission_id": mission.mission_id, "run_id": run_id},
+                input={
+                    "mission_id": mission.mission_id,
+                    "run_id": run_id,
+                    "policy": dict(policy),
+                },
             )
         )
         change = scope.get("change") if isinstance(scope, dict) else None

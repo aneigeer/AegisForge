@@ -7,13 +7,18 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
+from core.config import get_settings
 from database.mysql.connection import MysqlClient
 import os
 import pytest
 
 
 def test_swarm_mission_run_graph_kill() -> None:
-    dsn = os.environ.get("DG_ADMIN_DSN", "").strip()
+    settings = get_settings()
+    dsn = (
+        os.environ.get("DG_ADMIN_DSN", "").strip()
+        or (settings.admin_dsn.get_secret_value() if settings.admin_dsn else "")
+    )
     if not dsn:
         pytest.skip("需要 DG_ADMIN_DSN 提升测试租户配额")
     root = MysqlClient(dsn, database_id="dg_admin", read_only=False)

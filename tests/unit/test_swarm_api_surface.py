@@ -75,3 +75,11 @@ def test_swarm_canvas_ships_disclosure_drawer() -> None:
     # 只渲染服务端快照：不得在页面侧拼默认风险/补偿文案
     assert "未提供" in body
     assert "披露" in body
+    # G21：统一 Cookie 会话，禁止在浏览器端持久化 Bearer token
+    assert "localStorage" not in body
+    assert "dg_swarm_token" not in body
+    portal_script = client.get("/swarm/portal/portal.js").text
+    assert "localStorage" not in portal_script
+    assert "dg_portal_token" not in portal_script
+    assert "/v1/auth/login" in portal_script
+    assert '"include"' in portal_script or "'include'" in portal_script

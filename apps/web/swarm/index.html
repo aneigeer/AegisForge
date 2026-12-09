@@ -14,7 +14,11 @@
       <p id="status">正在加载常驻角色…</p>
     </div>
     <div class="controls">
-      <input id="token" type="password" placeholder="Bearer Token" autocomplete="off">
+      <input id="username" type="text" placeholder="用户名" autocomplete="username">
+      <input id="password" type="password" placeholder="密码" autocomplete="current-password">
+      <input id="otp" type="text" placeholder="OTP（可选）" autocomplete="one-time-code">
+      <button id="login" type="button">登录</button>
+      <button id="logout" type="button">登出</button>
       <button id="reload" type="button">加载</button>
       <button id="pause" type="button">暂停</button>
       <button id="resume" type="button">恢复</button>

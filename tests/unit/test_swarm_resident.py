@@ -241,6 +241,97 @@ def test_critic_passes_and_attaches_fixer_for_qualified_proposal() -> None:
     assert orch.attached[0]["proposal"]["tool_name"] == "mysql.kill_query"
 
 
+def test_critic_attaches_fixer_via_g14_rule_when_no_change_proposal() -> None:
+    board = _Board(
+        {
+            "diagnosis.sqli": {"symptom": "sql_injection", "severity": "P0"},
+            "plan.policy": {
+                "diagnosis_proposal": {
+                    "enabled": True,
+                    "symptoms": ["sql_injection"],
+                    "tool_name": "mysql.kill_query",
+                    "params": {"max_affected_rows": 1},
+                }
+            },
+        }
+    )
+    orch = _Orchestrator()
+    ctx = _ctx(board, role="CRITIC", orchestrator=orch)
+    outcome = CriticHandler().run(ctx)
+
+    assert outcome.status == "SUCCEEDED", outcome
+    assert "G14_RULE_ATTACHED" in board.store["verdict.pass"]["decisions"]
+    assert len(orch.attached) == 1
+    assert orch.attached[0]["proposal"] == {
+        "tool_name": "mysql.kill_query",
+        "params": {"max_affected_rows": 1},
+    }
+
+
+def test_critic_g14_rule_does_not_attach_when_symptom_mismatched() -> None:
+    board = _Board(
+        {
+            "diagnosis.cpu": {"symptom": "cpu_high"},
+            "plan.policy": {
+                "diagnosis_proposal": {
+                    "enabled": True,
+                    "symptoms": ["sql_injection"],
+                    "tool_name": "mysql.kill_query",
+                }
+            },
+        }
+    )
+    orch = _Orchestrator()
+    ctx = _ctx(board, role="CRITIC", orchestrator=orch)
+    outcome = CriticHandler().run(ctx)
+
+    assert outcome.status == "SUCCEEDED", outcome
+    assert "G14_RULE_ATTACHED" not in board.store["verdict.pass"]["decisions"]
+    assert orch.attached == []
+
+
+def test_critic_reads_g14_policy_from_task_input_fallback() -> None:
+    board = _Board({"diagnosis.sqli": {"code": "sql_injection"}})
+    orch = _Orchestrator()
+    ctx = RoleContext(
+        tenant_id="t1",
+        run_id="r1",
+        role="CRITIC",
+        agent_id="a-critic",
+        task={
+            "swarm_task_id": "t-critic",
+            "input": {
+                "policy": {
+                    "diagnosis_proposal": {
+                        "enabled": True,
+                        "tool_name": "mysql.explain",
+                    }
+                }
+            },
+        },
+        lease=LeaseHandle(
+            lease_id="l1",
+            tenant_id="t1",
+            run_id="r1",
+            task_id="t-critic",
+            agent_id="a-critic",
+            worker_id="w",
+            fencing_token=1,
+            expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            + timedelta(seconds=30),
+        ),
+        board=board,  # type: ignore[arg-type]
+        bus=_Bus(),  # type: ignore[arg-type]
+        events=_Events(),  # type: ignore[arg-type]
+        client=_Client(),  # type: ignore[arg-type]
+        orchestrator=orch,
+    )
+    outcome = CriticHandler().run(ctx)
+
+    assert outcome.status == "SUCCEEDED", outcome
+    assert orch.attached and orch.attached[0]["proposal"]["tool_name"] == "mysql.explain"
+
+
 # --------------------------------------------------------------------------
 # VERIFIER
 # --------------------------------------------------------------------------

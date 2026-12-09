@@ -23,6 +23,7 @@ from typing import Any, Mapping, Protocol
 from core.audit.events import redact_payload
 from core.swarm.blackboard import BlackboardStore
 from core.swarm.bus import MessageBus
+from core.swarm.change import diagnosis_proposal_rule
 from core.swarm.lease import LeaseHandle
 from core.swarm.models import AgentOutcome
 from core.tasks.models import new_id
@@ -222,33 +223,69 @@ class CriticHandler:
                 error_code="SWARM_CRITIC_REJECTED",
             )
 
+        decisions = [
+            "DIAGNOSIS_PRESENT" if diagnoses else "NO_CHANGE_READONLY",
+            "PROPOSAL_RULES_OK" if proposal is not None else "NO_PROPOSAL",
+        ]
+        rule_draft = None if proposal is not None else self._rule_draft(ctx, diagnoses)
+        attached_proposal: dict[str, Any] | None = None
+        if proposal is not None:
+            attached_proposal = dict(proposal)
+        elif rule_draft is not None:
+            attached_proposal = dict(rule_draft)
+            decisions.append("G14_RULE_ATTACHED")
+
         ctx.put(
             "verdict.pass",
             {
-                "decisions": [
-                    "DIAGNOSIS_PRESENT" if diagnoses else "NO_CHANGE_READONLY",
-                    "PROPOSAL_RULES_OK" if proposal is not None else "NO_PROPOSAL",
-                ],
+                "decisions": decisions,
                 "attempts": attempts,
                 "decided_at": datetime.now(timezone.utc).isoformat(),
             },
         )
-        if proposal is not None:
+        if attached_proposal is not None:
             attach = getattr(ctx.orchestrator, "attach_fixer_task", None)
             if callable(attach):
                 attach(
                     tenant_id=ctx.tenant_id,
                     run_id=ctx.run_id,
-                    proposal=dict(proposal),
+                    proposal=attached_proposal,
                 )
         return AgentOutcome(
             status="SUCCEEDED",
-            summary=f"CRITIC 通过（诊断 {len(diagnoses)} 条，提案 {'有' if proposal else '无'}）",
+            summary=f"CRITIC 通过（诊断 {len(diagnoses)} 条，提案 {'有' if attached_proposal else '无'}）",
         )
+
+    def _policy(self, ctx: RoleContext) -> dict[str, Any]:
+        board_policy = ctx.read("plan.policy")
+        if isinstance(board_policy, Mapping):
+            return dict(board_policy)
+        task_policy = _payload_of(ctx).get("policy")
+        if isinstance(task_policy, Mapping):
+            return dict(task_policy)
+        return {}
+
+    def _rule_draft(
+        self,
+        ctx: RoleContext,
+        diagnoses: list[tuple[str, dict[str, Any]]],
+    ) -> dict[str, Any] | None:
+        """G14：CRITIC 通过后，若 Mission 显式启用诊断规则且命中症状，则生成提案草案。"""
+        if not diagnoses:
+            return None
+        policy = self._policy(ctx)
+        if not policy:
+            return None
+        for _key, diag in diagnoses:
+            if isinstance(diag, Mapping):
+                draft = diagnosis_proposal_rule(policy, diag)
+                if draft is not None:
+                    return draft
+        return None
 
     def _change_window_configured(self, ctx: RoleContext) -> bool:
         """提案必须先声明变更窗口策略；未配置即视为缺失（fail closed）。"""
-        policy = ctx.read("plan.policy") or {}
+        policy = self._policy(ctx)
         if isinstance(policy.get("change_window"), Mapping):
             return True
         proposal_window = ctx.read("change.proposal") or {}

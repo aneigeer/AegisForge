@@ -15,7 +15,13 @@
       <p id="status">只读视图：数据来自服务端实测，缺测字段显示为 —</p>
     </div>
     <div class="controls">
-      <input id="token" type="password" placeholder="Bearer Token" autocomplete="off">
+      <input id="username" type="text" placeholder="用户名" autocomplete="username">
+      <input id="password" type="password" placeholder="密码" autocomplete="current-password">
+      <input id="tenant" type="text" placeholder="租户（可选）" autocomplete="off">
+      <input id="otp" type="text" placeholder="OTP（可选）" autocomplete="one-time-code">
+      <button id="login" type="button">登录</button>
+      <button id="logout" type="button">登出</button>
+      <span id="session" class="session-badge">未登录</span>
       <input id="month" type="month" aria-label="统计月份">
       <button id="reload" type="button">加载</button>
     </div>

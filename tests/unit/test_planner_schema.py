@@ -295,3 +295,24 @@ def test_prompt_contains_security_notice_and_request_type() -> None:
     payload = json.loads(request.messages[1].content)
     assert payload["request_type"] == "plan"
     assert payload["context"]["goal"] == "订单表出现锁等待"
+
+
+def test_assess_only_marks_executed_steps_in_already_called() -> None:
+    from core.context.contracts import EvidenceItem
+
+    plan = Plan.model_validate(_plan_payload())
+    planner, adapter = _planner(
+        json.dumps({"action": "continue", "reason": "继续第二步", "next_step": None})
+    )
+    ev = EvidenceItem(
+        evidence_id="ev-0",
+        tool_name="get_locks",
+        status="success",
+        summary="no locks",
+    )
+    planner.assess(_bundle(), plan, [ev])
+    payload = json.loads(adapter.requests[0].messages[1].content)
+    assert [item["tool_name"] for item in payload["already_called"]] == ["get_locks"]
+    assert [item["tool_name"] for item in payload["remaining_planned_steps"]] == [
+        "get_blocking_tree"
+    ]

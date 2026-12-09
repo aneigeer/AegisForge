@@ -41,6 +41,13 @@ from database.observers import build_observer_registry
 _ENABLED = os.environ.get("DG_TEST_REAL_LLM") == "1"
 _BASE_URL = os.environ.get("DG_TEST_REAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1")
 _MODEL = os.environ.get("DG_TEST_REAL_LLM_MODEL", "qwen2.5-7b-instruct-baseline:latest")
+_API_KEY = (
+    os.environ.get("DG_TEST_REAL_LLM_API_KEY")
+    or os.environ.get("DG_MODEL_API_KEY")
+    or os.environ.get("DEEPSEEK_API_KEY")
+    or "local-noauth"
+)
+_USE_JSON_SCHEMA = os.environ.get("DG_TEST_REAL_LLM_JSON_SCHEMA", "1") != "0"
 
 pytestmark = [
     pytest.mark.integration,
@@ -52,7 +59,7 @@ def _adapter() -> OpenAICompatibleAdapter:
     return OpenAICompatibleAdapter(
         model_name=_MODEL,
         base_url=_BASE_URL,
-        api_key="local-noauth",  # 自托管端点不校验；真实云端用 DG_MODEL_API_KEY 注入
+        api_key=_API_KEY,
         http_timeout_s=180,
     )
 
@@ -65,7 +72,7 @@ def test_adapter_returns_real_usage_and_latency() -> None:
             ModelRequest(
                 messages=[ModelMessage(role="user", content='只返回 JSON：{"ok":true}')],
                 response_format="json",
-                max_tokens=64,
+                max_tokens=256,
                 temperature=0.0,
             )
         )
@@ -84,7 +91,12 @@ def test_agent_loop_completes_multistep_readonly_diagnosis(
     """真实模型驱动 AgentLoop 在 LAB 上完成多步只读诊断。"""
     registry = build_observer_registry()
     service = TaskService(TaskRepository(control_client), registry)
-    gateway = ModelGateway(_adapter(), timeout_s=180, default_max_tokens=1024)
+    gateway = ModelGateway(
+        _adapter(),
+        timeout_s=180,
+        default_max_tokens=1024,
+        use_json_schema=_USE_JSON_SCHEMA,
+    )
     planner = Planner(gateway, registry, max_steps=4, max_tool_calls=4)
     loop = AgentLoop(
         service,

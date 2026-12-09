@@ -37,6 +37,14 @@ def _app_with_fake(monkeypatch):
         def login(self, *args, **kwargs):
             return _fake_result()
 
+        def rotate(self, *args, **kwargs):
+            res = _fake_result()
+            return LoginResult(
+                principal=res.principal,
+                token="tok-rotated",
+                expires_at=res.expires_at,
+            )
+
         def logout(self, *args, **kwargs):
             return True
 
@@ -69,5 +77,20 @@ def test_logout_expires_session_cookie(monkeypatch) -> None:
         set_cookie = response.headers.get("set-cookie", "")
         assert "dg_session=" in set_cookie
         assert "max-age=0" in set_cookie.lower()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_refresh_accepts_cookie_and_sets_rotated_httponly_cookie(monkeypatch) -> None:
+    try:
+        client = TestClient(_app_with_fake(monkeypatch))
+        client.cookies.set("dg_session", "tok-abc")
+        response = client.post("/v1/auth/refresh")
+        assert response.status_code == 200, response.text
+        assert response.json()["token"] == "tok-rotated"
+        set_cookie = response.headers.get("set-cookie", "")
+        assert "dg_session=tok-rotated" in set_cookie
+        assert "HttpOnly" in set_cookie
+        assert "samesite=strict" in set_cookie.lower()
     finally:
         get_settings.cache_clear()

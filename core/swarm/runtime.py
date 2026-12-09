@@ -26,6 +26,7 @@ from core.swarm.quota import SwarmDailyQuota
 from core.tasks.repository import TaskRepository
 from core.tasks.service import TaskService
 from core.tools.contracts import ToolContext
+from core.plugins.appsec.observer_tools import build_appsec_observer_registry
 from database.mysql.connection import MysqlClient, MysqlIdentity
 from database.observers import build_observer_registry
 
@@ -193,7 +194,12 @@ class AgentRuntime:
                 engine = str(rows[0].get("db_engine") or "")
                 version = str(rows[0].get("db_version") or "")
         if not engine:
-            engine = "postgresql" if domain == "postgresql" else "mysql"
+            if domain == "postgresql":
+                engine = "postgresql"
+            elif domain == "appsec":
+                engine = "appsec"
+            else:
+                engine = "mysql"
 
         def build(task_id: str) -> ToolContext:
             identity = MysqlIdentity(
@@ -274,25 +280,29 @@ class AgentRuntime:
             return AgentOutcome(status="FAILED", error_code="SWARM_KILLED", summary="Run 已终止")
         task_id = str(task["swarm_task_id"])
         linked_task_id = task.get("linked_task_id")
-        # Wave 2 / G06：按域路由只读工具。当前只有 database/postgresql 接了
-        # 017 只读派发链；k8s/host/appsec 的 observer 适配器尚未注册到派发队列，
+        # Wave 2 / G06：按域路由只读工具。当前 database/postgresql/appsec 已接入
+        # 017 只读派发链；k8s/host 的 observer 适配器尚未接入外部集群/节点探针，
         # 明确失败（fail closed），不假装能诊断。
         input_payload = task.get("input") if isinstance(task.get("input"), dict) else {}
         domain = str(task.get("domain") or input_payload.get("domain") or "database")
-        if domain not in ("database", "postgresql"):
+        if domain not in ("database", "postgresql", "appsec"):
             return AgentOutcome(
                 status="FAILED",
                 error_code="SWARM_DOMAIN_UNAVAILABLE",
                 error_message=f"域 {domain} 的只读探针尚未接入派发队列",
                 summary=f"{domain} 域诊断未接入，未发起任何调用",
             )
-        engine = (
-            "postgresql"
-            if domain == "postgresql"
-            else str(input_payload.get("engine") or "mysql")
-        )
+        if domain == "appsec":
+            engine = "appsec"
+            base = build_appsec_observer_registry()
+        else:
+            engine = (
+                "postgresql"
+                if domain == "postgresql"
+                else str(input_payload.get("engine") or "mysql")
+            )
+            base = build_observer_registry()
         queue = ReadonlyDispatchQueue(self._client)
-        base = build_observer_registry()
         remote = build_remote_readonly_registry(
             queue,
             base,

@@ -145,6 +145,25 @@ class Planner:
         plan: Plan,
         evidence: list[EvidenceItem],
     ) -> tuple[PlannerDecision, ModelResponse]:
+        executed_names = {item.tool_name for item in evidence}
+        planned_names = {step.tool_name for step in plan.steps}
+        already_called = [
+            {"tool_name": step.tool_name, "params": dict(step.params)}
+            for step in plan.steps
+            if step.tool_name in executed_names
+        ]
+        for item in evidence:
+            if item.tool_name not in planned_names:
+                already_called.append({"tool_name": item.tool_name, "params": {}})
+        remaining_planned_steps = [
+            {
+                "step_index": idx,
+                "tool_name": step.tool_name,
+                "params": dict(step.params),
+            }
+            for idx, step in enumerate(plan.steps)
+            if step.tool_name not in executed_names
+        ]
         messages = self._messages(
             "assess",
             {
@@ -152,13 +171,10 @@ class Planner:
                 "context": bundle.model_dump_for_prompt(),
                 "plan": plan.model_dump(mode="json"),
                 "evidence": [item.model_dump(mode="json") for item in evidence],
-                # P1-T2-CLOSE：把「已调用过的（工具+参数）」显式列出。弱模型会照着
-                # plan 里出现过的步骤再提议一次同参调用，触发 LoopDetected；
-                # 显式清单只是信息补充，不改变任何校验断言。
-                "already_called": [
-                    {"tool_name": step.tool_name, "params": dict(step.params)}
-                    for step in plan.steps
-                ],
+                # P1-T2-CLOSE：只把**实际已执行并产出证据**的步骤放入 already_called，
+                # 未执行步骤放 remaining_planned_steps，避免模型误判“整份计划已全部跑完”。
+                "already_called": already_called,
+                "remaining_planned_steps": remaining_planned_steps,
             },
         )
         output = self._gateway.generate_structured(
@@ -389,6 +405,27 @@ class Planner:
 
     def _system_prompt(self, request_type: str) -> str:
         schema = _OUTPUT_SCHEMAS[request_type]
+        if self._max_tool_calls >= 2:
+            rule_8 = (
+                "8. 多维度交叉核验：当前工具预算 >= 2 时，在仅完成 1 次工具调用且证据不足 2 条前"
+                "（包括遇到空锁表等单次零结果时），不得直接 action=stop；"
+                "至少从 2 个互补的只读维度采集证据（如锁/阻塞树 + 活跃会话/查询统计/表或实例状态）。"
+                "当已收集 >= 2 条不同维度证据且足以支撑结论或列出证据缺口时，再给出 action=stop。\n"
+            )
+            rule_10 = (
+                "10. 预算有限：已执行 3 个以上步骤、或在取得至少 2 个互补观测后"
+                "证据已能支撑/否定一个根因时，必须 action=stop；"
+                "宁可给出「证据不足」的结论，也不要为凑步骤而继续追加工具调用。\n"
+            )
+        else:
+            rule_8 = (
+                "8. 已有证据足以支撑结论、或已能明确列出证据缺口时，必须给出 action=stop；"
+                "不要为凑满步骤而继续追加工具调用。\n"
+            )
+            rule_10 = (
+                "10. 预算有限：已执行 3 个以上步骤、或证据已能支撑/否定一个根因时，必须 action=stop；"
+                "宁可给出「证据不足」的结论，也不要为凑步骤而继续追加工具调用。\n"
+            )
         return (
             "你是 DBGuardian 的数据库诊断规划器。必须严格遵守以下规则：\n"
             "1. 只输出严格 JSON，不得输出 Markdown、注释或任何解释性文字。\n"
@@ -401,13 +438,18 @@ class Planner:
             "6. 步骤只能依赖更早的步骤，depends_on 只能引用小于当前步骤下标的步骤。\n"
             "7. 同一工具在整份计划中最多调用一次：需要不同参数时合并到一个步骤，"
             "不得用重复调用凑步数。\n"
-            "8. 已有证据足以支撑结论、或已能明确列出证据缺口时，必须给出 action=stop；"
-            "不要为凑满步骤而继续追加工具调用。\n"
-            "9. 不得自行编造 SQL、表名或库名：需要用户 SQL 原文的工具（如 explain_query）"
+            + rule_8
+            + "9. 不得自行编造 SQL、表名或库名：需要用户 SQL 原文的工具（如 explain_query）"
             "只有在用户请求里已给出该 SQL 时才可调用，否则改用在库级聚合的只读工具。\n"
-            "10. 预算有限：已执行 3 个以上步骤、或证据已能支撑/否定一个根因时，必须 action=stop；"
-            "宁可给出「证据不足」的结论，也不要为凑步骤而继续追加工具调用。\n"
-            f"\n工具目录：\n{self._catalog_text()}\n"
+            + rule_10
+            + (
+                "11. request_type=assess 时，只有 already_called 中的步骤已实际执行；"
+                "remaining_planned_steps 尚未执行。若需按计划继续执行剩余步骤，"
+                "返回 action=continue 且 next_step=null；禁止把未执行步骤当成已执行而提前停止。\n"
+                if request_type == "assess"
+                else ""
+            )
+            + f"\n工具目录：\n{self._catalog_text()}\n"
             f"\n输出 JSON schema 说明：\n{schema}\n"
             "只输出上述 JSON 对象本身。"
         )

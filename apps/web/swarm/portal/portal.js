@@ -1,27 +1,75 @@
-const state = { token: localStorage.getItem("dg_portal_token") || "" };
-
 const $ = (id) => document.getElementById(id);
 const statusEl = $("status");
+const sessionEl = $("session");
 const slaEl = $("sla");
 const billingEl = $("billing");
 
-function token() {
-  const value = $("token").value.trim() || state.token;
-  if (value) {
-    state.token = value;
-    localStorage.setItem("dg_portal_token", value);
-  }
-  return value;
-}
-
-async function api(path) {
-  const response = await fetch(path, {
-    headers: { "Authorization": `Bearer ${token()}` },
-  });
+async function api(path, options = {}) {
+  const response = await fetch(path, Object.assign({ credentials: "include" }, options));
   if (!response.ok) {
     throw new Error(`${response.status} ${(await response.text()).slice(0, 200)}`);
   }
   return response.json();
+}
+
+function setSessionText(principal) {
+  if (!principal) {
+    sessionEl.textContent = "未登录";
+    return;
+  }
+  const tenant = principal.tenant_id || "-";
+  const user = principal.user_id || "-";
+  sessionEl.textContent = `${user}@${tenant}`;
+}
+
+async function checkSession() {
+  try {
+    const me = await api("/v1/auth/me");
+    setSessionText(me);
+    return true;
+  } catch (_) {
+    setSessionText(null);
+    return false;
+  }
+}
+
+async function loginCookie() {
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  const tenant = $("tenant").value.trim();
+  const otp = $("otp").value.trim();
+  if (!username || !password) {
+    statusEl.textContent = "请输入用户名和密码";
+    return;
+  }
+  const payload = { username, password };
+  if (tenant) payload.tenant_id = tenant;
+  if (otp) payload.otp = otp;
+  try {
+    const res = await api("/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    $("password").value = "";
+    $("otp").value = "";
+    setSessionText(res.principal || null);
+    await reload();
+  } catch (error) {
+    statusEl.textContent = String(error.message || error);
+  }
+}
+
+async function logoutCookie() {
+  try {
+    await api("/v1/auth/logout", { method: "POST" });
+  } catch (_) {
+    // ignore logout error when cookie already expired
+  }
+  setSessionText(null);
+  slaEl.replaceChildren("—");
+  billingEl.replaceChildren();
+  statusEl.textContent = "已退出会话（Cookie 已清除）";
 }
 
 function monthValue() {
@@ -121,18 +169,20 @@ async function loadBilling() {
 async function reload() {
   statusEl.textContent = "加载中…";
   try {
+    await checkSession();
     await Promise.all([loadSla(), loadBilling()]);
-    statusEl.textContent = "只读视图：数据来自服务端实测";
+    statusEl.textContent = "只读视图：数据来自服务端实测（HttpOnly 会话）";
   } catch (error) {
     statusEl.textContent = String(error.message || error);
   }
 }
 
+$("login").addEventListener("click", loginCookie);
+$("logout").addEventListener("click", logoutCookie);
 $("reload").addEventListener("click", reload);
 $("month").addEventListener("change", () => loadSla().catch((error) => {
   statusEl.textContent = String(error.message || error);
 }));
-$("token").addEventListener("change", token);
 
 const now = new Date();
 $("month").value = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;

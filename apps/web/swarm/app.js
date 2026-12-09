@@ -1,5 +1,4 @@
 const state = {
-  token: localStorage.getItem("dg_swarm_token") || "",
   runId: null,
   abort: null,
   reloadTimer: null,
@@ -22,21 +21,8 @@ const drawerEl = $("drawer");
 const drawerBodyEl = $("drawer-body");
 const drawerTitleEl = $("drawer-title");
 
-function token() {
-  const value = $("token").value.trim() || state.token;
-  if (value) {
-    state.token = value;
-    localStorage.setItem("dg_swarm_token", value);
-  }
-  return value;
-}
-
 async function api(path, options = {}) {
-  const headers = Object.assign(
-    { "Authorization": `Bearer ${token()}` },
-    options.headers || {},
-  );
-  const response = await fetch(path, Object.assign({}, options, { headers }));
+  const response = await fetch(path, Object.assign({ credentials: "include" }, options));
   if (!response.ok) {
     const text = await response.text();
     throw new Error(`${response.status} ${text.slice(0, 200)}`);
@@ -391,7 +377,8 @@ async function consumeStream(runId) {
   if (state.abort) state.abort.abort();
   state.abort = new AbortController();
   const response = await fetch(`/v1/swarm/runs/${runId}/stream`, {
-    headers: { "Authorization": `Bearer ${token()}`, "Accept": "text/event-stream" },
+    credentials: "include",
+    headers: { "Accept": "text/event-stream" },
     signal: state.abort.signal,
   });
   if (!response.ok || !response.body) {
@@ -483,9 +470,37 @@ $("live").addEventListener("click", async () => {
 });
 
 $("reload").addEventListener("click", load);
-$("token").addEventListener("change", () => {
-  state.token = $("token").value.trim();
-  localStorage.setItem("dg_swarm_token", state.token);
+$("login").addEventListener("click", async () => {
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  const otp = $("otp").value.trim();
+  if (!username || !password) {
+    setStatus("请输入用户名和密码");
+    return;
+  }
+  const payload = { username, password };
+  if (otp) payload.otp = otp;
+  try {
+    await api("/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    $("password").value = "";
+    $("otp").value = "";
+    setStatus("已通过 HttpOnly Cookie 登录");
+    await load();
+  } catch (error) {
+    setStatus(String(error.message || error));
+  }
+});
+$("logout").addEventListener("click", async () => {
+  try {
+    await api("/v1/auth/logout", { method: "POST" });
+  } catch (_) {
+    // ignore
+  }
+  setStatus("已退出登录");
 });
 $("pause").addEventListener("click", async () => {
   if (!state.runId) return;
@@ -518,7 +533,7 @@ $("resume").addEventListener("click", async () => {
 $("export").addEventListener("click", async () => {
   try {
     const response = await fetch("/v1/swarm/reports/daily.csv", {
-      headers: { "Authorization": `Bearer ${token()}` },
+      credentials: "include",
     });
     if (!response.ok) throw new Error(`CSV ${response.status}`);
     const blob = await response.blob();
@@ -576,5 +591,4 @@ $("kill").addEventListener("click", async () => {
   }
 });
 
-if (state.token) $("token").value = state.token;
 load();

@@ -336,11 +336,11 @@ def build_worker_stack(
         ReadonlyDispatchQueue,
         WorkerReadonlyDispatcher,
     )
-    from database.observers import build_observer_registry
+    from core.plugins.appsec.observer_tools import build_worker_readonly_registry
 
     readonly_dispatcher = WorkerReadonlyDispatcher(
         ReadonlyDispatchQueue(control_client),
-        build_observer_registry(),
+        build_worker_readonly_registry(),
         ro_client=ro_client,
         worker_id=resolved_worker_id,
         redaction_gate=redaction_gate,
