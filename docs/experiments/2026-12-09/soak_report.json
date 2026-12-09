@@ -1,0 +1,21 @@
+{
+  "iterations": 15,
+  "completed": 15,
+  "failure_count": 0,
+  "failures": [],
+  "quota_elevated": true,
+  "latency_ms": {
+    "create": {
+      "p50": 493.9,
+      "p95": 585.4
+    },
+    "graph": {
+      "p50": 194.4,
+      "p95": 223.7
+    },
+    "kill": {
+      "p50": 418.7,
+      "p95": 470.7
+    }
+  }
+}
