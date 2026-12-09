@@ -1,0 +1,40 @@
+{
+  "scope": "pure decision paths, no DB/network",
+  "cases": {
+    "convergence_decision_10_tasks": {
+      "p50_us": 0.7,
+      "p95_us": 0.8,
+      "p99_us": 0.8,
+      "ops_per_s": 1407736.9,
+      "iterations": 5000
+    },
+    "budget_violation": {
+      "p50_us": 0.3,
+      "p95_us": 0.4,
+      "p99_us": 0.6,
+      "ops_per_s": 2821670.5,
+      "iterations": 5000
+    },
+    "retry_decision_transient": {
+      "p50_us": 0.2,
+      "p95_us": 0.3,
+      "p99_us": 0.3,
+      "ops_per_s": 4831384.7,
+      "iterations": 5000
+    },
+    "canonical_digest": {
+      "p50_us": 9.4,
+      "p95_us": 11.7,
+      "p99_us": 17.4,
+      "ops_per_s": 103971.3,
+      "iterations": 5000
+    },
+    "dedup_key": {
+      "p50_us": 0.8,
+      "p95_us": 0.8,
+      "p99_us": 1.1,
+      "ops_per_s": 1303917.0,
+      "iterations": 5000
+    }
+  }
+}

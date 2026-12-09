@@ -1,0 +1,590 @@
+{
+  "method": "AST heuristic (defs vs Name/Attribute refs); excludes framework-decorated, dunder, main",
+  "production_files": 318,
+  "production_lines": 92791,
+  "definitions": 1885,
+  "unused_definitions": 110,
+  "unused_lines_est": 4390,
+  "unused_ratio_pct": 4.73,
+  "duplicate_groups": 14,
+  "duplicate_redundant_lines_est": 128,
+  "duplicate_ratio_pct": 0.14,
+  "safe_delete_upper_bound_lines": 4518,
+  "safe_delete_upper_bound_pct": 4.87,
+  "top_unused": [
+    {
+      "name": "ControlledRestoreProcedure",
+      "kind": "class",
+      "file": "core/assurance/backup.py",
+      "lineno": 250,
+      "span": 302
+    },
+    {
+      "name": "RedisStreamsQueue",
+      "kind": "class",
+      "file": "workers/queue.py",
+      "lineno": 622,
+      "span": 232
+    },
+    {
+      "name": "RuleCalibrationStore",
+      "kind": "class",
+      "file": "core/review/calibration.py",
+      "lineno": 65,
+      "span": 193
+    },
+    {
+      "name": "ComplexityAwareModelRouter",
+      "kind": "class",
+      "file": "core/models/router.py",
+      "lineno": 220,
+      "span": 182
+    },
+    {
+      "name": "SecOpsMemory",
+      "kind": "class",
+      "file": "core/memory/secops_memory.py",
+      "lineno": 72,
+      "span": 181
+    },
+    {
+      "name": "SandboxManager",
+      "kind": "class",
+      "file": "core/plugins/sandbox_manager.py",
+      "lineno": 70,
+      "span": 173
+    },
+    {
+      "name": "ChatOpsApprovalAdapter",
+      "kind": "class",
+      "file": "core/integrations/chatops_approval.py",
+      "lineno": 78,
+      "span": 147
+    },
+    {
+      "name": "collect_rc_manifest",
+      "kind": "function",
+      "file": "core/assurance/rc.py",
+      "lineno": 270,
+      "span": 141
+    },
+    {
+      "name": "AppTelemetryAdapter",
+      "kind": "class",
+      "file": "core/benchmark/telemetry.py",
+      "lineno": 264,
+      "span": 140
+    },
+    {
+      "name": "MultiWorkerSoakRunner",
+      "kind": "class",
+      "file": "core/assurance/soak_runner.py",
+      "lineno": 49,
+      "span": 116
+    },
+    {
+      "name": "build_rc_freeze",
+      "kind": "function",
+      "file": "core/assurance/rc.py",
+      "lineno": 433,
+      "span": 110
+    },
+    {
+      "name": "WebhookTicketRouter",
+      "kind": "class",
+      "file": "core/integrations/ticketing.py",
+      "lineno": 62,
+      "span": 99
+    },
+    {
+      "name": "ContextAccessGuard",
+      "kind": "class",
+      "file": "core/review/context_guard.py",
+      "lineno": 25,
+      "span": 93
+    },
+    {
+      "name": "FaultSessionAdapter",
+      "kind": "class",
+      "file": "core/assurance/faults.py",
+      "lineno": 261,
+      "span": 91
+    },
+    {
+      "name": "compute_token_stats",
+      "kind": "function",
+      "file": "core/benchmark/tokens.py",
+      "lineno": 121,
+      "span": 90
+    },
+    {
+      "name": "export_otlp",
+      "kind": "function",
+      "file": "core/telemetry/tracing.py",
+      "lineno": 215,
+      "span": 86
+    },
+    {
+      "name": "TenantQuota",
+      "kind": "class",
+      "file": "core/models/quota.py",
+      "lineno": 31,
+      "span": 81
+    },
+    {
+      "name": "ShadowDbCloneRuntime",
+      "kind": "class",
+      "file": "core/plugins/sandbox_runtime.py",
+      "lineno": 332,
+      "span": 75
+    },
+    {
+      "name": "make_openai_compat_scorer",
+      "kind": "function",
+      "file": "core/guardrails/semantic.py",
+      "lineno": 71,
+      "span": 73
+    },
+    {
+      "name": "ReplayManifest",
+      "kind": "class",
+      "file": "core/plugins/knowledge_packs.py",
+      "lineno": 368,
+      "span": 71
+    },
+    {
+      "name": "publish_decision",
+      "kind": "function",
+      "file": "core/assurance/publish.py",
+      "lineno": 418,
+      "span": 70
+    },
+    {
+      "name": "assert_no_fabricated_metrics",
+      "kind": "function",
+      "file": "core/benchmark/report.py",
+      "lineno": 538,
+      "span": 70
+    },
+    {
+      "name": "build_training_sample",
+      "kind": "function",
+      "file": "core/report/samples.py",
+      "lineno": 242,
+      "span": 64
+    },
+    {
+      "name": "derive_release_type",
+      "kind": "function",
+      "file": "core/release/publish.py",
+      "lineno": 249,
+      "span": 61
+    },
+    {
+      "name": "MysqlPollingQueue",
+      "kind": "class",
+      "file": "workers/queue.py",
+      "lineno": 326,
+      "span": 57
+    },
+    {
+      "name": "build_demo_result",
+      "kind": "function",
+      "file": "core/release/deploy.py",
+      "lineno": 399,
+      "span": 54
+    },
+    {
+      "name": "run_security_acceptance",
+      "kind": "function",
+      "file": "core/release/security.py",
+      "lineno": 765,
+      "span": 53
+    },
+    {
+      "name": "audit_oracle_imports",
+      "kind": "function",
+      "file": "core/benchmark/oracle.py",
+      "lineno": 189,
+      "span": 47
+    },
+    {
+      "name": "EpisodicView",
+      "kind": "class",
+      "file": "core/memory/episodic.py",
+      "lineno": 44,
+      "span": 44
+    },
+    {
+      "name": "validate_password",
+      "kind": "function",
+      "file": "core/security/password_policy.py",
+      "lineno": 108,
+      "span": 44
+    },
+    {
+      "name": "SnapshotManifest",
+      "kind": "class",
+      "file": "core/benchmark/telemetry.py",
+      "lineno": 179,
+      "span": 43
+    },
+    {
+      "name": "run_functional_acceptance",
+      "kind": "function",
+      "file": "core/release/functional.py",
+      "lineno": 899,
+      "span": 41
+    },
+    {
+      "name": "build_alpha_acceptance_report",
+      "kind": "function",
+      "file": "core/release/publish.py",
+      "lineno": 578,
+      "span": 40
+    },
+    {
+      "name": "assert_no_group_leakage",
+      "kind": "function",
+      "file": "core/benchmark/dataset.py",
+      "lineno": 263,
+      "span": 38
+    },
+    {
+      "name": "MysqlSecurityProbe",
+      "kind": "class",
+      "file": "adapters/mysql/security_probe.py",
+      "lineno": 379,
+      "span": 37
+    },
+    {
+      "name": "PostgresSecurityProbe",
+      "kind": "class",
+      "file": "adapters/postgres_mcp/security_probe.py",
+      "lineno": 258,
+      "span": 37
+    },
+    {
+      "name": "WorkingSet",
+      "kind": "class",
+      "file": "core/memory/working.py",
+      "lineno": 22,
+      "span": 37
+    },
+    {
+      "name": "MysqlQuarantineRepository",
+      "kind": "class",
+      "file": "core/redaction/quarantine.py",
+      "lineno": 43,
+      "span": 37
+    },
+    {
+      "name": "flush_pending",
+      "kind": "function",
+      "file": "core/telemetry/tracing.py",
+      "lineno": 303,
+      "span": 37
+    },
+    {
+      "name": "export_openapi_31",
+      "kind": "function",
+      "file": "core/release/docs.py",
+      "lineno": 262,
+      "span": 36
+    }
+  ],
+  "top_duplicate_groups": [
+    [
+      {
+        "file": "adapters/mysql/security_probe.py",
+        "name": "_finding",
+        "lineno": 221,
+        "span": 18
+      },
+      {
+        "file": "adapters/postgres_mcp/security_probe.py",
+        "name": "_finding",
+        "lineno": 103,
+        "span": 18
+      }
+    ],
+    [
+      {
+        "file": "core/evidence/repository.py",
+        "name": "_json_load",
+        "lineno": 54,
+        "span": 9
+      },
+      {
+        "file": "core/memory/repository.py",
+        "name": "_json_load",
+        "lineno": 69,
+        "span": 9
+      },
+      {
+        "file": "core/report/repository.py",
+        "name": "_json_load",
+        "lineno": 38,
+        "span": 9
+      },
+      {
+        "file": "core/tasks/repository.py",
+        "name": "_json_load",
+        "lineno": 55,
+        "span": 9
+      }
+    ],
+    [
+      {
+        "file": "core/evidence/repository.py",
+        "name": "_from_db",
+        "lineno": 41,
+        "span": 7
+      },
+      {
+        "file": "core/memory/repository.py",
+        "name": "_from_db",
+        "lineno": 52,
+        "span": 9
+      }
+    ],
+    [
+      {
+        "file": "core/approval/repository.py",
+        "name": "_to_db",
+        "lineno": 98,
+        "span": 6
+      },
+      {
+        "file": "core/auth/repository.py",
+        "name": "_to_db",
+        "lineno": 25,
+        "span": 6
+      },
+      {
+        "file": "core/gateway/leases.py",
+        "name": "_to_db",
+        "lineno": 27,
+        "span": 6
+      },
+      {
+        "file": "core/tasks/repository.py",
+        "name": "_to_db",
+        "lineno": 37,
+        "span": 6
+      }
+    ],
+    [
+      {
+        "file": "core/approval/service.py",
+        "name": "_as_utc",
+        "lineno": 104,
+        "span": 4
+      },
+      {
+        "file": "core/memory/models.py",
+        "name": "_as_utc",
+        "lineno": 117,
+        "span": 4
+      },
+      {
+        "file": "workers/discovery.py",
+        "name": "_as_utc",
+        "lineno": 142,
+        "span": 4
+      }
+    ],
+    [
+      {
+        "file": "core/auth/repository.py",
+        "name": "_from_db",
+        "lineno": 33,
+        "span": 4
+      },
+      {
+        "file": "core/gateway/leases.py",
+        "name": "_from_db",
+        "lineno": 35,
+        "span": 4
+      },
+      {
+        "file": "core/tasks/repository.py",
+        "name": "_from_db",
+        "lineno": 45,
+        "span": 4
+      }
+    ],
+    [
+      {
+        "file": "core/gateway/envelope.py",
+        "name": "_normalize_utc",
+        "lineno": 25,
+        "span": 4
+      },
+      {
+        "file": "core/gateway/leases.py",
+        "name": "_normalize_utc",
+        "lineno": 41,
+        "span": 4
+      },
+      {
+        "file": "core/gateway/tool_gateway.py",
+        "name": "_normalize_utc",
+        "lineno": 77,
+        "span": 4
+      },
+      {
+        "file": "core/worker/worker.py",
+        "name": "_normalize_utc",
+        "lineno": 23,
+        "span": 4
+      }
+    ],
+    [
+      {
+        "file": "adapters/postgres_mcp/client.py",
+        "name": "_now_iso",
+        "lineno": 30,
+        "span": 2
+      },
+      {
+        "file": "adapters/postgres_mcp/server.py",
+        "name": "_now_iso",
+        "lineno": 47,
+        "span": 2
+      },
+      {
+        "file": "adapters/postgres_mcp/tools.py",
+        "name": "_now_iso",
+        "lineno": 216,
+        "span": 2
+      }
+    ],
+    [
+      {
+        "file": "core/audit/security.py",
+        "name": "_now",
+        "lineno": 64,
+        "span": 2
+      },
+      {
+        "file": "core/auth/service.py",
+        "name": "_now",
+        "lineno": 40,
+        "span": 2
+      }
+    ],
+    [
+      {
+        "file": "core/eval/agent_benchmark.py",
+        "name": "_guardrail_modality",
+        "lineno": 241,
+        "span": 2
+      },
+      {
+        "file": "core/evolution/runtime_adapter.py",
+        "name": "_guardrail_modality",
+        "lineno": 53,
+        "span": 2
+      }
+    ],
+    [
+      {
+        "file": "core/eval/agent_benchmark.py",
+        "name": "_now",
+        "lineno": 571,
+        "span": 2
+      },
+      {
+        "file": "core/evolution/strategy_store.py",
+        "name": "_now",
+        "lineno": 81,
+        "span": 2
+      },
+      {
+        "file": "core/guardrails/gateway.py",
+        "name": "_now",
+        "lineno": 100,
+        "span": 2
+      },
+      {
+        "file": "core/mcp_proxy/pinning.py",
+        "name": "_now",
+        "lineno": 38,
+        "span": 2
+      },
+      {
+        "file": "core/orchestrator/secops_graph.py",
+        "name": "_now",
+        "lineno": 67,
+        "span": 2
+      }
+    ],
+    [
+      {
+        "file": "core/evidence/repository.py",
+        "name": "_json_dump",
+        "lineno": 50,
+        "span": 2
+      },
+      {
+        "file": "core/memory/repository.py",
+        "name": "_json_dump",
+        "lineno": 63,
+        "span": 4
+      },
+      {
+        "file": "core/redaction/quarantine.py",
+        "name": "_json_dump",
+        "lineno": 28,
+        "span": 2
+      },
+      {
+        "file": "core/report/repository.py",
+        "name": "_json_dump",
+        "lineno": 32,
+        "span": 4
+      },
+      {
+        "file": "core/tasks/repository.py",
+        "name": "_json_dump",
+        "lineno": 51,
+        "span": 2
+      }
+    ],
+    [
+      {
+        "file": "core/evolution/strategy_store.py",
+        "name": "_sha256",
+        "lineno": 90,
+        "span": 2
+      },
+      {
+        "file": "core/guardrails/gateway.py",
+        "name": "_sha256",
+        "lineno": 96,
+        "span": 2
+      },
+      {
+        "file": "core/mcp_proxy/pinning.py",
+        "name": "_sha256",
+        "lineno": 34,
+        "span": 2
+      }
+    ],
+    [
+      {
+        "file": "core/guardrails/gateway.py",
+        "name": "_canonical",
+        "lineno": 92,
+        "span": 2
+      },
+      {
+        "file": "core/mcp_proxy/receipts.py",
+        "name": "_canonical",
+        "lineno": 17,
+        "span": 2
+      }
+    ]
+  ]
+}
