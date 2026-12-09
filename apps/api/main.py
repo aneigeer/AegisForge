@@ -444,7 +444,9 @@ def create_app() -> FastAPI:
     app.include_router(eval_router)
     # V3.0 / P4-T2：多 Agent SecOps 跨栈报告（SARIF）与插件能力矩阵。
     app.include_router(secops_router)
-    app.include_router(swarm_router)
+    # 蜂群总开关：关闭时整个 /v1/swarm 控制面不注册，避免暴露未启用的能力。
+    if settings is None or settings.swarm_enabled:
+        app.include_router(swarm_router)
     # P4-T3：Prometheus 文本导出（无外部依赖；只暴露白名单指标）。
     from fastapi import Response
 
@@ -475,7 +477,7 @@ def create_app() -> FastAPI:
     if web_dir.is_dir():
         app.mount("/console", StaticFiles(directory=str(web_dir), html=True), name="console")
     swarm_web_dir = web_dir / "swarm"
-    if swarm_web_dir.is_dir():
+    if (settings is None or settings.swarm_enabled) and swarm_web_dir.is_dir():
         app.mount("/swarm", StaticFiles(directory=str(swarm_web_dir), html=True), name="swarm")
     app.include_router(v1_router)
 

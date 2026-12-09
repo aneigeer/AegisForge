@@ -230,6 +230,11 @@ class Settings(BaseSettings):
     recover_max_tasks: int = Field(default=100, ge=1, le=10_000)
     recover_budget_s: float = Field(default=10.0, gt=0, le=300)
 
+    # ---- 蜂群总开关 --------------------------------------------------
+    # 关闭时不注册 /v1/swarm 路由、不挂载 /swarm 画布，控制面回到非蜂群模式。
+    # 后台 swarmd 容器需运维侧同步停止（或使用 compose profile），否则仍会调度。
+    swarm_enabled: bool = True
+
     # ---- 蜂群 SLA / 自动授信（Wave 4）--------------------------------
     # SLA 目标只用于月报的"是否达标"判定，不改变任何运行时行为。
     swarm_sla_target: float = Field(default=0.99, gt=0, le=1)
