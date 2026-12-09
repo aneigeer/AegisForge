@@ -39,6 +39,32 @@ _ONE_DAY = timedelta(days=1)
 _DEFAULT_MAX_ROWS = 100
 _DEFAULT_MAX_INSTANCES = 1
 _DEFAULT_MAX_LOCK_WAIT_MS = 5_000
+
+
+def diagnosis_proposal_rule(
+    policy: Mapping[str, Any], diagnosis: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """G14：按 Mission 策略显式配置的规则，把诊断结论转成提案草案。
+
+    默认不配置即不动作；只有 `diagnosis_proposal.enabled=true` 且症状命中
+    `symptoms`（留空表示不限）且给出 `tool_name` 时才返回草案。这里**不**创建审批，
+    真正提案仍走 `propose()` 的 G15 门禁与人工/自动授信路径。
+    """
+    rule = policy.get("diagnosis_proposal") if isinstance(policy, Mapping) else None
+    if not isinstance(rule, Mapping) or not rule.get("enabled"):
+        return None
+    symptom = str(diagnosis.get("symptom") or diagnosis.get("code") or "")
+    symptoms = rule.get("symptoms")
+    if symptoms and symptom not in {str(item) for item in symptoms}:
+        return None
+    tool_name = rule.get("tool_name")
+    if not tool_name:
+        return None
+    params = rule.get("params")
+    return {
+        "tool_name": str(tool_name),
+        "params": dict(params) if isinstance(params, Mapping) else {},
+    }
 #: 错误预算：24h 内 VERIFY FAIL / NEEDS_RECONCILIATION 达到该值即阻断 L2 写提案。
 _DEFAULT_ERROR_BUDGET = 2
 
