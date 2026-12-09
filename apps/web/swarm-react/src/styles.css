@@ -81,3 +81,56 @@ body {
   color: #b00020;
   font-size: 12px;
 }
+
+.timeline {
+  width: 260px;
+  border-left: 1px solid var(--border, #ddd);
+  padding: 12px;
+  overflow: auto;
+}
+
+.timeline h2 {
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+
+.timeline ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.timeline li {
+  display: flex;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.timeline li:hover,
+.timeline li.active {
+  background: var(--secondary, #f1f1f1);
+}
+
+.timeline .seq {
+  color: var(--muted-foreground, #666);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline .hint {
+  color: var(--muted-foreground, #666);
+  font-size: 12px;
+}
+
+.replay {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+}
+
+.replay input {
+  width: 120px;
+}

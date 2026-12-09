@@ -18,8 +18,17 @@ export async function getRuns(): Promise<Record<string, unknown>[]> {
   return (obj.items ?? obj.runs ?? []) as Record<string, unknown>[];
 }
 
-export const getGraph = (runId: string) =>
-  fetchJson<Record<string, unknown>>(`${base}/runs/${encodeURIComponent(runId)}/graph`);
+export const getGraph = (runId: string, seq?: number | null) =>
+  fetchJson<Record<string, unknown>>(
+    `${base}/runs/${encodeURIComponent(runId)}/graph${
+      seq == null ? "" : `?seq=${seq}`
+    }`
+  );
+
+export const getEvents = (runId: string) =>
+  fetchJson<Record<string, unknown>[]>(
+    `${base}/runs/${encodeURIComponent(runId)}/events?limit=200`
+  );
 
 export const pauseRun = (runId: string) =>
   fetchJson(`${base}/runs/${encodeURIComponent(runId)}/pause`, {
