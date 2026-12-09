@@ -169,3 +169,31 @@ body {
   gap: 8px;
   margin-top: 12px;
 }
+
+.sidebar h2 {
+  font-size: 13px;
+  margin: 16px 0 8px;
+}
+
+.mission-form {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.mission-form input {
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.mission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.mission-actions button {
+  font-size: 12px;
+}

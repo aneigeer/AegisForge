@@ -9,34 +9,54 @@ import {
 } from "@xyflow/react";
 import {
   approveApproval,
+  createMission,
+  deleteMission,
   getApproval,
   getApprovals,
   getEvents,
   getGraph,
+  getMissions,
   getRuns,
   killRun,
+  pauseMission,
   pauseRun,
   rejectApproval,
+  resumeMission,
   resumeRun,
+  runMission,
 } from "./api";
 
 type Row = Record<string, unknown>;
 
 export default function App() {
   const [runs, setRuns] = useState<Row[]>([]);
+  const [missions, setMissions] = useState<Row[]>([]);
   const [selected, setSelected] = useState("");
+  const [selectedMission, setSelectedMission] = useState("");
   const [graph, setGraph] = useState<Row | null>(null);
   const [events, setEvents] = useState<Row[]>([]);
   const [approvals, setApprovals] = useState<Row[]>([]);
   const [drawer, setDrawer] = useState<Row | null>(null);
   const [replaySeq, setReplaySeq] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [inspector, setInspector] = useState<Node | null>(null);
   const [error, setError] = useState("");
+  const [newName, setNewName] = useState("canvas-mission");
+  const [newDomains, setNewDomains] = useState("database");
+  const [newAssets, setNewAssets] = useState("a1,a2");
 
   const loadRuns = useCallback(async () => {
     try {
       setRuns(await getRuns());
       setError("");
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
+  const loadMissions = useCallback(async () => {
+    try {
+      setMissions(await getMissions());
     } catch (err) {
       setError(String(err));
     }
@@ -52,8 +72,9 @@ export default function App() {
 
   useEffect(() => {
     void loadRuns();
+    void loadMissions();
     void loadApprovals();
-  }, [loadRuns, loadApprovals]);
+  }, [loadRuns, loadMissions, loadApprovals]);
 
   const loadGraph = useCallback(async (runId: string, seq: number | null) => {
     try {
@@ -76,6 +97,7 @@ export default function App() {
   useEffect(() => {
     if (!selected) return;
     setEvents([]);
+    setCollapsed(new Set());
     void loadGraph(selected, null);
     void loadEvents(selected);
   }, [selected, loadGraph, loadEvents]);
@@ -88,17 +110,20 @@ export default function App() {
   const { nodes, edges } = useMemo(() => {
     const tasks = (graph?.tasks ?? []) as Row[];
     const cols = 4;
-    const ns: Node[] = tasks.map((task, index) => ({
-      id: String(task.node_key ?? index),
-      position: {
-        x: (index % cols) * 220,
-        y: Math.floor(index / cols) * 130,
-      },
-      data: {
-        label: `${String(task.role ?? "TASK")} · ${String(task.status ?? "")}`,
-      },
-      style: { width: 180, padding: 8, fontSize: 12 },
-    }));
+    const ns: Node[] = tasks.map((task, index) => {
+      const key = String(task.node_key ?? index);
+      const role = String(task.role ?? "TASK");
+      const status = String(task.status ?? "");
+      return {
+        id: key,
+        position: {
+          x: (index % cols) * 220,
+          y: Math.floor(index / cols) * 130,
+        },
+        data: { label: collapsed.has(key) ? role : `${role} · ${status}` },
+        style: { width: 180, padding: 8, fontSize: 12 },
+      };
+    });
     const rawEdges = (graph?.edges ?? []) as Row[];
     const es: Edge[] = rawEdges.map((edge, index) => ({
       id: `e${index}`,
@@ -107,7 +132,16 @@ export default function App() {
       animated: true,
     }));
     return { nodes: ns, edges: es };
-  }, [graph]);
+  }, [graph, collapsed]);
+
+  function toggleCollapse(id: string) {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   async function act(kind: "pause" | "resume" | "kill") {
     if (!selected) return;
@@ -142,6 +176,43 @@ export default function App() {
     }
   }
 
+  async function handleCreateMission() {
+    try {
+      const created = await createMission(
+        newName,
+        newDomains.split(",").map((s) => s.trim()).filter(Boolean),
+        newAssets.split(",").map((s) => s.trim()).filter(Boolean),
+        "L2"
+      );
+      const id = String(created.mission_id ?? "");
+      if (id) setSelectedMission(id);
+      await loadMissions();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function missionAction(kind: "run" | "pause" | "resume" | "delete") {
+    if (!selectedMission) return;
+    try {
+      if (kind === "run") {
+        const result = await runMission(selectedMission);
+        const runId = String(result.run_id ?? "");
+        if (runId) setSelected(runId);
+        await loadRuns();
+      }
+      if (kind === "pause") await pauseMission(selectedMission);
+      if (kind === "resume") await resumeMission(selectedMission);
+      if (kind === "delete") {
+        await deleteMission(selectedMission);
+        setSelectedMission("");
+      }
+      await loadMissions();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -162,6 +233,52 @@ export default function App() {
             );
           })}
         </ul>
+
+        <h2>Mission</h2>
+        <div className="mission-form">
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} />
+          <input
+            value={newDomains}
+            onChange={(e) => setNewDomains(e.target.value)}
+            placeholder="domains"
+          />
+          <input
+            value={newAssets}
+            onChange={(e) => setNewAssets(e.target.value)}
+            placeholder="assets"
+          />
+          <button onClick={() => void handleCreateMission()}>创建</button>
+        </div>
+        <ul>
+          {missions.map((mission, index) => {
+            const id = String(mission.mission_id ?? index);
+            return (
+              <li
+                key={id}
+                className={id === selectedMission ? "active" : ""}
+                onClick={() => setSelectedMission(id)}
+              >
+                <div>{String(mission.name ?? id)}</div>
+                <small>{String(mission.status ?? "")}</small>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="mission-actions">
+          <button disabled={!selectedMission} onClick={() => void missionAction("run")}>
+            运行
+          </button>
+          <button disabled={!selectedMission} onClick={() => void missionAction("pause")}>
+            暂停
+          </button>
+          <button disabled={!selectedMission} onClick={() => void missionAction("resume")}>
+            恢复
+          </button>
+          <button disabled={!selectedMission} onClick={() => void missionAction("delete")}>
+            删除
+          </button>
+        </div>
+
         <h2>待审批</h2>
         <ul>
           {approvals.map((item, index) => {
@@ -217,6 +334,7 @@ export default function App() {
             nodes={nodes}
             edges={edges}
             onNodeClick={(_, node) => setInspector(node)}
+            onNodeDoubleClick={(_, node) => toggleCollapse(node.id)}
             onlyRenderVisibleElements
             fitView
           >
