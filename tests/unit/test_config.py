@@ -63,9 +63,10 @@ def test_secretstr_is_used_for_dsns() -> None:
     assert settings.ro_dsn.get_secret_value().endswith("/dg_lab")
 
 
-def test_dev_local_auth_is_default_outside_prod() -> None:
+def test_auth_defaults_to_token_outside_prod() -> None:
+    """SEC-01：默认必须是 token（fail closed）；dev_local 需显式声明。"""
     settings = _settings(env="dev")
-    assert settings.auth_mode == "dev_local"
+    assert settings.auth_mode == "token"
 
 
 def test_prod_rejects_dev_local_auth_bypass() -> None:
@@ -73,9 +74,19 @@ def test_prod_rejects_dev_local_auth_bypass() -> None:
         _settings(env="prod", auth_mode="dev_local")
 
 
+def test_prod_requires_rate_limit() -> None:
+    """SEC-08：生产未开限流等同于无暴力破解阈值，必须拒绝启动。"""
+    with pytest.raises(ValidationError):
+        _settings(
+            env="prod",
+            auth_mode="token",
+            gateway_signing_key=SecretStr("prod-signing-key"),
+        )
+
+
 def test_prod_requires_gateway_signing_key() -> None:
     with pytest.raises(ValidationError):
-        _settings(env="prod", auth_mode="token")
+        _settings(env="prod", auth_mode="token", rate_limit_per_minute=120)
 
 
 def test_prod_token_mode_with_signing_key_is_valid() -> None:
@@ -83,7 +94,38 @@ def test_prod_token_mode_with_signing_key_is_valid() -> None:
         env="prod",
         auth_mode="token",
         gateway_signing_key=SecretStr("prod-signing-key"),
+        rate_limit_per_minute=120,
+        hsts_max_age_s=31_536_000,
     )
     assert settings.env == "prod"
     assert settings.gateway_key() == b"prod-signing-key"
 
+
+
+def test_token_mode_rejects_legacy_dev_local_remote_switch() -> None:
+    """SEC-01：切到 token/oidc 后遗留 allow_remote 开关必须拒绝启动。"""
+    with pytest.raises(ValidationError):
+        _settings(auth_mode="token", dev_local_allow_remote=True)
+
+
+def test_security_audit_fail_closed_defaults_by_env() -> None:
+    assert _settings(env="dev").security_audit_required is False
+    prod = _settings(
+        env="prod",
+        auth_mode="token",
+        gateway_signing_key=SecretStr("prod-signing-key"),
+        rate_limit_per_minute=120,
+        hsts_max_age_s=31_536_000,
+    )
+    assert prod.security_audit_required is True
+
+
+def test_prod_requires_hsts() -> None:
+    """M-24：生产必须显式配置 HSTS，避免反代漏配。"""
+    with pytest.raises(ValidationError):
+        _settings(
+            env="prod",
+            auth_mode="token",
+            gateway_signing_key=SecretStr("prod-signing-key"),
+            rate_limit_per_minute=120,
+        )

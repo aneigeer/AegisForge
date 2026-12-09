@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -24,6 +25,12 @@ from core.security.models import Principal
 from core.security.roles import Permission
 
 router = APIRouter(prefix="/v1/eval", tags=["eval"])
+
+#: SEC-02：评测套件目录固定为仓库内 benchmarks/，禁止读取宿主任意路径。
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_BENCHMARK_ROOT = (_REPO_ROOT / "benchmarks").resolve()
+#: 默认套件改为仓库内真实存在的清单（原 suite-v1.json 已不存在）。
+_DEFAULT_SUITE_PATH = "benchmarks/w10/suite-v2.json"
 
 
 class SuiteBody(BaseModel):
@@ -101,9 +108,30 @@ def create_run(
 class ExecuteEvalBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    suite_path: str = Field(default="benchmarks/w10/suite-v1.json", min_length=1, max_length=256)
+    suite_path: str = Field(default=_DEFAULT_SUITE_PATH, min_length=1, max_length=256)
     candidate_label: str = Field(default="console-probe", min_length=1, max_length=128)
     model_name: str = Field(default="harness-readonly", min_length=1, max_length=128)
+
+
+def _resolve_suite_path(raw: str) -> Path:
+    """把请求路径解析为 benchmarks/ 内的真实文件；越界即按"不存在"拒绝。
+
+    SEC-02：绝对路径、`..` 上跳、符号链接逃逸都会被 ``resolve()`` 归一化后拦截，
+    对外统一返回 404 语义（不泄露宿主目录结构）。
+    """
+    candidate = Path(str(raw or "").strip())
+    base = candidate if candidate.is_absolute() else (_REPO_ROOT / candidate)
+    try:
+        resolved = base.resolve()
+    except OSError:
+        raise KnowledgeNotFoundError(
+            "评测套件文件不存在", details={"suite_path": raw}
+        ) from None
+    if not resolved.is_relative_to(_BENCHMARK_ROOT) or not resolved.is_file():
+        raise KnowledgeNotFoundError(
+            "评测套件文件不存在", details={"suite_path": raw}
+        )
+    return resolved
 
 
 @router.post("/runs/execute", response_model=dict)
@@ -113,14 +141,10 @@ def execute_eval_plan(
     control_client: Any = Depends(get_control_client),
 ) -> dict:
     """从控制台触发一次诚实只读评测规划与登记（绝不伪造未实测模型分数，INV-06）。"""
-    from pathlib import Path
-
     from core.benchmark.__main__ import _plan_payload
 
     ensure_permission(principal, Permission.EVAL_MANAGE)
-    target = Path(body.suite_path)
-    if not target.is_file():
-        raise KnowledgeNotFoundError("评测套件文件不存在", details={"suite_path": body.suite_path})
+    target = _resolve_suite_path(body.suite_path)
     plan = _plan_payload(target)
     repo = _repo(control_client)
     suite_id = repo.create_suite(

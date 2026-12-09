@@ -1,0 +1,384 @@
+{
+  "schema_version": "8.0.0",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge V8.0 企业级全栈代码审查 Agent / Harness 演进规范（供外部 AI 执行）",
+  "generated_at": "2026-12-06T18:30:00+08:00",
+  "repo_root_hint": "d:/DBGuaredian",
+  "baseline_commit": "b22b961",
+  "intended_audience": "External AI Coding Agent (Full-Stack Code Review Harness Upgrade)",
+  "standard_reference": "企业级全栈代码审查 Agent / Harness 建设标准（六大维度 + 六条判定线）",
+  "execution_contract": {
+    "role": "以当前 V7.3 主干 b22b961 为基线，在不破坏既有零信任安全运维底座（DB/AppSec/K8s/Host、2321+ 单测、6 项不变量、核心零重型依赖）的前提下，按 V8-01 -> V8-02 -> V8-03 -> V8-04 -> V8-05 -> V8-06 -> V8-07 顺序将 AegisForge 升级为完全满足《企业级全栈代码审查 Agent / Harness 建设标准》与六条判定线的企业级全栈代码审查 Harness。",
+    "execution_modes": {
+      "default_recommended": "OFFLINE_STDLIB_FULL_EXECUTION（纯标准库核心落地 V8-01 ~ V8-07 全部代码、单测与端到端合成 PR 门禁验证；不强求宿主 Docker/外网 LLM Key）",
+      "optional_sast_extra": "若运行环境允许安装可选 extra [sast]（tree-sitter 及语言包），同时验证 Tree-sitter 路径；无论是否安装，无依赖降级路径与 core-minimal-smoke 必须 100% 通过。"
+    },
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件（git diff --name-only docs/w12 必须为空）。",
+      "任何新增或修改的 FastAPI 路由必须设置 include_in_schema=False（或保持 create_app().openapi() 与 docs/w12/openapi.json 逐字节一致），避免破坏 tests/unit/test_w12_doc_inventory.py。",
+      "严禁破坏 /v1/secops/plugins 四域契约：apps/api/routes/secops.py::build_default_plugin_registry() 与 core/plugins/contracts.py::KNOWN_DOMAINS 必须保持对外返回 {database, k8s, host, appsec} 四域（tests/unit/test_v4_secops_api.py:152 与 test_v6_full_feature_coverage.py:454 强制断言）。新增全栈代码审查域（frontend / contract / iac / db_migration）应放在独立的 core/review/ 子系统或独立 ReviewDomainRegistry，绝不破坏运维四域回归断言。",
+      "严禁破坏 INV-06 核心零依赖契约：pyproject.toml 的 [project.dependencies] 必须始终保持 []；tree-sitter 等多语言解析库仅允许放在 [project.optional-dependencies].sast 中并做优雅延迟导入（ImportError 时自动回退到纯标准库规则并显式标注能力边界）。",
+      "严禁削弱既有安全红线与遗留兼容锚点：INV-01 宪法锁（PROTECTED_PATHS）、INV-02 Train/Holdout 零交集、INV-03 零 Canary 泄漏、INV-04 Critic 3 轮硬上限（MAX_SELF_CORRECTION_ROUNDS = 3）、INV-05 WORM/HMAC 验签、DBGuardianError、ALPHA_RELEASE_NAME、service='dbguardian'、AUDIENCE='dbguardian'、dbguardian-desktop、Compose 网络/项目名、S_0=0.50 RSI 基线。",
+      "严禁在源码、测试夹具或 JSON/MD 文档中写入真实密钥、私钥头或非 CHANGE_ME 占位的 DSN 密码，所有变更必须通过 scripts/ci_check.ps1 密钥扫描。",
+      "严禁降低阈值或删改已有测试断言来换取通过；Windows 环境下所有 pytest 必须严格串行执行；未经用户明确确认不得执行 git commit 或 git push。"
+    ]
+  },
+  "baseline_gap_matrix": {
+    "chapter_1_scope_routing": {
+      "current_status": "PARTIAL (~45%)",
+      "already_built": [
+        "core/scanners/repo_scanner.py 支持按扩展名与内容分类（.py/.js/.ts/.go/.java、K8s YAML、Dockerfile、依赖清单）及 --changed-only Git 增量采集",
+        "core/scanners/attack_surface.py 提取 Python FastAPI/Flask/Django 入口与 Dockerfile 暴露面并生成 ThreatModelManifest 与 CycloneDX SBOM",
+        "core/orchestrator/secops_graph.py 与 SupervisorAgent 按资产 domain 路由专家，不全量盲目启动"
+      ],
+      "missing_gaps": [
+        "GAP-1.1: CODE_EXTENSIONS 缺失 .jsx/.tsx/.vue/.css/.scss/.sql，缺少 frontend/contract/db_migration/iac 细粒度确定性代码域分类",
+        "GAP-1.2: 缺少基于可选 tree-sitter 的 Go/TS/Java 多语言分析引擎（V7.3 EXT-01 尚未落地）",
+        "GAP-1.3: 缺少共享契约层（OpenAPI/GraphQL/Protobuf/共享 TS 类型）变更时自动将前后端消费方代码纳入审查的跨域联动机制",
+        "GAP-1.4: 缺少 Terraform/CI 工作流等扩展 IaC 识别与路由判定依据的审计留痕"
+      ]
+    },
+    "chapter_2_backend_dimensions": {
+      "current_status": "PARTIAL (~60%)",
+      "already_built": [
+        "core/plugins/appsec/analyzer.py + plugin.py 具备 AST+CFG+跨文件 Source->Sanitizer->Sink 污点分析与上层鉴权回溯",
+        "core/plugins/database/plugin.py::audit_schema_sources 已静态审计动态 SQL、弱哈希、PII 缺 RLS 与写脚本缺 lock_timeout",
+        "core/agents/critic.py + ShadowDbCloneRuntime 具备回滚与 30s 长事务拦截基础"
+      ],
+      "missing_gaps": [
+        "GAP-2.1: ProbeFinding 与 SARIF 输出缺少 OWASP / CWE 标准化编号映射与统一修复指引字段",
+        "GAP-2.2: 并发与资源管理维度缺失 async def 同步阻塞 I/O、未 await 协程、未关闭连接/文件句柄/线程池等规则",
+        "GAP-2.3: PR 扫描链路（repo_scanner.py + secops_gate.py）未纳入 .sql 迁移文件，缺少识别迁移文件后强制升级门禁（迁移计划/回滚路径/staging 或 fixture 验证证据/owner 审批/部署控制五件套）及从生成文件过滤中豁免的逻辑",
+        "GAP-2.4: 缺少跨文件/跨服务函数调用图（Call Graph）与变更影响半径（受影响调用方/下游消费者清单）标注"
+      ]
+    },
+    "chapter_3_frontend_dimensions": {
+      "current_status": "MISSING (0%)",
+      "already_built": [
+        "apps/web/index.html 仅是平台自身控制台 UI，不存在任何用于审查目标仓库前端代码的规则或分析器"
+      ],
+      "missing_gaps": [
+        "GAP-3.1: 缺少 React/Vue 运行时正确性审查（useEffect 缺清理、自定义 Hook 命名、条件 Hook、key={index}、Vue reactive 解构失去响应性等 P0 阻断项）",
+        "GAP-3.2: 缺少 WCAG 2.1 可访问性分级审查（ARIA 误用、交互组件缺键盘导航/标签/焦点陷阱高危 vs 纯展示低危提示）",
+        "GAP-3.3: 缺少基于实际影响的渲染性能与 Bundle 体积量化门禁（解析构建 stats 对比增量 KB 与影响路由，超阈值才评论，不无脑刷屏 useMemo）",
+        "GAP-3.4: 缺少 TS 类型安全深度检查（any 滥用、类型断言绕过）与读取后端 OpenAPI/GraphQL 定义的跨端契约一致性校验"
+      ]
+    },
+    "chapter_4_harness_architecture": {
+      "current_status": "STRONG_BASE (~70%)",
+      "already_built": [
+        "core/guardrails/normalizer.py 具备零宽/Bidi/同形字多视图反混淆",
+        "core/agents/hypothesis_verifier.py 具备三视角确定性收敛，CriticAgent 具备 3 轮硬上限",
+        "core/models/adapters/openai_compat.py + router.py + degradation.py 具备 429/503 Jitter 重试、协议降级与跨 Provider failover"
+      ],
+      "missing_gaps": [
+        "GAP-4.1: RepoScanner 未接入 Trojan Source 代码预处理检测/剥离与生成文件过滤（且保留迁移文件豁免）",
+        "GAP-4.2: 缺少代码审查维度的 FindingReconciler（合并各域确定性与语义发现、去重、证据完整性校验与确定性 Verdict 合成）",
+        "GAP-4.3: 单个 PR 多域审查器目前未并发会话运行；HypothesisVerifier 尚未接入面向高严重度语义发现的 LLM Adversarial Critic 证伪层",
+        "GAP-4.4: ComplexityAwareModelRouter 缺少按模型层级独立维护的真状态机熔断器（CLOSED/OPEN/HALF_OPEN）及对 401/403、上下文溢出、中止错误的严格不可回退隔离",
+        "GAP-4.5: 子审查器异常/失败在 TriageAgent 与 secops_gate 中被 continue 静默跳过，缺少显式失败分类与 INCOMPLETE_REVIEW（审查不完整）裁决"
+      ]
+    },
+    "chapter_5_quality_metrics_closed_loop": {
+      "current_status": "PARTIAL (~50%)",
+      "already_built": [
+        "core/telemetry/kpi.py 具备 MTTR/精确率/重复引入率/成本计算且诚实返回 None",
+        "core/evolution/shadow_evaluator.py + rsi_loop.py 具备离线 Train/Holdout 防污染影子门控与 Hard-Negative 评测",
+        "apps/cli/secops_gate.py 具备 --baseline-sarif 存量指纹过滤"
+      ],
+      "missing_gaps": [
+        "GAP-5.1: 缺少面向真实 PR 门禁的 --shadow-mode（完整跑审并落盘基线数据，但绝不发评论/不阻断）",
+        "GAP-5.2: KpiCalculator 未按代码域（backend/frontend/contract/iac/db_migration）分别统计精确率、采纳率与干净 PR 误报率",
+        "GAP-5.3: 缺少在线开发者反馈回流（采纳/忽略/误报）与规则级精度/置信区间统计及高噪音规则自动打 probation 观察降级闭环"
+      ]
+    },
+    "chapter_6_security_privacy_governance": {
+      "current_status": "STRONG (~85%)",
+      "already_built": [
+        "核心零依赖支持纯本地/气隙部署与本地模型接入",
+        "MultimodalPrivacyGateway + AgentGuardrailClient + secops_gate 严格执行脱敏与 fail-closed",
+        "core/audit/worm.py + spool.py 提供不可篡改 SHA-256 哈希链与 S3 Object Lock 端口"
+      ],
+      "missing_gaps": [
+        "GAP-6.1: 缺少目标仓库级 .aegisignore 敏感路径拦截规则加载器（在采集与 Agent 读取上下文前硬拦截）",
+        "GAP-6.2: 缺少在模型调用上下文组装层强制执行的“脱敏网关不可用即拒绝发包”显式上下文守卫",
+        "GAP-6.3: 不可篡改审计链尚未记录“范围路由判定依据”（文件域归类、忽略原因、为何是否触发 DB 迁移门禁）"
+      ]
+    }
+  },
+  "execution_steps": [
+    {
+      "step_id": "V8-01",
+      "priority": "P0",
+      "chapter": "一、全栈范围路由与预处理 / 六、.aegisignore 与路由审计",
+      "title": "确定性全栈范围路由器、Trojan Source/生成文件预处理、.aegisignore 与契约联动",
+      "targets": [
+        "core/review/__init__.py",
+        "core/review/scope_router.py",
+        "core/scanners/repo_scanner.py",
+        "core/guardrails/normalizer.py",
+        "core/audit/events.py",
+        "tests/unit/test_v8_scope_router_and_preprocessing.py"
+      ],
+      "tasks": [
+        {
+          "id": "V8-01A",
+          "description": "实现确定性全栈代码域分类与范围路由器（core/review/scope_router.py）：\n1) 定义规范代码域常量：REVIEW_DOMAIN_BACKEND = 'backend'、REVIEW_DOMAIN_FRONTEND = 'frontend'、REVIEW_DOMAIN_CONTRACT = 'contract'、REVIEW_DOMAIN_IAC = 'iac'、REVIEW_DOMAIN_DB_MIGRATION = 'db_migration'。\n2) 按路径拓扑与文件内容做确定性归类：\n   - db_migration：*.sql、alembic/versions/*.py、prisma/migrations/**、flyway/**、**/migrations/*.py；\n   - contract：openapi*.{json,yaml,yml}、swagger*.{json,yaml,yml}、*.graphql、*.gql、*.proto、shared/types/**/*.{ts,py}、schemas/**/*.{py,ts,json}；\n   - frontend：*.jsx、*.tsx、*.vue、*.css、*.scss，以及 src/components/**、src/pages/**、src/hooks/**、src/store/**、apps/web/** 下的 *.ts/*.js；\n   - backend：*.py、*.go、*.java 以及服务端目录（api/、routes/、services/、models/、controllers/、workers/、core/、database/）下的 *.ts/*.js；\n   - iac：Dockerfile*、Containerfile*、K8s YAML（apiVersion:+kind:）、*.tf、.github/workflows/*.{yml,yaml}、.gitlab-ci.yml、charts/**/templates/*.yaml；\n   - 测试文件沿用 attack_surface.is_test_path 标记（含 *.test.{ts,tsx,js,jsx}）。\n3) 绑定域与专属审查器集合映射（例如 frontend 不运行数据库迁移检查，backend 不运行 JSX 可访问性检查），仅激活命中的审查器子集。\n4) 契约变更跨域联动（expand_contract_scope）：当 changed_only 增量中包含 contract 域文件时，扫描全仓源码中引用了变更接口路径、GraphQL 操作名或共享类型符号的前后端消费方文件，自动将它们追加进 active_files 并记录联动原因。"
+        },
+        {
+          "id": "V8-01B",
+          "description": "落地全栈前置预处理与 .aegisignore 隔离（core/review/scope_router.py + core/scanners/repo_scanner.py）：\n1) 读取目标仓库根目录的 .aegisignore（支持 gitignore 风格 glob、目录前缀与注释行），在文件采集与上下文读取之前直接剔除命中路径，记入 ignored_by_policy 清单，绝不读取内容。\n2) Trojan Source 预处理：复用 core/guardrails/normalizer.py 对非二进制源码检测 Bidi 控制字符（U+202A..U+202E、U+2066..U+2069、U+200E/U+200F 等）与隐形字符，产出高危安全告警（TROJAN_SOURCE_BIDI，CWE-94/CWE-1007）并提供剥离后安全视图供后续分析。\n3) 生成文件过滤与迁移文件例外：识别含 '@generated'、'DO NOT EDIT'、'Code generated by' 或 *.pb.go / *.generated.ts / *.min.js 等生成文件并跳过普通审查，**但明确强制将所有 db_migration 域文件排除在生成文件过滤之外**（即使文件中含 '-- Generated by Prisma/Alembic' 等标记也必须送审并记入审计字段 migration_exempted_from_generated_filter=True）。\n4) 扩展 RepoInventory / RepoScanConfig：向后兼容保留现有字段语义（sources/dependencies/k8s_manifests/dockerfiles），增加可选 fullstack_inventory 或 scope_decision 字段容纳 frontend/contract/db_migration/iac 文件与忽略清单。"
+        },
+        {
+          "id": "V8-01C",
+          "description": "路由决策审计轨迹：生成不可变 ScopeRoutingDecision 数据模型（含 changed_files、file_domains、activated_reviewers、contract_triggered_consumers、ignored_files、generated_skipped_files、migration_files、routing_reasons），并在 core/audit/events.py 增加 SCOPE_ROUTING_DECISION 与 REVIEW_VERDICT_RECORDED 事件类型（兼容既有事件枚举），在门禁与图执行时落入 WORM 链。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单元测试验证：仅修改前端 .tsx 文件时只激活 frontend 审查器而不启动 DB/backend 规则；修改 openapi.yaml / shared/types/user.ts 时自动把引用该契约的后端路由与前端调用文件同时拉入审查范围。",
+        "单元测试验证：带 'DO NOT EDIT' 标记的 *.generated.ts 被过滤，而带 '-- Generated by Alembic' 的迁移 .sql 不会被过滤且自动标记为 db_migration；含 Bidi 控制字符的源码检出 TROJAN_SOURCE_BIDI；.aegisignore 匹配文件完全不被读取正文。"
+      ]
+    },
+    {
+      "step_id": "V8-02",
+      "priority": "P0",
+      "chapter": "二、后端审查维度（运行时正确性优先）",
+      "title": "后端审查纵深：CWE/OWASP 映射、并发/异步/资源泄漏、迁移五件套强制门禁与调用图影响半径",
+      "targets": [
+        "core/plugins/contracts.py",
+        "core/plugins/sdk.py",
+        "core/plugins/appsec/plugin.py",
+        "core/plugins/appsec/analyzer.py",
+        "core/plugins/appsec/multilang.py",
+        "core/plugins/database/plugin.py",
+        "core/review/migration_gate.py",
+        "core/scanners/attack_surface.py",
+        "pyproject.toml",
+        "tests/unit/test_v8_backend_dimensions.py"
+      ],
+      "tasks": [
+        {
+          "id": "V8-02A",
+          "description": "OWASP / CWE 标准化映射与修复指引：\n1) 在 core/plugins/contracts.py::ProbeFinding 末尾新增向后兼容的可选字段：cwe_ids: tuple[str, ...] = ()、owasp_category: str = ''、remediation_hint: str = ''，并同步输出到 public_view()（保持不含 evidence）。\n2) 为 AppSecPlugin.RULES、K8sPlugin.RULES 与 Database audit_schema_sources 全部规则补齐准确 CWE（如 SQLi->CWE-89, CMDi->CWE-78, Path->CWE-22, Secret->CWE-798, IDOR->CWE-639, AuthBypass->CWE-287/CWE-862, SSRF->CWE-918, Deser->CWE-502, SSTI->CWE-1336, Race->CWE-362, BlockingIO/Unawaited->CWE-833/CWE-404, ResourceLeak->CWE-772/CWE-404）与 OWASP Top 10 分类及具体修复指引。\n3) 更新 core/plugins/sdk.py::CrossStackSarifReporter，将 cwe_ids、owasp_category 与 remediation_hint 写入 SARIF rule.properties 与 result.properties（符合 SARIF v2.1.0 规范且不泄露原文）。"
+        },
+        {
+          "id": "V8-02B",
+          "description": "并发、异步缺陷与资源管理独立维度（core/plugins/appsec/analyzer.py + RULES）：\n在标准库 AST 分析器中新增确定性规则并在 AppSecProbe.collect 接入：\n1) ASYNC_BLOCKING_IO（APP-CONC-01, CWE-833）：在 ast.AsyncFunctionDef 内部直接调用已知同步阻塞操作（requests.get/post/put/delete/request、time.sleep、urllib.request.urlopen、subprocess.run/call/Popen、未包装在 asyncio.to_thread/run_in_executor 中的阻塞同步文件或 DB I/O）；\n2) UNAWAITED_COROUTINE（APP-CONC-02, CWE-252）：识别模块或跨文件内定义的 async def 函数、以及已知异步方法，在 async def 内部被调用时既未包在 await 中，也未赋给后续被 await/create_task/gather/return 的变量；\n3) RESOURCE_LEAK（APP-RES-01, CWE-404/CWE-772）：打开文件 open(...)、数据库连接 connect(...)、HTTP 客户端或锁获取未进入 with/async with 上下文管理器且同一函数路径内缺少显式 close()/release()（注意排除函数将资源对象作为返回值交由调用方管理的情况，避免误报）；\n4) 增强 CONCURRENCY_RACE（APP-RACE-01, CWE-362）：除库存扣减外，识别异步/多线程环境下共享全局变量或类状态未加锁的读写-修改竞态，以及非固定顺序嵌套多把锁的潜在死锁警告。"
+        },
+        {
+          "id": "V8-02C",
+          "description": "数据库迁移与数据变更“五件套”强制门禁（core/review/migration_gate.py）：\n1) 对 scope_router 识别出的 db_migration 域文件（.sql、Alembic/Django/Flyway/Prisma 迁移脚本）自动升级审查等级，先复用 core/plugins/database/plugin.py::audit_schema_sources() 执行静态安全审查（动态 SQL、弱哈希、PII 缺 RLS、缺少 lock_timeout 等）；\n2) 强制校验五项合并前证据（MigrationGateEvidence，可通过 PR 元数据 JSON/环境配置/迁移伴随文件或 CLI --migration-meta <path> 传入）：\n   - migration_plan（迁移说明与影响表/锁级别声明）；\n   - rollback_path（有效 DOWN 脚本 / 回滚 SQL 且非空非占位）；\n   - verification_evidence（staging 或 fixture / ShadowDbCloneRuntime 干跑验证通过证明）；\n   - owner_approval（DBA 或资产 Owner 显式审批记录，不能由提交者自批）；\n   - deployment_control（限流/锁超时/分批窗口/灰度开关配置）。\n3) 五者缺一即生成 P0 阻断级发现（DB-MIG-GATE-01..05），禁止按普通代码文件降级放行。"
+        },
+        {
+          "id": "V8-02D",
+          "description": "多语言 SAST 扩展（融合 V7.3 EXT-01）与跨文件/跨服务调用图影响半径：\n1) 在 pyproject.toml 的 [project.optional-dependencies].sast 放入可选依赖（如 tree-sitter>=0.23 等，绝不放进 dependencies）；新建 core/plugins/appsec/multilang.py，当已安装 tree-sitter 时使用 AST 解析 Go / TypeScript / Java HTTP 路由、Source->Sanitizer->Sink 污点链与 async/资源规则；未安装时使用纯标准库结构化词法/正则解析器并显式标记 analyzer_backend='stdlib_fallback'（绝不崩溃或静默零覆盖）。\n2) 在 core/scanners/attack_surface.py / core/plugins/appsec/analyzer.py 新增 CallGraphBuilder：构建跨文件函数定义->调用点->暴露路由/服务边界的反向索引；当 --changed-only 指定变更函数或文件时，计算并输出 ImpactRadius（受影响上游调用方函数、可达外部 HTTP/RPC/MQ 入口点、关联下游服务/契约），写入发现 metadata 与审查报告。"
+        }
+      ],
+      "acceptance_criteria": [
+        "所有后端发现均带 CWE-xxx、OWASP 分类与修复指引，并完整导出至 SARIF。",
+        "单测验证：async def 内调 requests.get/time.sleep 必报 ASYNC_BLOCKING_IO，调 async_helper() 忘写 await 必报 UNAWAITED_COROUTINE，open() 未用 with 且无 close() 必报 RESOURCE_LEAK；合法 asyncio.to_thread / async with / return handle 0 误报。",
+        "单测验证：含 ALTER TABLE 的迁移 PR 缺少五件套任一项（如缺 rollback_path 或 owner_approval）时门禁必阻断，五项齐全且通过静态扫描时放行。",
+        "单测验证：无 tree-sitter 环境下 multilang.py 不崩溃且可检出 TS/Go 基础漏洞，安装或 mock tree-sitter 时走 AST 路径；修改底层函数时报告准确列出跨文件受影响路由与调用方。"
+      ]
+    },
+    {
+      "step_id": "V8-03",
+      "priority": "P0",
+      "chapter": "三、前端审查维度（类型安全、运行时行为与可访问性并重）",
+      "title": "全栈前端审查器、WCAG 2.1 分级校验、Bundle 阈值门禁与跨端 OpenAPI/GraphQL 契约一致性",
+      "targets": [
+        "core/review/frontend_reviewer.py",
+        "core/review/bundle_budget.py",
+        "core/review/contract_checker.py",
+        "tests/unit/test_v8_frontend_and_contract.py"
+      ],
+      "tasks": [
+        {
+          "id": "V8-03A",
+          "description": "React / Vue 框架运行时正确性审查器（core/review/frontend_reviewer.py，纯标准库词法/作用域解析优先，有 tree-sitter-typescript/tsx 时可选增强）：\n1) React Hooks 阻断级规则（P0/P1）：\n   - FE-REACT-01 (CWE-404): useEffect 内部创建了 setInterval / setTimeout / addEventListener / .subscribe( / AbortController 但缺少 return () => ... 清理函数；\n   - FE-REACT-02 (CWE-670): 自定义 Hook（函数体内调用了 useState/useEffect/useRef/useMemo/useCallback 等）函数名未以 'use' 开头；\n   - FE-REACT-03 (CWE-670): 在 if / else / for / while / switch 条件或循环块内调用 use* Hook；\n   - FE-REACT-04 (CWE-843): JSX .map((item, index) => ...) 中把数组下标变量直接用作 key={index} / key={idx} / key={i}。\n2) Vue Composition API 规则（.vue <script setup> / .ts）：\n   - FE-VUE-01: 对 reactive(...) 对象或 defineProps() 返回值直接 ES6 解构（const { a, b } = state / props）未使用 toRefs/toRef，导致响应性丢失；\n   - FE-VUE-02: onMounted/watch 注册了定时器或全局事件监听却未在 onUnmounted/onScopeDispose 中清理。"
+        },
+        {
+          "id": "V8-03B",
+          "description": "WCAG 2.1 可访问性独立分级审查（core/review/frontend_reviewer.py）：\n1) 高严重度/可阻断（P1，交互可访问性缺陷）：\n   - FE-A11Y-01: 非语义交互元素（<div onClick=...>/<span @click=...>）缺少 role 与键盘处理（onKeyDown/onKeyUp/@keydown）；\n   - FE-A11Y-02: 交互元素缺少可访问标签（无 textContent 的 <button> 缺 aria-label/aria-labelledby；<input>/<select>/<textarea> 缺关联 <label>/aria-label/aria-labelledby）；\n   - FE-A11Y-03: ARIA 语义冲突或焦点陷阱（交互控件设置 aria-hidden='true'、非法 role 值、正值 tabIndex > 0 破坏自然 Tab 顺序）。\n2) 低严重度提示（P3，纯展示层）：如纯装饰性 <img> 缺 alt='' 或标题层级跳跃，默认不触发 P0/P1 阻断。"
+        },
+        {
+          "id": "V8-03C",
+          "description": "量化渲染性能与 Bundle 体积影响门禁（core/review/bundle_budget.py）：\n1) 明确禁止“无条件对缺失 useMemo/useCallback 刷屏告警”。\n2) 支持解析前端构建产物统计（如 Vite/Webpack/Rollup stats JSON 或对比 base_bundle_stats vs head_bundle_stats），计算每个 chunk/路由的新增 KB 数与总增量；仅当增量超过可配置阈值（如 chunk_delta_kb > 50 或 total_delta_kb > 100）时才生成性能告警并附带量化数据（+XX.X KB、受影响路由列表）。\n3) 对高置信 bundle 膨胀反模式（如全量导入 `import _ from 'lodash'`、`import moment from 'moment'`、`import * as icons from ...`）在对应路由关联后给出量化优化提示。"
+        },
+        {
+          "id": "V8-03D",
+          "description": "TypeScript 类型安全深度校验与前后端跨端契约一致性（core/review/frontend_reviewer.py + core/review/contract_checker.py）：\n1) TS 类型绕过检测（FE-TS-01/02）：检出 `: any` / `as any` / `<any>` 泛滥使用、危险双重断言 `as unknown as T`、以及在 API 响应对象上未做 schema 校验直接强转或深层非空断言 `!.`。\n2) 跨端契约漂移检测器（ContractDriftChecker）：\n   - 读取后端 OpenAPI 3.x JSON/YAML（含 FastAPI create_app().openapi() 导出）或 GraphQL SDL 与共享 Schema；\n   - 解析前端 fetch/axios/graphql 请求路径、HTTP 方法、请求体字段及对应的 TS interface/type 属性与必填性；\n   - 确定性检出四类契约漂移（CONTRACT-DRIFT-01..04）：端点路径不存在/已变更、HTTP 方法不匹配、必填请求字段前端缺失、后端 Schema 字段名/可空性/基本类型与前端 TS 类型定义不一致。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单测覆盖 React 4 类 Hooks 违规 + Vue 2 类响应式/清理违规；合法清理后的 useEffect 与带 toRefs 的解构 0 误报。",
+        "单测验证 WCAG 2.1 分级：<div onClick> 无键盘事件判 P1 可阻断；纯展示层缺 alt 仅记 P3 提示不阻断。",
+        "单测验证 Bundle 门禁：+12 KB 未超阈值时 0 告警，+85 KB 超阈值时准确产出含受影响路由与增量 KB 数的发现；缺失 useMemo 的普通组件不发噪音评论。",
+        "单测验证跨端契约检测：后端 OpenAPI 把字段 user_id 改为 account_id 或改为必填时，前端仍按旧接口定义消费的 TS 文件被精确检出 CONTRACT-DRIFT。"
+      ]
+    },
+    {
+      "step_id": "V8-04",
+      "priority": "P1",
+      "chapter": "四、Harness 架构：编排层、确定性层与模型层的职责分离",
+      "title": "并发异构审查编排、Finding Reconciler、对抗性验证器、模型层级熔断器与审查不完整降级",
+      "targets": [
+        "core/review/orchestrator.py",
+        "core/review/reconciler.py",
+        "core/review/adversarial_critic.py",
+        "core/models/circuit_breaker.py",
+        "core/models/router.py",
+        "core/agents/triage.py",
+        "apps/cli/secops_gate.py",
+        "tests/unit/test_v8_harness_orchestration.py"
+      ],
+      "tasks": [
+        {
+          "id": "V8-04A",
+          "description": "多审查器并发会话与全栈编排（core/review/orchestrator.py）：\n1) 实现 FullStackReviewHarness：严格执行标准规定的五段序列：\n   预处理（.aegisignore + Trojan Source + 生成文件过滤 + 迁移标记）\n   -> 确定性扫描（各域规则引擎 + AST/CFG/污点 + 前端规则 + 契约检查）\n   -> 上下文构建（Call Graph 影响半径 + 威胁模型 + 脱敏上下文，作为后续模型层唯一输入）\n   -> 多审查器并发语义审查（按 ScopeRoutingDecision 激活的域子集使用 ThreadPoolExecutor 并发运行各域审查器会话，每个会话仅见本域规则集与上下文）\n   -> Reconciler 合成与对抗裁决。\n2) 注意保持现有 SecOpsOrchestrator（core/orchestrator/secops_graph.py）的确定性运维图与 W07~V7 全部契约测试零破坏。"
+        },
+        {
+          "id": "V8-04B",
+          "description": "证据优先的 Finding Reconciler 与对抗性验证器（core/review/reconciler.py + adversarial_critic.py）：\n1) FindingReconciler：接收所有域确定性与语义审查器的原始发现，校验必填证据字段（file、line、rule_id、cwe_ids/standard、reason、remediation_hint），按跨审查器位置/指纹去重合并，结合确凿度与验证结果计算综合置信度并确定性生成 FinalReviewVerdict（绝不直接把自由形式 LLM 文本作为 Verdict）。\n2) AdversarialCritic：对 P0/P1 高严重度拟阻断发现执行对抗性证伪（先跑确定性反证检查：是否在已过滤死代码/测试夹具/已净化或上层鉴权/受控降级分支内；若配置了可选 LLM 适配器则调用对抗 Prompt 试图构造反例证伪；低严重度 P2/P3 默认跳过以控制延迟）。被证伪的发现打上 REFUTED_BY_ADVERSARIAL 标记并从阻断集降级/剔除，留痕供审计。"
+        },
+        {
+          "id": "V8-04C",
+          "description": "模型层级独立熔断器与严格错误分类（core/models/circuit_breaker.py + core/models/router.py）：\n1) 实现纯标准库线程安全 TierCircuitBreaker（状态机：CLOSED -> OPEN -> HALF_OPEN -> CLOSED；配置 failure_threshold、cooldown_seconds、half_open_max_calls，支持可注入 clock_fn 便于确定性单测）。\n2) 为 ComplexityAwareModelRouter 每个 ComplexityTier（LIGHT / STANDARD / FLAGSHIP）维护独立熔断器：\n   - **仅可重试错误**（ModelTimeoutError、ModelUnavailableError、以及状态码 429/503/5xx 或网络错误的 ModelCallFailedError）才计入熔断失败计数并沿 fallback_adapters 故障恢复链切换；熔断处于 OPEN 时直接短路到同层替代模型或降级层级，不再每次先等主模型超时；\n   - **不可重试错误**（认证失败 401/403、上下文溢出 ContextLengthExceeded、用户主动中止 AbortError）**严禁触发回退链且不计入误熔断**，必须直接以明确错误类别上报。"
+        },
+        {
+          "id": "V8-04D",
+          "description": "子审查器失败不静默放行与 INCOMPLETE_REVIEW 裁决（core/review/orchestrator.py + core/agents/triage.py + apps/cli/secops_gate.py）：\n1) 对任一子审查器（backend/frontend/contract/iac/db_migration）运行失败、超时或部分文件解析崩掉的情况，收集结构化 SubReviewerFailure（domain、error_category、retryable、message），**绝不能仅 continue 后把整次 PR 标为 PASS**。\n2) 若任一激活的审查器未正常完成，FinalReviewVerdict 必须将 review_completeness 设为 'INCOMPLETE_REVIEW'（可选配置 strict_completeness 决定门禁是否直接阻断，并在 Markdown/SARIF/JSON 显式标红“审查不完整”与失败域列表）。同步增强 TriageAgent 指标中对探针失败的显式 completeness 标记（不破坏既有单测返回契约）。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单测验证：全栈 PR 同时命中后端与前端时，两域审查器并发执行且各自拿到的规则集严格隔离（后端不载入 JSX/a11y 规则，前端不载入 SQL 迁移规则）。",
+        "单测验证：高危发现必须经 AdversarialCritic 验证，成功构造反例（如已被上层净化/位于不可达死代码）的 P0 误报被证伪剔除；P2/P3 跳过对抗验证以节省延迟。",
+        "单测验证：主模型连续 429/超时达到阈值后熔断器打开（OPEN），后续请求直接走替代模型；401 认证错误或上下文溢出绝不触发 fallback 链。",
+        "单测验证：人为注入一个子审查器异常时，系统最终输出 INCOMPLETE_REVIEW 而非 PASS。"
+      ]
+    },
+    {
+      "step_id": "V8-05",
+      "priority": "P1",
+      "chapter": "五、质量度量与闭环：全栈场景下的精度优先原则",
+      "title": "PR 级 Shadow Mode、分域精度指标、开发者反馈回流与规则 Probation 自动降噪闭环",
+      "targets": [
+        "core/telemetry/kpi.py",
+        "core/review/calibration.py",
+        "core/plugins/knowledge_packs.py",
+        "apps/cli/secops_gate.py",
+        "apps/api/routes/secops.py",
+        "tests/unit/test_v8_calibration_and_shadow.py"
+      ],
+      "tasks": [
+        {
+          "id": "V8-05A",
+          "description": "分代码域质量度量与精度指标扩展（core/telemetry/kpi.py）：\n1) 在 KpiRecord 增加可选字段 domain: str = '' 与 action_outcome: str = ''（'accepted' | 'dismissed' | 'false_positive' | ''，保持既有测试构造完全兼容）；\n2) 在 KpiCalculator 新增 acceptance_rate()（采纳率）、clean_pr_false_positive_rate()（干净 PR 误报率）与 by_domain_snapshot()（按 backend/frontend/contract/iac/db_migration 独立汇总指标），避免后端与前端信噪比互相掩盖；无样本继续诚实返回 None。"
+        },
+        {
+          "id": "V8-05B",
+          "description": "PR 级影子模式（apps/cli/secops_gate.py）：\n新增 CLI 参数 --shadow-mode（以及 FullStackReviewHarness 的 shadow_mode=True 开关）：\n- 完整跑通范围路由、确定性扫描、并发多审查器、Reconciler 与对抗验证，并在本地记录影子审计与假设阻断结果（shadow_would_block=True/False、shadow_findings_count）；\n- 强制不阻断流水线（exit_code 恒为 0，除非参数异常或脱敏 fail-closed）且不生成对外发表的 PR 阻断评论（仅写本地 shadow_report / 指标校准基线）。"
+        },
+        {
+          "id": "V8-05C",
+          "description": "规则校准、标注计算与 Probation 观察闭环（core/review/calibration.py）：\n1) 实现 RuleCalibrationStore（线程安全 + JSON 文件持久化）：记录开发者对每条规则命中的反馈（ACCEPTED / DISMISSED / FALSE_POSITIVE）及人工标注真值（TP / FP / FN）。\n2) 实现精确率（Precision）、召回率（Recall）与 Wilson Score 95% 置信区间计算。\n3) 实现自动 Probation 机制：当某规则累计样本 >= min_samples 且误报率超过 fpr_threshold（或连续误报次数达标）时，自动打上 status='PROBATION'；处于 PROBATION 的规则在后续审查中仅记录内部观测数据、不进入阻断裁决与对外 PR 评论，除非通过人工校准恢复为 ACTIVE；支持同步将抑制策略导出/绑定到 KnowledgePackRegistry。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单测验证：--shadow-mode 遇到 P0 漏洞时完整产出扫描与校准基线但 exit_code == 0 且标记 SHADOW_MODE_OBSERVED。",
+        "单测验证：KpiCalculator.by_domain_snapshot() 准确区分前端误报率飙升与后端高精度，不互相摊平。",
+        "单测验证：模拟开发者连续标记某条规则为 FALSE_POSITIVE 后，该规则自动转为 PROBATION，后续同类扫描命中被自动抑制外发评论并保留在内部观测记录。"
+      ]
+    },
+    {
+      "step_id": "V8-06",
+      "priority": "P1",
+      "chapter": "六、安全、隐私与治理：全栈审查系统的底线",
+      "title": "上下文网关 Fail-Closed 硬守卫、本地数据驻留验证与不可篡改路由/裁决审计轨迹",
+      "targets": [
+        "core/review/context_guard.py",
+        "core/audit/worm.py",
+        "core/plugins/knowledge_packs.py",
+        "apps/cli/secops_gate.py",
+        "tests/unit/test_v8_privacy_and_routing_audit.py"
+      ],
+      "tasks": [
+        {
+          "id": "V8-06A",
+          "description": "模型上下文出域前 Fail-Closed 守卫（core/review/context_guard.py）：\n1) 为所有语义审查 Agent / AdversarialCritic 提供统一 ContextAccessGuard：读取代码片段、调用图与契约摘要时先核查 .aegisignore（违规路径抛 ContextAccessDeniedError），再经 AgentGuardrailClient 执行 PII/密钥识别脱敏与 Prompt 注入检测。\n2) 严格贯彻失败关闭（Fail-Closed）：若脱敏层不可用、映射表持久化失败或抛出任何异常，ContextAccessGuard 必须拒绝返回明文上下文并中止该次模型请求，绝不允许以明文放行。"
+        },
+        {
+          "id": "V8-06B",
+          "description": "路由判定与门禁裁决的不可篡改审计轨迹：\n1) 将 V8-01 的 ScopeRoutingDecision、V8-02 的 MigrationGateEvidence 判定、V8-04 的 AdversarialCritic 证伪记录与熔断切换、V8-05 的 Rule Probation 状态变更及人工覆盖全部接入 core/audit/worm.py::LocalArchiveSink / AuditArchivePort（支持 SHA-256 链校验，可离线复盘“为什么某 PR 未触发迁移门禁”）。\n2) 在 ReplayManifest（core/plugins/knowledge_packs.py）补充 scope_routing_digest，确保每次审查可追溯、可重放。"
+        }
+      ],
+      "acceptance_criteria": [
+        "单测验证：模拟网关脱敏层抛出异常或被置不可用时，模型调用前置守卫严格拒绝请求（不触发模型适配器），实现 100% Fail-Closed。",
+        "单测验证：WORM 审计链完整包含 SCOPE_ROUTING_DECISION、MIGRATION_GATE_EVALUATED、REVIEW_VERDICT_RECORDED 与人工覆盖记录，verify() 验签通过且篡改任一条记录即被检出。"
+      ]
+    },
+    {
+      "step_id": "V8-07",
+      "priority": "P2",
+      "chapter": "全量验证与六条判定线就绪报告",
+      "title": "全栈企业级端到端靶场验证、不变量/零依赖冒烟回归与 V8.0 就绪评估报告",
+      "targets": [
+        "tests/unit/test_v8_e2e_fullstack_review_harness.py",
+        "docs/eval/v8.0-fullstack-readiness-report.md"
+      ],
+      "tasks": [
+        {
+          "id": "V8-07A",
+          "description": "构建全栈合成 PR 端到端测试（tests/unit/test_v8_e2e_fullstack_review_harness.py）：\n在一个临时合成全栈仓库中同时包含：\n- .aegisignore 保护的敏感目录；\n- 后端 Python/TS 路由（含 SQLi、async def 内 requests.get、未 await 协程、未关闭句柄、跨文件调用链）；\n- database/migrations/*.sql 迁移脚本（分别测试缺五件套阻断 vs 齐全放行、以及带 Generated 注释仍不被过滤）；\n- openapi.yaml 契约变更触发前后端消费方联动与 ContractDrift 检出；\n- 前端 .tsx/.vue 组件（React Hooks 违规、WCAG 2.1 交互缺陷、TS as any、Bundle 超阈值对比）；\n- 含 Bidi Trojan Source 文件与 @generated 文件。\n验证：1）六条判定线全部闭环通过；2）影子模式与 Probation 回流正常；3）子审查器注入故障时标为 INCOMPLETE_REVIEW；4）所有产物与审计链零明文泄漏且哈希验签通过。"
+        },
+        {
+          "id": "V8-07B",
+          "description": "严格串行执行全套验证门禁并输出实测报告（docs/eval/v8.0-fullstack-readiness-report.md）：\n1) .venv/Scripts/python.exe scripts/verify_invariants.py --check --json\n2) .venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json\n3) 仓库外临时空 venv `pip install --no-deps .` + 零依赖 5 项冒烟 + fullstack review stdlib-only 冒烟（测完删除临时 venv 与 build/）\n4) .venv/Scripts/python.exe -m pytest tests/unit -o addopts=\"\" -q -p no:cacheprovider（严格串行）\n5) powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1\n6) git diff --name-only docs/w12（必须为空）。\n在 docs/eval/v8.0-fullstack-readiness-report.md 中逐条对照《企业级全栈代码审查 Agent / Harness 建设标准》六大章节与六条判定线记录实测数据，诚实标注任何依赖可选外部包或 Live LLM 的环境边界。"
+        }
+      ],
+      "acceptance_criteria": [
+        "六条判定线在端到端测试中 6/6 验证成立。",
+        "verify_invariants --check / --self-test、零依赖 venv 冒烟、全量 tests/unit、ci_check.ps1 全部 0 failed / exit 0。",
+        "docs/w12/ 零改动，pyproject.toml [project.dependencies] == []。"
+      ]
+    }
+  ],
+  "six_decision_lines_verification": [
+    {
+      "line_id": "LINE-1",
+      "criterion": "范围路由是否先于审查发生，而非把全部规则无差别灌给模型",
+      "verified_by": ["V8-01", "V8-04A"]
+    },
+    {
+      "line_id": "LINE-2",
+      "criterion": "后端审查是否以安全、并发、迁移、契约为硬边界，确定性检查是否跑在模型判断之前",
+      "verified_by": ["V8-02", "V8-04A"]
+    },
+    {
+      "line_id": "LINE-3",
+      "criterion": "前端审查是否覆盖框架正确性、可访问性与跨端契约一致性，而非停留在风格层",
+      "verified_by": ["V8-03"]
+    },
+    {
+      "line_id": "LINE-4",
+      "criterion": "编排层是否具备并发审查、熔断降级和失败分类能力，子审查器故障不被静默吞掉",
+      "verified_by": ["V8-04"]
+    },
+    {
+      "line_id": "LINE-5",
+      "criterion": "质量度量是否按代码域分别追踪精度与采纳率，影子模式是否作为上线前置步骤",
+      "verified_by": ["V8-05"]
+    },
+    {
+      "line_id": "LINE-6",
+      "criterion": "数据是否不离开企业边界、敏感信息是否在出域前处理、审计是否不可篡改",
+      "verified_by": ["V8-01B", "V8-01C", "V8-06"]
+    }
+  ],
+  "definition_of_done": [
+    "V8-01 ~ V8-07 全部目标模块、单元测试与端到端测试落地且全绿通过。",
+    "pyproject.toml [project.dependencies] 仍为 []，核心护栏与全栈代码审查引擎可在零第三方依赖下独立运行（tree-sitter 等仅在可选 extra [sast] 中增强）。",
+    "docs/w12/ 零改动，/v1/secops/plugins 四域契约与 docs/w12/openapi.json 保持完全兼容。",
+    "六条判定线与五项不变量/六项不变量全部实测通过，并产出诚实就绪报告 docs/eval/v8.0-fullstack-readiness-report.md。"
+  ]
+}

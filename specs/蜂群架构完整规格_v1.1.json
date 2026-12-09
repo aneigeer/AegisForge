@@ -1,0 +1,3100 @@
+{
+  "文档信息": {
+    "spec_id": "dbguardian.swarm.architecture",
+    "名称": "DBGuaredian 蜂群架构完整规格",
+    "版本": "1.1.0",
+    "状态": "v1.1 评审修正与详细补充版（对齐既有代码基线，含 P0/P1 风险纠偏）",
+    "日期": "2026-12-07",
+    "适用项目": "DBGuaredian",
+    "目标读者": [
+      "架构 AI",
+      "后端 AI",
+      "前端 AI",
+      "安全评审 AI",
+      "产品 AI"
+    ],
+    "一句话目标": "把 DBGuaredian 从单任务串行诊断工具升级为默认蜂群可视化、7×24 常驻巡检与受控修复的 AI 运维团队。",
+    "配套文档": [
+      "runs/security-remediation-2026-12-07.md",
+      "docs/security/mfa.md",
+      "docs/security/test-data-isolation.md",
+      "docs/security/identity-and-policy.md",
+      "docs/adr/ADR-0006-audit-integrity-and-worm.md",
+      "core/security/roles.py",
+      "core/security/policy.py",
+      "core/approval/service.py",
+      "core/gateway/tool_gateway.py",
+      "core/execution/dispatch_queue.py",
+      "core/verification/compensation.py",
+      "core/tasks/state_machine.py"
+    ],
+    "基线版本": "1.0.0 (specs/蜂群架构完整规格_v1.json)",
+    "代码基线": "b22b961 + 2026-12-07 安全整改工作区（migrations 001..019）"
+  },
+  "使用说明": {
+    "用途": "作为蜂群改造的唯一架构基线，交给其他 AI 做补充、评审或代码生成。",
+    "阅读顺序": [
+      "零_对标Antigravity",
+      "一_目标与非目标",
+      "二_现状评估",
+      "三_总体架构",
+      "四_默认蜂群拓扑",
+      "五_运行时模型",
+      "六_数据模型",
+      "七_API契约",
+      "八_可视化规格",
+      "九_自治与安全",
+      "十_7x24闭环",
+      "十一_可观测性",
+      "十二_多租户与商业化",
+      "十三_实施阶段",
+      "十四_验收标准",
+      "十五_与现有代码映射",
+      "十六_待决策问题",
+      "十七_给其他AI的补充指令",
+      "十八_v1评审缺陷与架构纠偏",
+      "十九_性能与容量规划",
+      "二十_变更说明与门禁影响"
+    ],
+    "给其他AI的规则": [
+      "不得删除或弱化审计、审批、只读优先、租户隔离、Kill Switch、确定性内层循环这些不变量。",
+      "新增内容放入对应的 待补充 或 扩展 字段，不要直接改写既有字段含义。",
+      "输出请使用 JSON Patch 或完整 JSON，并附变更理由、风险、影响的验收项。",
+      "优先完成 P0/P1；不要为未决策项提前写死实现。",
+      "涉及数据库写操作、权限模型、多租户隔离的改动必须单独列出风险。",
+      "所有时间字段使用 UTC ISO 8601，所有 ID 使用不可猜测的随机串。"
+    ],
+    "字段约定": {
+      "必填": "没有标注 可选 的字段均视为必填",
+      "可选": "标注 可选 的字段可以缺省",
+      "待补充": "供其他 AI 填写的空白区",
+      "待决策": "需要产品/架构负责人拍板，不得默认为已定"
+    }
+  },
+  "零_对标Antigravity": {
+    "借鉴什么": [
+      "Agent Manager：把多个 Agent 当作可观察、可干预的执行单元，而不是隐藏的后台任务。",
+      "轨迹可视化：实时展示 Agent 在做什么、调用什么工具、产出什么证据。",
+      "人工接管：任何时刻可以暂停、接管、终止，而不是只能等结束。",
+      "产物为中心：诊断结论、补丁、验证结果都是可查看的 artifact。"
+    ],
+    "不照搬什么": [
+      "不做通用 IDE/浏览器控制，DBGuaredian 聚焦数据库与基础设施运维。",
+      "不做自由聊天式 Agent 编排，外层蜂群必须有 DAG 与预算。",
+      "不追求“全自动无人”，v1 坚持高风险审批。"
+    ],
+    "DBGuaredian的差异": [
+      "以 Mission/Run 为单位，而不是以一次对话为单位。",
+      "以证据链与 WORM 审计为一级公民。",
+      "以 7×24 巡检与受控修复为默认工作方式。",
+      "以多租户隔离与配额为产品基础。"
+    ],
+    "可视化对标": [
+      "默认画布 = Agent Manager + 实时轨迹 + 干预面板。",
+      "每个 Agent 节点可展开为一次可回放的执行轨迹。",
+      "审批与 Kill Switch 在画布一级可见，不藏在二级菜单。"
+    ]
+  },
+  "一_目标与非目标": {
+    "核心目标": [
+      "默认界面就是蜂群画布，而不是任务列表或聊天窗口。",
+      "一个 Mission 能按资产/域并行拉起多个子 Agent，并在画布上实时显示。",
+      "系统 7×24 常驻运行：巡检、发现、诊断、审查、修复、验证、沉淀。",
+      "支持一人公司模式：一个人管理一支 AI 运维团队，只看异常、审批和报告。",
+      "低风险自动修复，高风险必须人工审批；所有动作可审计、可回放、可终止。",
+      "多租户隔离、预算控制、Kill Switch 和爆炸半径限制默认开启。"
+    ],
+    "非目标": [
+      "v1 不做无审批的生产写操作全自动。",
+      "v1 不替换现有确定性 StateGraph，而是把它作为每个 Agent 的内部执行计划。",
+      "v1 不做通用聊天群或开放域 Agent 社交。",
+      "v1 不承诺零人工；目标是把人工压缩到审批与异常处理。",
+      "v1 不引入新的外部消息中间件作为硬依赖；Redis 仅作为可选加速。"
+    ],
+    "成功定义": [
+      "新用户首次打开系统，看到的是健康的常驻蜂群，而不是空白页。",
+      "一个巡检 Mission 在 1 分钟内并行拉起至少 4 个专家 Agent。",
+      "任一 Worker 崩溃后，其任务在租约过期后被自动重派。",
+      "一次低风险故障从发现到验证完成，全过程可在画布回放。",
+      "高风险修复在审批前不产生任何生产写操作。"
+    ]
+  },
+  "二_现状评估": {
+    "已有资产": [
+      {
+        "模块": "core/orchestrator/state_graph.py",
+        "能力": "确定性状态机、步数/分支/自愈预算、HITL 挂起与恢复、节点跃迁审计",
+        "蜂群改造用法": "保留为每个 Agent 的内部执行计划与回放基础"
+      },
+      {
+        "模块": "core/agents/supervisor.py",
+        "能力": "总控/规划、串行派单、跨栈预算",
+        "蜂群改造用法": "演进为 SwarmOrchestrator 的规划与派单核心"
+      },
+      {
+        "模块": "core/agents/specialists/*",
+        "能力": "DB/K8s/Host/AppSec 领域专家",
+        "蜂群改造用法": "注册为临时专家 Agent 角色"
+      },
+      {
+        "模块": "core/agent/loop.py",
+        "能力": "单 Agent Plan-Act-Observe、预算、轨迹、停止原因",
+        "蜂群改造用法": "作为 AgentRuntime 的内层循环"
+      },
+      {
+        "模块": "workers/queue.py、workers/heartbeat.py、workers/runner.py",
+        "能力": "队列、租约、心跳、Worker 执行",
+        "蜂群改造用法": "扩展为 AgentInstance 租约与重派"
+      },
+      {
+        "模块": "core/tasks、core/approvals、core/audit、security_events",
+        "能力": "任务/步骤/审批/审计/哈希链",
+        "蜂群改造用法": "复用为蜂群任务、审批门、事件源"
+      },
+      {
+        "模块": "apps/web/index.html",
+        "能力": "静态控制台",
+        "蜂群改造用法": "替换默认入口为 Swarm Canvas，保留旧控制台为次级页面"
+      }
+    ],
+    "主要差距": [
+      {
+        "维度": "触发方式",
+        "现状": "API 请求或队列任务触发",
+        "目标": "MissionScheduler 支持 cron、SLO、告警、CI、手工"
+      },
+      {
+        "维度": "拓扑",
+        "现状": "固定图、专家串行",
+        "目标": "动态 DAG、按域并行 spawn/retire"
+      },
+      {
+        "维度": "共享状态",
+        "现状": "单一 SecOpsState",
+        "目标": "Blackboard + 每 Agent 独立上下文"
+      },
+      {
+        "维度": "通信",
+        "现状": "节点 patch 与事件",
+        "目标": "MessageBus + 关联 ID + 可回放"
+      },
+      {
+        "维度": "可视化",
+        "现状": "静态 HTML、任务列表",
+        "目标": "实时蜂群画布、时间线、回放、干预"
+      },
+      {
+        "维度": "自治",
+        "现状": "单次任务、人工触发",
+        "目标": "7×24 巡检与受控修复闭环"
+      },
+      {
+        "维度": "安全边界",
+        "现状": "审批、预算、WORM",
+        "目标": "自治等级、爆炸半径、Kill Switch、变更窗口"
+      },
+      {
+        "维度": "多租户",
+        "现状": "租户字段与隔离基础",
+        "目标": "配额、公平调度、计费、客户门户"
+      }
+    ],
+    "改造原则": [
+      "外层蜂群、内层确定性：蜂群负责拆分与协作，StateGraph 负责单个 Agent 的可回放执行。",
+      "只读优先：所有专家默认只读；写操作只能由 Fixer 在审批后执行。",
+      "事件溯源：画布、回放、审计都从 append-only 事件重建。",
+      "有界自治：任何 Agent 都有预算、租约、并发、爆炸半径和超时。",
+      "默认可视：没有 Mission 时也显示常驻蜂群与健康状态。",
+      "可终止：Kill Switch 必须能停止 spawn 与所有执行中的写操作。"
+    ]
+  },
+  "三_总体架构": {
+    "分层": [
+      {
+        "层": "L0 体验层",
+        "组件": [
+          "Swarm Canvas",
+          "Mission Bar",
+          "Timeline",
+          "Inspector",
+          "Approval Drawer",
+          "Kill Switch"
+        ]
+      },
+      {
+        "层": "L1 控制面",
+        "组件": [
+          "MissionScheduler",
+          "SwarmOrchestrator",
+          "PolicyEngine",
+          "BudgetManager",
+          "ApprovalGate",
+          "KillSwitch"
+        ]
+      },
+      {
+        "层": "L2 运行时",
+        "组件": [
+          "AgentRegistry",
+          "AgentRuntime",
+          "Blackboard",
+          "MessageBus",
+          "LeaseManager",
+          "SwarmProjector"
+        ]
+      },
+      {
+        "层": "L3 执行层",
+        "组件": [
+          "ToolGateway",
+          "Sandbox",
+          "DB/K8s/Host/AppSec Adapters",
+          "Verifier"
+        ]
+      },
+      {
+        "层": "L4 数据与审计",
+        "组件": [
+          "MySQL 控制库",
+          "WORM 归档",
+          "Evidence Store",
+          "Knowledge/Strategy Store"
+        ]
+      },
+      {
+        "层": "L5 外部系统",
+        "组件": [
+          "MySQL/PostgreSQL",
+          "Kubernetes",
+          "Host",
+          "SIEM/告警",
+          "CI/CD",
+          "通知渠道"
+        ]
+      }
+    ],
+    "核心组件职责": [
+      {
+        "组件": "MissionScheduler",
+        "职责": "按 cron、SLO、告警、CI、手工触发创建 Run；做去重、限流、租户配额。",
+        "不负责": "具体诊断与修复"
+      },
+      {
+        "组件": "SwarmOrchestrator",
+        "职责": "把 Mission 拆成 DAG，spawn 子 Agent，派单，收敛结果，控制预算。",
+        "不负责": "直接执行生产写操作"
+      },
+      {
+        "组件": "AgentRegistry",
+        "职责": "角色、能力、工具白名单、模型、并发上限、版本。",
+        "不负责": "运行时状态"
+      },
+      {
+        "组件": "AgentRuntime",
+        "职责": "执行单个 Agent 的内层 Plan-Act-Observe，维护上下文与轨迹。",
+        "不负责": "跨 Agent 调度"
+      },
+      {
+        "组件": "Blackboard",
+        "职责": "共享事实、假设、证据、结论、待办；乐观并发控制。",
+        "不负责": "长文本记忆"
+      },
+      {
+        "组件": "MessageBus",
+        "职责": "Agent 间派单/汇报/质疑/交接；至少一次投递；关联 ID。",
+        "不负责": "业务状态"
+      },
+      {
+        "组件": "LeaseManager",
+        "职责": "Agent 实例租约、心跳、过期重派、Worker 隔离。",
+        "不负责": "任务优先级"
+      },
+      {
+        "组件": "PolicyEngine",
+        "职责": "自治等级、允许/禁止动作、爆炸半径、变更窗口、审批要求。",
+        "不负责": "执行工具"
+      },
+      {
+        "组件": "BudgetManager",
+        "职责": "每次 Run/Agent 的 token、成本、工具调用、时长、并发预算。",
+        "不负责": "模型路由"
+      },
+      {
+        "组件": "ApprovalGate",
+        "职责": "高风险动作的审批单、签名令牌、超时、双人复核。",
+        "不负责": "判断技术方案"
+      },
+      {
+        "组件": "SwarmProjector",
+        "职责": "把事件投影成图快照，提供 SSE 增量与回放。",
+        "不负责": "业务决策"
+      },
+      {
+        "组件": "KillSwitch",
+        "职责": "停止新 spawn、取消执行、冻结写操作、保留审计。",
+        "不负责": "回滚已执行变更"
+      }
+    ],
+    "关键数据流": [
+      "MissionScheduler -> Run -> Orchestrator -> AgentInstance -> ToolGateway -> External System",
+      "AgentInstance -> MessageBus -> Blackboard -> SwarmProjector -> SSE -> Canvas",
+      "所有状态变化 -> swarm_events / security_events -> WORM",
+      "ApprovalGate -> signed token -> Fixer -> Verifier -> Reporter"
+    ],
+    "部署形态": {
+      "api": "FastAPI，控制面与查询/SSE，不执行长任务",
+      "swarmd": "常驻 Python 进程，MissionScheduler + Orchestrator + LeaseManager",
+      "worker": "可水平扩展的 AgentRuntime 执行器，领取 AgentInstance 租约",
+      "mysql": "控制库，任务/消息/黑板/事件/审批",
+      "redis": "可选，仅用于消息加速与分布式锁；不作为唯一真相源",
+      "web": "React/React Flow 画布，构建后由 FastAPI 静态托管"
+    },
+    "扩展": {
+      "双网隔离与Worker拆分": {
+        "纠偏原因": "v1 将 AgentRuntime(调 LLM) 与工具执行(连目标库)合为单一 worker，会打破 docker-compose.yml 与 017_p6_readonly_tool_dispatch.sql 已建立的 model_net/lab_net 零信任隔离边界。",
+        "推理Worker_reasoning_worker": {
+          "网络": [
+            "control_net",
+            "model_net"
+          ],
+          "禁止网络": [
+            "lab_net",
+            "prod_target_net"
+          ],
+          "职责": "运行 AgentRuntime / Orchestrator / Triage / Critic / Reporter / Librarian，仅访问控制库 dg_system 与模型网关。",
+          "只读取数方式": "通过 core/execution/dispatch_queue.py (readonly_tool_requests / readonly_tool_responses) 异步派发，不持有任何目标库 DSN。"
+        },
+        "执行Worker_execution_worker": {
+          "网络": [
+            "control_net",
+            "lab_net(或受控目标网络)"
+          ],
+          "禁止网络": [
+            "model_net"
+          ],
+          "环境变量硬约束": "DG_MODEL_PROVIDER=disabled",
+          "职责": "运行 WorkerReadonlyDispatcher 消费只读请求，以及 ToolGateway + FIXER 消费经签名信封与一次性审批的 R2 写入。"
+        }
+      },
+      "swarmd高可用选主": {
+        "纠偏原因": "v1 的 swarmd 若单实例则单点故障，若多副本无选主则重复触发 cron Mission 与重复租约重派。",
+        "机制": "基于 dg_system.swarm_scheduler_leases 行锁/租约实现 Active-Passive 选主（lease_ttl_s=15, renew_interval_s=5），仅 Leader 执行 MissionScheduler 与 LeaseSweeper；切换窗口 < 15s。"
+      },
+      "L0规则探针与Run分离": {
+        "纠偏原因": "每 1 分钟巡检即创建 Run 并唤醒 LLM 会造成垃圾 Run 淹没画布与 Token 账单爆炸。",
+        "机制": "高频巡检先由无 LLM 的 SentinelWatchProbe 执行（仅更新 swarm_resident_status 与 Prometheus 指标），仅在越限/异常且通过去重窗口后才创建 swarm_runs。"
+      }
+    }
+  },
+  "四_默认蜂群拓扑": {
+    "拓扑风格": "分层 + 中心辐射：Orchestrator 居中，常驻角色围绕，专家按域分支，Critic/Verifier 交叉复核。",
+    "常驻角色": [
+      {
+        "id": "SENTINEL",
+        "名称": "哨兵",
+        "类型": "常驻",
+        "职责": [
+          "按计划巡检指标/日志/告警",
+          "检测 SLO 越限与异常",
+          "生成或合并 Incident",
+          "去重与抑制告警风暴"
+        ],
+        "输入": [
+          "metrics",
+          "logs",
+          "alerts",
+          "slo_state",
+          "asset_inventory"
+        ],
+        "输出": [
+          "incident",
+          "severity_hint",
+          "evidence_refs"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "metrics.query",
+            "logs.query",
+            "alerts.read"
+          ],
+          "禁止": [
+            "任何写操作"
+          ]
+        },
+        "模型建议": "规则/小模型优先，异常解释可用中模型",
+        "并发": {
+          "每租户": 1,
+          "全局": 4
+        },
+        "失败策略": "退化为定时规则巡检；连续失败升级给人",
+        "关键指标": [
+          "detection_latency_s",
+          "false_positive_rate",
+          "incidents_open"
+        ]
+      },
+      {
+        "id": "ORCHESTRATOR",
+        "名称": "主控",
+        "类型": "常驻",
+        "职责": [
+          "拆解 Mission",
+          "spawn/retire 子 Agent",
+          "派单与收敛",
+          "预算与优先级",
+          "触发审批"
+        ],
+        "输入": [
+          "mission",
+          "triage_result",
+          "blackboard",
+          "policy",
+          "budget"
+        ],
+        "输出": [
+          "execution_plan",
+          "assignments",
+          "final_summary"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "swarm.spawn",
+            "swarm.assign",
+            "blackboard.read",
+            "approval.request"
+          ],
+          "禁止": [
+            "生产写工具"
+          ]
+        },
+        "模型建议": "强推理模型，温度 0，结构化输出",
+        "并发": {
+          "每租户": 1,
+          "全局": 8
+        },
+        "失败策略": " Orchestrator 失联时由 LeaseManager 暂停新任务并升级",
+        "关键指标": [
+          "plan_latency_s",
+          "fanout",
+          "budget_utilization",
+          "run_success_rate"
+        ]
+      },
+      {
+        "id": "TRIAGE",
+        "名称": "分诊",
+        "类型": "常驻",
+        "职责": [
+          "定级",
+          "去重",
+          "误报过滤",
+          "选择领域与资产",
+          "建议自治等级"
+        ],
+        "输入": [
+          "incident",
+          "asset_context",
+          "historical_cases"
+        ],
+        "输出": [
+          "triage_ticket",
+          "domain_hints",
+          "priority"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "knowledge.read",
+            "history.read"
+          ],
+          "禁止": [
+            "写操作"
+          ]
+        },
+        "模型建议": "中模型 + 规则，输出 JSON",
+        "并发": {
+          "每租户": 2,
+          "全局": 8
+        },
+        "失败策略": "无法定级时按最高风险进入人工",
+        "关键指标": [
+          "triage_latency_s",
+          "misclassification_rate"
+        ]
+      },
+      {
+        "id": "CRITIC",
+        "名称": "审查",
+        "类型": "常驻",
+        "职责": [
+          "质疑假设",
+          "检查证据充分性",
+          "否决危险方案",
+          "触发自愈轮次"
+        ],
+        "输入": [
+          "proposal",
+          "evidence",
+          "policy",
+          "blast_radius"
+        ],
+        "输出": [
+          "verdict",
+          "challenge_list",
+          "required_evidence"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "evidence.read",
+            "policy.read"
+          ],
+          "禁止": [
+            "执行"
+          ]
+        },
+        "模型建议": "强推理模型，独立于专家模型",
+        "并发": {
+          "每租户": 2,
+          "全局": 8
+        },
+        "失败策略": "无法判断时默认拒绝并转人工",
+        "关键指标": [
+          "reject_rate",
+          "escaped_defect_rate"
+        ]
+      },
+      {
+        "id": "REPORTER",
+        "名称": "报告",
+        "类型": "常驻",
+        "职责": [
+          "生成事件报告",
+          "日报/周报",
+          "客户摘要",
+          "审计摘要"
+        ],
+        "输入": [
+          "run_summary",
+          "evidence",
+          "metrics"
+        ],
+        "输出": [
+          "report",
+          "digest"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "report.write",
+            "notification.send"
+          ],
+          "禁止": [
+            "生产写"
+          ]
+        },
+        "模型建议": "中模型，模板优先",
+        "并发": {
+          "每租户": 1,
+          "全局": 4
+        },
+        "失败策略": "模板兜底，不阻塞主流程",
+        "关键指标": [
+          "report_latency_s",
+          "delivery_success_rate"
+        ]
+      },
+      {
+        "id": "LIBRARIAN",
+        "名称": "记忆",
+        "类型": "常驻",
+        "职责": [
+          "沉淀案例",
+          "维护知识条目",
+          "更新策略候选",
+          "检索相似历史"
+        ],
+        "输入": [
+          "run_summary",
+          "verdict",
+          "outcome"
+        ],
+        "输出": [
+          "knowledge_entry",
+          "strategy_candidate"
+        ],
+        "工具权限": {
+          "默认": "读写知识库",
+          "允许": [
+            "knowledge.write",
+            "strategy.write"
+          ],
+          "禁止": [
+            "生产写"
+          ]
+        },
+        "模型建议": "中模型 + 去重规则",
+        "并发": {
+          "每租户": 1,
+          "全局": 4
+        },
+        "失败策略": "异步失败不影响主流程，进入重试队列",
+        "关键指标": [
+          "knowledge_reuse_rate",
+          "strategy_accept_rate"
+        ]
+      }
+    ],
+    "临时角色": [
+      {
+        "id": "DB_SPECIALIST",
+        "名称": "数据库专家",
+        "类型": "临时",
+        "域": "database",
+        "职责": [
+          "慢查询/锁/复制/容量诊断",
+          "提出只读验证步骤",
+          "生成修复提案"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "mysql.explain",
+            "mysql.show_status",
+            "mysql.slow_log",
+            "pg.stat"
+          ],
+          "禁止": [
+            "DDL/DML"
+          ]
+        },
+        "模型建议": "领域强模型",
+        "并发": {
+          "每租户": 4,
+          "全局": 16
+        },
+        "失败策略": "超时/预算耗尽 -> 返回部分证据并标记 UNKNOWN",
+        "关键指标": [
+          "diagnosis_confidence",
+          "tool_calls",
+          "token_cost"
+        ]
+      },
+      {
+        "id": "K8S_SPECIALIST",
+        "名称": "Kubernetes 专家",
+        "类型": "临时",
+        "域": "k8s",
+        "职责": [
+          "Pod/节点/事件/资源诊断",
+          "Manifest 审计",
+          "提出回滚/限流方案"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "k8s.get",
+            "k8s.describe",
+            "k8s.logs",
+            "k8s.events"
+          ],
+          "禁止": [
+            "k8s.apply/delete"
+          ]
+        },
+        "模型建议": "领域强模型",
+        "并发": {
+          "每租户": 4,
+          "全局": 16
+        },
+        "失败策略": "同上",
+        "关键指标": [
+          "diagnosis_confidence",
+          "tool_calls",
+          "token_cost"
+        ]
+      },
+      {
+        "id": "HOST_SPECIALIST",
+        "名称": "主机专家",
+        "类型": "临时",
+        "域": "host",
+        "职责": [
+          "CPU/内存/磁盘/网络诊断",
+          "内核与系统日志",
+          "基线对比"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "host.metrics",
+            "host.logs",
+            "host.baseline"
+          ],
+          "禁止": [
+            "shell.write"
+          ]
+        },
+        "模型建议": "领域强模型",
+        "并发": {
+          "每租户": 4,
+          "全局": 16
+        },
+        "失败策略": "同上",
+        "关键指标": [
+          "diagnosis_confidence",
+          "tool_calls",
+          "token_cost"
+        ]
+      },
+      {
+        "id": "APPSEC_SPECIALIST",
+        "名称": "应用安全专家",
+        "类型": "临时",
+        "域": "appsec",
+        "职责": [
+          "SAST/SCA 结果解读",
+          "代码路径与依赖分析",
+          "补丁建议"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "sast.read",
+            "sca.read",
+            "repo.read"
+          ],
+          "禁止": [
+            "push/merge"
+          ]
+        },
+        "模型建议": "领域强模型",
+        "并发": {
+          "每租户": 4,
+          "全局": 16
+        },
+        "失败策略": "同上",
+        "关键指标": [
+          "diagnosis_confidence",
+          "tool_calls",
+          "token_cost"
+        ]
+      },
+      {
+        "id": "FIXER",
+        "名称": "修复",
+        "类型": "临时",
+        "域": "cross",
+        "职责": [
+          "按批准方案执行最小变更",
+          "记录变更前后证据",
+          "触发回滚准备"
+        ],
+        "工具权限": {
+          "默认": "禁止",
+          "允许": [
+            "仅审批令牌授权的单个写工具"
+          ],
+          "禁止": [
+            "未授权写",
+            "批量DDL",
+            "跨租户"
+          ]
+        },
+        "模型建议": "执行型模型，温度 0，严格结构化",
+        "并发": {
+          "每租户": 1,
+          "全局": 4
+        },
+        "失败策略": "任何异常立即停止并触发 Verifier/回滚",
+        "关键指标": [
+          "change_success_rate",
+          "rollback_rate",
+          "blast_radius_actual"
+        ]
+      },
+      {
+        "id": "VERIFIER",
+        "名称": "验证",
+        "类型": "临时",
+        "域": "cross",
+        "职责": [
+          "独立验证修复效果",
+          "对比前后指标",
+          "确认无副作用",
+          "给出 PASS/FAIL"
+        ],
+        "工具权限": {
+          "默认": "只读",
+          "允许": [
+            "metrics.query",
+            "logs.query",
+            "db.read",
+            "k8s.get"
+          ],
+          "禁止": [
+            "写操作"
+          ]
+        },
+        "模型建议": "独立模型/规则优先",
+        "并发": {
+          "每租户": 2,
+          "全局": 8
+        },
+        "失败策略": "无法验证即 FAIL，不允许默认通过",
+        "关键指标": [
+          "verification_pass_rate",
+          "false_pass_rate"
+        ]
+      }
+    ],
+    "默认边": [
+      {
+        "from": "SENTINEL",
+        "to": "TRIAGE",
+        "type": "incident",
+        "条件": "检测到异常或 SLO 越限",
+        "载荷": "incident_id, severity_hint, evidence_refs"
+      },
+      {
+        "from": "TRIAGE",
+        "to": "ORCHESTRATOR",
+        "type": "triage_result",
+        "条件": "完成定级/去重",
+        "载荷": "ticket, domains, priority, autonomy_hint"
+      },
+      {
+        "from": "ORCHESTRATOR",
+        "to": "SPECIALIST_*",
+        "type": "assign",
+        "条件": "按域/资产拆分",
+        "载荷": "agent_task, scope, budget, deadline"
+      },
+      {
+        "from": "SPECIALIST_*",
+        "to": "CRITIC",
+        "type": "proposal",
+        "条件": "形成诊断/方案",
+        "载荷": "proposal, evidence, confidence"
+      },
+      {
+        "from": "CRITIC",
+        "to": "ORCHESTRATOR",
+        "type": "verdict",
+        "条件": "审查完成",
+        "载荷": "verdict, challenges, required_evidence"
+      },
+      {
+        "from": "ORCHESTRATOR",
+        "to": "FIXER",
+        "type": "execute",
+        "条件": "低风险且策略允许，或审批通过",
+        "载荷": "approved_plan, approval_token, blast_radius"
+      },
+      {
+        "from": "FIXER",
+        "to": "VERIFIER",
+        "type": "verify_request",
+        "条件": "变更完成",
+        "载荷": "change_id, before/after, expected"
+      },
+      {
+        "from": "VERIFIER",
+        "to": "ORCHESTRATOR",
+        "type": "verify_result",
+        "条件": "验证完成",
+        "载荷": "pass/fail, metrics_delta, evidence"
+      },
+      {
+        "from": "ORCHESTRATOR",
+        "to": "REPORTER",
+        "type": "report_request",
+        "条件": "Run 结束或到达报告窗口",
+        "载荷": "run_summary, audience"
+      },
+      {
+        "from": "任意角色",
+        "to": "LIBRARIAN",
+        "type": "memory_write",
+        "条件": "异步沉淀",
+        "载荷": "case, outcome, strategy_candidate"
+      },
+      {
+        "from": "SPECIALIST_*",
+        "to": "SPECIALIST_*",
+        "type": "peer_query",
+        "条件": "需要跨域证据，最多 2 跳",
+        "载荷": "question, context_ref"
+      }
+    ],
+    "拓扑约束": [
+      "Orchestrator 的 fan-out 默认不超过 8，按租户配额与预算裁剪。",
+      "每个专家最多被 1 个父 Agent 拥有；跨域查询不建立所有权。",
+      "Critic 驳回后最多回到同一专家 3 轮；超过即升级人工。",
+      "FIXER 与 VERIFIER 必须是不同 Agent 实例，且不能共享模型上下文。",
+      "禁止专家直接调用 FIXER；执行只能由 Orchestrator 经审批后触发。",
+      "所有边必须有 correlation_id，便于回放。"
+    ],
+    "扩展": {
+      "补齐既有Agent角色": [
+        {
+          "id": "HYPOTHESIS_VERIFIER",
+          "名称": "多视角假说收敛",
+          "对应代码": "core/agents/hypothesis_verifier.py",
+          "类型": "常驻/按需触发",
+          "触发位置": "TRIAGE -> HYPOTHESIS_VERIFIER -> ORCHESTRATOR/SPECIALIST_*（针对 P0-P2 候选漏洞/复杂故障）",
+          "职责": [
+            "数据流可达性核验（taint_path / sanitized）",
+            "补偿控制核验（鉴权/租户隔离拦截）",
+            "威胁模型边界判定"
+          ],
+          "输出": [
+            "CONFIRMED_RISK",
+            "CONFLICTED_REFUTED",
+            "OUT_OF_THREAT_MODEL"
+          ],
+          "工具权限": {
+            "默认": "只读",
+            "允许": [
+              "blackboard.read",
+              "evidence.read"
+            ],
+            "禁止": [
+              "任何写操作"
+            ]
+          }
+        },
+        {
+          "id": "RECONCILER",
+          "名称": "结果核对器",
+          "对应代码": "core/execution/reconciler.py",
+          "类型": "控制面常驻守护",
+          "职责": [
+            "扫描已写入 step_prepared 但超过 reconcile_older_than_s 仍无 step_observed 的在途写入",
+            "将未知结果收敛至 NEEDS_RECONCILIATION，绝不重试写操作"
+          ]
+        }
+      ],
+      "LIBRARIAN与EvolutionAgent安全对齐": {
+        "对应代码": "core/agents/evolution.py, core/evolution/shadow_evaluator.py, database/migrations/014_p3_knowledge_confirmations.sql",
+        "强制门禁": [
+          "生成策略候选前必须经 ShadowEvaluator 实跑验证，shadow_score >= 0.95 (SHADOW_PASS_THRESHOLD) 方可进入候选。",
+          "新知识条目默认状态为 PROPOSED，必须经两级人工确认 (knowledge:manage) 才允许进入在线检索索引，防止误报反馈污染知识库（Memory Poisoning）。"
+        ]
+      },
+      "常驻角色与Run实例分离": {
+        "常驻态表": "swarm_resident_status（以 (tenant_id, role_id) 为主键，记录常驻健康度、最近巡检时间、累计统计；无 Run 时画布从该表渲染健康蜂群）。",
+        "运行态表": "swarm_agents（每次 Run 内按需 spawn 的执行实例，强制关联 run_id 与 task_id）。"
+      },
+      "peer_query防死锁与防环约束": [
+        "peer_query 禁止阻塞等待上游或下游节点，仅允许向空闲/只读专家或 Blackboard 发起非阻塞只读上下文查询。",
+        "消息头必须携带 visited_agent_ids 列表，检测到环路（target in visited_agent_ids）立即拒绝并返回 SWARM_DAG_CYCLE。",
+        "跳数上限 <= 2；每次 peer_query 的 token 与工具调用计数扣减发起方 Run 预算。",
+        "跨异构域复杂协同优先由 ORCHESTRATOR 拆出独立 DAG 子任务并汇总到 Blackboard，而非网状直连。"
+      ],
+      "资产级并发与写锁互斥": {
+        "只读探针并发": "同一 asset_id 默认最多允许 2 个只读专家并发探测（受 TokenBucketRateLimiter + cpu_breaker 限流），防止故障期间慢查询雪崩打垮线上实例。",
+        "写操作互斥": "沿用 workers/queue.py (ControlDbTaskQueue) 约束：同一 asset_id 在同一租约期内仅允许 1 个 FIXER 持有排他写锁（GET_LOCK + 单调 fencing_token）。"
+      },
+      "角色能力矩阵与默认模型分层": [
+        {
+          "role": "SENTINEL",
+          "network": "execution_worker(探针) + reasoning_worker(研判)",
+          "model_tier": "rule_first -> small",
+          "max_tokens_per_turn": 2048,
+          "side_effect": "read"
+        },
+        {
+          "role": "TRIAGE",
+          "network": "reasoning_worker",
+          "model_tier": "classifier/medium",
+          "max_tokens_per_turn": 4096,
+          "side_effect": "read"
+        },
+        {
+          "role": "HYPOTHESIS_VERIFIER",
+          "network": "reasoning_worker",
+          "model_tier": "deterministic_rule + medium",
+          "max_tokens_per_turn": 2048,
+          "side_effect": "none"
+        },
+        {
+          "role": "ORCHESTRATOR",
+          "network": "reasoning_worker",
+          "model_tier": "planner/strong(temp=0)",
+          "max_tokens_per_turn": 8192,
+          "side_effect": "none"
+        },
+        {
+          "role": "DB_SPECIALIST",
+          "network": "reasoning_worker(推理) + execution_worker(RO派发)",
+          "model_tier": "specialist/strong",
+          "max_tokens_per_turn": 16384,
+          "side_effect": "read"
+        },
+        {
+          "role": "K8S_SPECIALIST",
+          "network": "reasoning_worker + execution_worker",
+          "model_tier": "specialist/strong",
+          "max_tokens_per_turn": 16384,
+          "side_effect": "read"
+        },
+        {
+          "role": "HOST_SPECIALIST",
+          "network": "reasoning_worker + execution_worker",
+          "model_tier": "specialist/strong",
+          "max_tokens_per_turn": 16384,
+          "side_effect": "read"
+        },
+        {
+          "role": "APPSEC_SPECIALIST",
+          "network": "reasoning_worker + sandbox",
+          "model_tier": "specialist/strong",
+          "max_tokens_per_turn": 16384,
+          "side_effect": "read"
+        },
+        {
+          "role": "CRITIC",
+          "network": "reasoning_worker + sandbox",
+          "model_tier": "evaluator/strong(独立供应商/模型)",
+          "max_tokens_per_turn": 8192,
+          "side_effect": "read"
+        },
+        {
+          "role": "FIXER",
+          "network": "execution_worker(无model_net)",
+          "model_tier": "deterministic_executor(无自由模型写SQL)",
+          "max_tokens_per_turn": 0,
+          "side_effect": "write(仅凭approval_id+ToolGateway)"
+        },
+        {
+          "role": "VERIFIER",
+          "network": "execution_worker + independent_readback",
+          "model_tier": "deterministic_verifier(core/verification)",
+          "max_tokens_per_turn": 0,
+          "side_effect": "read"
+        },
+        {
+          "role": "REPORTER",
+          "network": "reasoning_worker",
+          "model_tier": "template_first + medium",
+          "max_tokens_per_turn": 4096,
+          "side_effect": "control_write(report_snapshots)"
+        },
+        {
+          "role": "LIBRARIAN",
+          "network": "reasoning_worker",
+          "model_tier": "medium + ShadowEvaluator",
+          "max_tokens_per_turn": 4096,
+          "side_effect": "control_write(PROPOSED_only)"
+        }
+      ]
+    }
+  },
+  "五_运行时模型": {
+    "Mission": {
+      "说明": "长期存在的巡检/保障目标，是 Run 的模板。",
+      "字段": {
+        "mission_id": "string, 主键",
+        "tenant_id": "string, 必填",
+        "name": "string",
+        "trigger": "object: {type: cron|event|manual|slo, cron?, event_type?, filter?}",
+        "scope": "object: {assets: [], domains: [], environment_ids: []}",
+        "policy": "object: {autonomy_level, blast_radius, budget, change_window, approval_roles}",
+        "status": "enum: ACTIVE|PAUSED|ARCHIVED",
+        "created_by": "string",
+        "created_at": "datetime",
+        "updated_at": "datetime"
+      }
+    },
+    "Run": {
+      "说明": "一次具体执行；画布展示的单位。",
+      "字段": {
+        "run_id": "string, 主键",
+        "mission_id": "string",
+        "tenant_id": "string",
+        "trigger_payload": "json",
+        "status": "enum: QUEUED|RUNNING|WAITING_APPROVAL|SUCCEEDED|FAILED|KILLED|PAUSED",
+        "root_agent_id": "string",
+        "budget": "json: {max_agents, max_tokens, max_cost, max_seconds, max_tool_calls}",
+        "started_at": "datetime",
+        "ended_at": "datetime|null",
+        "summary": "json|null",
+        "metrics": "json|null"
+      }
+    },
+    "AgentInstance": {
+      "说明": "一次 Run 中的一个 Agent 实例；节点。",
+      "字段": {
+        "agent_id": "string, 主键",
+        "run_id": "string",
+        "role": "string, 对应角色 id",
+        "parent_agent_id": "string|null",
+        "status": "enum: SPAWNING|IDLE|BUSY|WAITING|DONE|FAILED|KILLED",
+        "lease_until": "datetime",
+        "heartbeat_at": "datetime",
+        "current_task_id": "string|null",
+        "capabilities": "json",
+        "model": "json",
+        "tokens_used": "int",
+        "cost_used": "decimal",
+        "spawned_by": "string",
+        "created_at": "datetime",
+        "ended_at": "datetime|null"
+      }
+    },
+    "Lease": {
+      "说明": "Agent 实例与 Worker 的租约；Worker 失联后自动重派。",
+      "字段": {
+        "lease_id": "string",
+        "agent_id": "string",
+        "worker_id": "string",
+        "expires_at": "datetime",
+        "heartbeat_interval_s": "int, 默认 10",
+        "max_missed": "int, 默认 3",
+        "reassign_policy": "enum: RETRY|ESCALATE|FAIL"
+      }
+    },
+    "Message": {
+      "说明": "Agent 之间的显式通信；边的事件化。",
+      "字段": {
+        "message_id": "string",
+        "run_id": "string",
+        "from_agent_id": "string",
+        "to_agent_id": "string",
+        "kind": "enum: ASSIGN|REPORT|CHALLENGE|HANDOFF|QUERY|ANSWER|ALERT|APPROVAL",
+        "correlation_id": "string",
+        "payload": "json",
+        "created_at": "datetime",
+        "delivered_at": "datetime|null",
+        "ack_at": "datetime|null"
+      },
+      "投递语义": "至少一次；消费方用 message_id 幂等。"
+    },
+    "Blackboard": {
+      "说明": "Run 级共享事实层；不是聊天记录。",
+      "字段": {
+        "run_id": "string",
+        "key": "string, 如 hypothesis.db.lock_wait",
+        "value": "json",
+        "version": "int, 乐观锁",
+        "updated_by": "string, agent_id",
+        "updated_at": "datetime",
+        "ttl_s": "int|null"
+      },
+      "规则": [
+        "写入必须带 expected_version",
+        "冲突返回 409 并重读",
+        "敏感值只存引用，不存明文"
+      ]
+    },
+    "SwarmEvent": {
+      "说明": "append-only 事件源；画布与回放的唯一真相。",
+      "字段": {
+        "event_id": "string",
+        "run_id": "string",
+        "seq": "bigint, 自增",
+        "type": "enum: run.created|run.started|agent.spawned|agent.status|edge.created|message.sent|blackboard.updated|approval.required|approval.decided|tool.called|tool.result|run.finished|run.killed",
+        "actor_agent_id": "string|null",
+        "payload": "json",
+        "created_at": "datetime"
+      }
+    },
+    "生命周期": [
+      "MissionScheduler 创建 Run -> 事件 run.created",
+      "Orchestrator 生成计划 -> spawn 常驻/临时 Agent -> agent.spawned",
+      "Agent 领取任务 -> BUSY -> 工具调用/消息/黑板更新",
+      "需要审批 -> WAITING_APPROVAL -> ApprovalGate",
+      "Fixer 执行 -> Verifier 验证 -> DONE/FAILED",
+      "Run 收敛 -> run.finished -> Reporter/Librarian 异步",
+      "KillSwitch 或预算耗尽 -> run.killed，所有 Agent 停止"
+    ],
+    "Run状态转换": {
+      "QUEUED": [
+        "RUNNING",
+        "KILLED"
+      ],
+      "RUNNING": [
+        "WAITING_APPROVAL",
+        "PAUSED",
+        "SUCCEEDED",
+        "FAILED",
+        "KILLED"
+      ],
+      "WAITING_APPROVAL": [
+        "RUNNING",
+        "FAILED",
+        "KILLED"
+      ],
+      "PAUSED": [
+        "RUNNING",
+        "KILLED"
+      ],
+      "SUCCEEDED": [],
+      "FAILED": [],
+      "KILLED": []
+    },
+    "Agent状态转换": {
+      "SPAWNING": [
+        "IDLE",
+        "FAILED",
+        "KILLED"
+      ],
+      "IDLE": [
+        "BUSY",
+        "DONE",
+        "KILLED"
+      ],
+      "BUSY": [
+        "WAITING",
+        "IDLE",
+        "DONE",
+        "FAILED",
+        "KILLED"
+      ],
+      "WAITING": [
+        "BUSY",
+        "FAILED",
+        "KILLED"
+      ],
+      "DONE": [],
+      "FAILED": [],
+      "KILLED": []
+    },
+    "示例Run": {
+      "场景": "MySQL 慢查询巡检发现锁等待",
+      "触发": "cron 每 5 分钟",
+      "agents": [
+        "SENTINEL",
+        "TRIAGE",
+        "ORCHESTRATOR",
+        "DB_SPECIALIST",
+        "DB_SPECIALIST",
+        "CRITIC",
+        "VERIFIER",
+        "REPORTER"
+      ],
+      "时间线": [
+        "00:00 SENTINEL 发现 lock_wait_p95 超阈值，生成 incident",
+        "00:01 TRIAGE 定级 P2，域=database，建议 L2",
+        "00:02 ORCHESTRATOR 拆成两条诊断分支：锁等待分析、SQL 计划分析",
+        "00:02 两个 DB_SPECIALIST 并行只读诊断",
+        "00:05 CRITIC 认为证据不足，驳回一次，要求补充 innodb_lock_waits",
+        "00:07 专家补充证据，CRITIC 通过",
+        "00:08 方案需要执行 KILL QUERY，触发审批",
+        "00:12 审批通过，FIXER 执行单条 KILL",
+        "00:13 VERIFIER 验证锁等待下降、无新错误",
+        "00:14 REPORTER 生成事件报告；LIBRARIAN 沉淀案例"
+      ],
+      "画布表现": "Orchestrator 居中，两 DB 专家并行分支，Critic 红色虚线驳回一次，Approval 节点高亮，Verifier 绿色通过。"
+    },
+    "扩展": {
+      "SwarmTask": {
+        "说明": "DAG 逻辑任务节点；将逻辑工作单元与物理 AgentInstance/Lease 解耦，支持租约过期重派时的幂等接续与依赖调度。",
+        "字段": {
+          "swarm_task_id": "string, 主键 (格式 swt_<32hex>)",
+          "run_id": "string, 外键",
+          "tenant_id": "string, 必填",
+          "node_key": "string, DAG 内唯一节点名（如 diagnose_db_locks）",
+          "role": "string, 期望执行角色",
+          "domain": "string|null",
+          "asset_id": "string|null",
+          "depends_on_json": "json array of node_key",
+          "status": "enum: PENDING|READY|RUNNING|WAITING_APPROVAL|PAUSED_FOR_TAKEOVER|VERIFYING|NEEDS_RECONCILIATION|SUCCEEDED|FAILED|CANCELLED|TIMED_OUT",
+          "attempt": "int, 默认 1",
+          "max_attempts": "int, 默认 3",
+          "active_agent_id": "string|null",
+          "linked_task_id": "string|null (映射既有 dg_system.tasks.task_id)",
+          "idempotency_key": "string",
+          "input_ref": "json",
+          "output_ref": "json|null",
+          "error_code": "string|null"
+        }
+      },
+      "Lease增强约束": {
+        "fencing_token": "bigint, 按 swarm_task_id / asset_id 严格单调递增，所有 Blackboard 写、Message ack 与 ToolGateway 调用必须携带并校验最新 fencing_token，防 GC 卡顿导致的脑裂双写。",
+        "生成列互斥": "active_task_key VARCHAR(128) GENERATED ALWAYS AS (CASE WHEN status='ACTIVE' THEN swarm_task_id ELSE NULL END) STORED + UNIQUE KEY，数据库层保证同一任务任意时刻至多一个 ACTIVE 租约。"
+      },
+      "Blackboard命名空间ACL": {
+        "纠偏原因": "防止普通专家向 Blackboard 写入 verdict.* 或 approval.* 键篡改决策事实。",
+        "写入白名单": {
+          "sentinel.*": [
+            "SENTINEL"
+          ],
+          "triage.*": [
+            "TRIAGE"
+          ],
+          "hypothesis.<domain>.*": [
+            "DB_SPECIALIST",
+            "K8S_SPECIALIST",
+            "HOST_SPECIALIST",
+            "APPSEC_SPECIALIST",
+            "HYPOTHESIS_VERIFIER"
+          ],
+          "proposal.<agent_id>.*": [
+            "DB_SPECIALIST",
+            "K8S_SPECIALIST",
+            "HOST_SPECIALIST",
+            "APPSEC_SPECIALIST"
+          ],
+          "verdict.*": [
+            "CRITIC"
+          ],
+          "execution.*": [
+            "FIXER"
+          ],
+          "verify.*": [
+            "VERIFIER"
+          ],
+          "control.*": [
+            "ORCHESTRATOR",
+            "SYSTEM_TAKEOVER"
+          ]
+        },
+        "大小与脱敏约束": "单 key 值序列化后上限 64KB；写入前强制经过 DataRedactionEngine 脱敏，命中敏感凭据即拒绝写入或转入 redaction_quarantine。"
+      },
+      "完整Run状态机_对齐tasks": {
+        "新增状态": [
+          "VERIFYING",
+          "NEEDS_RECONCILIATION",
+          "CANCEL_REQUESTED",
+          "PAUSED_FOR_TAKEOVER",
+          "TIMED_OUT",
+          "COMPENSATING"
+        ],
+        "关键转换": {
+          "RUNNING": [
+            "WAITING_APPROVAL",
+            "PAUSED",
+            "PAUSED_FOR_TAKEOVER",
+            "VERIFYING",
+            "NEEDS_RECONCILIATION",
+            "CANCEL_REQUESTED",
+            "SUCCEEDED",
+            "FAILED",
+            "TIMED_OUT",
+            "KILLED"
+          ],
+          "WAITING_APPROVAL": [
+            "RUNNING",
+            "NEEDS_RECONCILIATION",
+            "CANCEL_REQUESTED",
+            "FAILED",
+            "TIMED_OUT",
+            "KILLED"
+          ],
+          "VERIFYING": [
+            "SUCCEEDED",
+            "COMPENSATING",
+            "NEEDS_RECONCILIATION",
+            "FAILED",
+            "KILLED"
+          ],
+          "COMPENSATING": [
+            "WAITING_APPROVAL",
+            "VERIFYING",
+            "NEEDS_RECONCILIATION",
+            "FAILED",
+            "KILLED"
+          ],
+          "NEEDS_RECONCILIATION": [
+            "VERIFYING",
+            "SUCCEEDED",
+            "FAILED",
+            "KILLED"
+          ],
+          "PAUSED_FOR_TAKEOVER": [
+            "RUNNING",
+            "FAILED",
+            "KILLED"
+          ],
+          "CANCEL_REQUESTED": [
+            "KILLED",
+            "NEEDS_RECONCILIATION",
+            "FAILED"
+          ]
+        },
+        "硬约束": "当任何写工具返回 UNKNOWN_OUTCOME 时，Run 与 SwarmTask 必须立即进入 NEEDS_RECONCILIATION，禁止自动重试或直接标为 FAILED/SUCCEEDED。"
+      },
+      "接管TAKEOVER与5秒KillSwitch闭环": {
+        "TAKEOVER流程": [
+          "1. 操作员调用 POST /v1/swarm/agents/{agent_id}/takeover（权限 swarm:control），写 swarm_interventions(kind=TAKEOVER) 与 security_events。",
+          "2. 服务端将 AgentInstance 置为 PAUSED_FOR_TAKEOVER，吊销其 Lease（fencing_token 立即失效），并向关联 task 置 pause_requested=1。",
+          "3. 正在运行的内层 AgentLoop 在下一个检查点（或流式模型取消信号）立即退出。",
+          "4. 操作员可通过 POST /v1/swarm/tasks/{swarm_task_id}/override 提交人工结论/证据引用并标记任务 SUCCEEDED 或 FAILED，从而让下游 CRITIC/ORCHESTRATOR 无死锁推进。"
+        ],
+        "KillSwitch5秒SLA保障": [
+          "控制面写入全局/租户/Run 级 kill 标志（swarm_runs.kill_requested=1 / Redis PubSub 广播）。",
+          "swarmd 调度器（<=500ms 周期）立即停止任何新 spawn 与 assign。",
+          "Reasoning Worker 内层循环在每次 model/tool 调用前检查 kill 标志，同时配合 model_stream=True 中断进行中的 HTTP 请求（<=1s）。",
+          "Execution Worker 收到取消信号后对只读 SQL 发起 KILL QUERY；对在途 R2 写操作**不强杀目标库事务**而是等待短超时（<=5s）并由 ToolGateway/Reconciler 收敛结果，绝不制造无人认领的脏写。"
+        ]
+      }
+    }
+  },
+  "六_数据模型": {
+    "数据库": "MySQL 8.0，控制库 dg_system，utf8mb4，DATETIME(6)，JSON",
+    "表": [
+      {
+        "表名": "swarm_missions",
+        "字段": {
+          "mission_id": "VARCHAR(64) PK",
+          "tenant_id": "VARCHAR(64) NOT NULL",
+          "name": "VARCHAR(128) NOT NULL",
+          "trigger_json": "JSON NOT NULL",
+          "scope_json": "JSON NOT NULL",
+          "policy_json": "JSON NOT NULL",
+          "status": "VARCHAR(16) NOT NULL",
+          "created_by": "VARCHAR(64) NOT NULL",
+          "created_at": "DATETIME(6) NOT NULL",
+          "updated_at": "DATETIME(6) NOT NULL"
+        },
+        "索引": [
+          "(tenant_id, status)",
+          "(tenant_id, updated_at)"
+        ]
+      },
+      {
+        "表名": "swarm_runs",
+        "字段": {
+          "run_id": "VARCHAR(64) PK",
+          "mission_id": "VARCHAR(64) NOT NULL",
+          "tenant_id": "VARCHAR(64) NOT NULL",
+          "trigger_payload": "JSON NULL",
+          "status": "VARCHAR(24) NOT NULL",
+          "root_agent_id": "VARCHAR(64) NULL",
+          "budget_json": "JSON NOT NULL",
+          "started_at": "DATETIME(6) NOT NULL",
+          "ended_at": "DATETIME(6) NULL",
+          "summary_json": "JSON NULL",
+          "metrics_json": "JSON NULL"
+        },
+        "索引": [
+          "(tenant_id, status, started_at)",
+          "(mission_id, started_at)"
+        ]
+      },
+      {
+        "表名": "swarm_agents",
+        "字段": {
+          "agent_id": "VARCHAR(64) PK",
+          "run_id": "VARCHAR(64) NOT NULL",
+          "role": "VARCHAR(32) NOT NULL",
+          "parent_agent_id": "VARCHAR(64) NULL",
+          "status": "VARCHAR(16) NOT NULL",
+          "lease_until": "DATETIME(6) NULL",
+          "heartbeat_at": "DATETIME(6) NULL",
+          "current_task_id": "VARCHAR(64) NULL",
+          "capabilities_json": "JSON NOT NULL",
+          "model_json": "JSON NOT NULL",
+          "tokens_used": "INT NOT NULL DEFAULT 0",
+          "cost_used": "DECIMAL(12,4) NOT NULL DEFAULT 0",
+          "spawned_by": "VARCHAR(64) NOT NULL",
+          "created_at": "DATETIME(6) NOT NULL",
+          "ended_at": "DATETIME(6) NULL"
+        },
+        "索引": [
+          "(run_id, status)",
+          "(status, lease_until)",
+          "(parent_agent_id)"
+        ],
+        "外键": [
+          "run_id -> swarm_runs(run_id)",
+          "parent_agent_id -> swarm_agents(agent_id)"
+        ]
+      },
+      {
+        "表名": "swarm_edges",
+        "字段": {
+          "edge_id": "VARCHAR(64) PK",
+          "run_id": "VARCHAR(64) NOT NULL",
+          "from_agent_id": "VARCHAR(64) NOT NULL",
+          "to_agent_id": "VARCHAR(64) NOT NULL",
+          "type": "VARCHAR(24) NOT NULL",
+          "payload_json": "JSON NULL",
+          "created_at": "DATETIME(6) NOT NULL"
+        },
+        "索引": [
+          "(run_id, created_at)",
+          "(from_agent_id)",
+          "(to_agent_id)"
+        ]
+      },
+      {
+        "表名": "swarm_messages",
+        "字段": {
+          "message_id": "VARCHAR(64) PK",
+          "run_id": "VARCHAR(64) NOT NULL",
+          "from_agent_id": "VARCHAR(64) NOT NULL",
+          "to_agent_id": "VARCHAR(64) NOT NULL",
+          "kind": "VARCHAR(24) NOT NULL",
+          "correlation_id": "VARCHAR(64) NOT NULL",
+          "payload_json": "JSON NOT NULL",
+          "created_at": "DATETIME(6) NOT NULL",
+          "delivered_at": "DATETIME(6) NULL",
+          "ack_at": "DATETIME(6) NULL"
+        },
+        "索引": [
+          "(run_id, created_at)",
+          "(to_agent_id, delivered_at)",
+          "(correlation_id)"
+        ]
+      },
+      {
+        "表名": "swarm_blackboard",
+        "字段": {
+          "run_id": "VARCHAR(64) NOT NULL",
+          "key": "VARCHAR(128) NOT NULL",
+          "value_json": "JSON NOT NULL",
+          "version": "INT NOT NULL DEFAULT 1",
+          "updated_by": "VARCHAR(64) NOT NULL",
+          "updated_at": "DATETIME(6) NOT NULL",
+          "ttl_s": "INT NULL"
+        },
+        "主键": [
+          "(run_id, key)"
+        ],
+        "索引": [
+          "(run_id, updated_at)"
+        ]
+      },
+      {
+        "表名": "swarm_events",
+        "字段": {
+          "event_id": "VARCHAR(64) PK",
+          "run_id": "VARCHAR(64) NOT NULL",
+          "seq": "BIGINT AUTO_INCREMENT UNIQUE",
+          "type": "VARCHAR(48) NOT NULL",
+          "actor_agent_id": "VARCHAR(64) NULL",
+          "payload_json": "JSON NOT NULL",
+          "created_at": "DATETIME(6) NOT NULL"
+        },
+        "索引": [
+          "(run_id, seq)",
+          "(type, created_at)"
+        ],
+        "约束": "只追加；不给运行时 UPDATE/DELETE"
+      },
+      {
+        "表名": "swarm_interventions",
+        "字段": {
+          "intervention_id": "VARCHAR(64) PK",
+          "run_id": "VARCHAR(64) NOT NULL",
+          "kind": "VARCHAR(24) NOT NULL: PAUSE|RESUME|KILL|TAKEOVER|APPROVE|REJECT",
+          "actor_user_id": "VARCHAR(64) NOT NULL",
+          "reason": "VARCHAR(512) NULL",
+          "payload_json": "JSON NULL",
+          "created_at": "DATETIME(6) NOT NULL"
+        },
+        "索引": [
+          "(run_id, created_at)"
+        ]
+      },
+      {
+        "表名": "swarm_metrics_daily",
+        "字段": {
+          "day": "DATE NOT NULL",
+          "tenant_id": "VARCHAR(64) NOT NULL",
+          "runs_total": "INT NOT NULL",
+          "auto_fixed": "INT NOT NULL",
+          "approval_wait_s_p95": "INT NOT NULL",
+          "mttr_s_p95": "INT NOT NULL",
+          "cost_usd": "DECIMAL(12,4) NOT NULL",
+          "false_positive_rate": "DECIMAL(6,4) NOT NULL"
+        },
+        "主键": [
+          "(day, tenant_id)"
+        ]
+      }
+    ],
+    "权限建议": {
+      "dg_ctl": "SELECT/INSERT 全库；swarm_runs/swarm_agents/swarm_missions 白名单 UPDATE；swarm_events/swarm_messages 只追加",
+      "迁移账号": "DDL 仅由 DG_MIGRATE_DSN 执行",
+      "审计": "swarm_events 与 security_events 均进入 WORM；画布回放读事件表"
+    },
+    "保留策略": {
+      "swarm_events": "热存 30 天，之后归档 WORM；回放按需从归档恢复",
+      "swarm_messages": "热存 7 天，之后只保留摘要",
+      "swarm_blackboard": "Run 结束后 24 小时清理，证据引用保留",
+      "swarm_metrics_daily": "保留 2 年"
+    },
+    "扩展": {
+      "v1表结构缺陷修正摘要": [
+        "1. 为 swarm_agents / swarm_edges / swarm_messages / swarm_blackboard / swarm_events / swarm_interventions 全部补齐 tenant_id VARCHAR(64) NOT NULL 及 (tenant_id, run_id) 复合外键。",
+        "2. 新增 swarm_tasks（DAG 节点状态）、swarm_leases（含 fencing_token 与生成列活性唯一键）、swarm_resident_status（常驻健康态）、swarm_scheduler_leases（swarmd 选主）、swarm_tenant_quotas（租户配额）。",
+        "3. 修复 swarm_events：去掉 AUTO_INCREMENT（防事务回滚造成 SEQ_GAP），改为 per-run 从 0 递增的 seq + previous_event_hash + event_hash + 唯一键防叉链，兼容 core/audit/integrity.py。",
+        "4. cost_used / cost_usd 改为允许 NULL 并附 cost_available 标记，严格遵循 INV-06（未配置模型单价时不估算、不填假 0）。"
+      ],
+      "完整DDL_020_swarm_runtime_sql": [
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_missions (\n  mission_id     VARCHAR(64) PRIMARY KEY,\n  tenant_id      VARCHAR(64) NOT NULL,\n  name           VARCHAR(128) NOT NULL,\n  trigger_json   JSON NOT NULL,\n  scope_json     JSON NOT NULL,\n  policy_json    JSON NOT NULL,\n  status         VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',\n  last_run_at    DATETIME(6) NULL,\n  next_run_at    DATETIME(6) NULL,\n  created_by     VARCHAR(64) NOT NULL,\n  created_at     DATETIME(6) NOT NULL,\n  updated_at     DATETIME(6) NOT NULL,\n  UNIQUE KEY uq_swarm_missions_tenant (tenant_id, mission_id),\n  KEY idx_swarm_missions_sched (status, next_run_at),\n  KEY idx_swarm_missions_tenant_upd (tenant_id, updated_at),\n  CONSTRAINT fk_swarm_missions_tenant FOREIGN KEY (tenant_id) REFERENCES dg_system.tenants(tenant_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_runs (\n  run_id          VARCHAR(64) PRIMARY KEY,\n  mission_id      VARCHAR(64) NOT NULL,\n  tenant_id       VARCHAR(64) NOT NULL,\n  parent_run_id   VARCHAR(64) NULL,\n  correlation_id  VARCHAR(64) NOT NULL,\n  dedup_key       VARCHAR(128) NULL,\n  trigger_type    VARCHAR(24) NOT NULL,\n  trigger_payload JSON NULL,\n  status          VARCHAR(32) NOT NULL DEFAULT 'QUEUED',\n  state_version   INT NOT NULL DEFAULT 1,\n  kill_requested  TINYINT(1) NOT NULL DEFAULT 0,\n  root_agent_id   VARCHAR(64) NULL,\n  budget_json     JSON NOT NULL,\n  tokens_used     INT NOT NULL DEFAULT 0,\n  cost_used       DECIMAL(12,4) NULL,\n  cost_available  TINYINT(1) NOT NULL DEFAULT 0,\n  error_code      VARCHAR(64) NULL,\n  error_message   VARCHAR(512) NULL,\n  started_at      DATETIME(6) NOT NULL,\n  ended_at        DATETIME(6) NULL,\n  summary_json    JSON NULL,\n  metrics_json    JSON NULL,\n  UNIQUE KEY uq_swarm_runs_tenant (tenant_id, run_id),\n  KEY idx_swarm_runs_tenant_status (tenant_id, status, started_at),\n  KEY idx_swarm_runs_mission (tenant_id, mission_id, started_at),\n  KEY idx_swarm_runs_dedup (tenant_id, dedup_key, started_at),\n  CONSTRAINT fk_swarm_runs_mission FOREIGN KEY (tenant_id, mission_id) REFERENCES dg_system.swarm_missions(tenant_id, mission_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_tasks (\n  swarm_task_id   VARCHAR(64) PRIMARY KEY,\n  tenant_id       VARCHAR(64) NOT NULL,\n  run_id          VARCHAR(64) NOT NULL,\n  node_key        VARCHAR(64) NOT NULL,\n  role            VARCHAR(32) NOT NULL,\n  domain          VARCHAR(32) NULL,\n  asset_id        VARCHAR(64) NULL,\n  depends_on_json JSON NOT NULL,\n  status          VARCHAR(32) NOT NULL DEFAULT 'PENDING',\n  attempt         INT NOT NULL DEFAULT 1,\n  max_attempts    INT NOT NULL DEFAULT 3,\n  active_agent_id VARCHAR(64) NULL,\n  linked_task_id  VARCHAR(64) NULL,\n  idempotency_key VARCHAR(128) NOT NULL,\n  input_json      JSON NULL,\n  output_json     JSON NULL,\n  error_code      VARCHAR(64) NULL,\n  created_at      DATETIME(6) NOT NULL,\n  updated_at      DATETIME(6) NOT NULL,\n  UNIQUE KEY uq_swarm_tasks_run_node (run_id, node_key),\n  UNIQUE KEY uq_swarm_tasks_tenant (tenant_id, swarm_task_id),\n  KEY idx_swarm_tasks_sched (tenant_id, run_id, status),\n  KEY idx_swarm_tasks_asset (tenant_id, asset_id, status),\n  CONSTRAINT fk_swarm_tasks_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_agents (\n  agent_id          VARCHAR(64) PRIMARY KEY,\n  tenant_id         VARCHAR(64) NOT NULL,\n  run_id            VARCHAR(64) NOT NULL,\n  role              VARCHAR(32) NOT NULL,\n  parent_agent_id   VARCHAR(64) NULL,\n  status            VARCHAR(24) NOT NULL DEFAULT 'SPAWNING',\n  current_task_id   VARCHAR(64) NULL,\n  capabilities_json JSON NOT NULL,\n  model_json        JSON NOT NULL,\n  tokens_used       INT NOT NULL DEFAULT 0,\n  cost_used         DECIMAL(12,4) NULL,\n  spawned_by        VARCHAR(64) NOT NULL,\n  created_at        DATETIME(6) NOT NULL,\n  ended_at          DATETIME(6) NULL,\n  UNIQUE KEY uq_swarm_agents_tenant (tenant_id, agent_id),\n  KEY idx_swarm_agents_run_status (tenant_id, run_id, status),\n  KEY idx_swarm_agents_parent (parent_agent_id),\n  CONSTRAINT fk_swarm_agents_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_leases (\n  lease_id             VARCHAR(64) PRIMARY KEY,\n  tenant_id            VARCHAR(64) NOT NULL,\n  run_id               VARCHAR(64) NOT NULL,\n  swarm_task_id        VARCHAR(64) NOT NULL,\n  agent_id             VARCHAR(64) NOT NULL,\n  worker_id            VARCHAR(128) NOT NULL,\n  fencing_token        BIGINT NOT NULL,\n  status               VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',\n  heartbeat_interval_s INT NOT NULL DEFAULT 10,\n  max_missed           INT NOT NULL DEFAULT 3,\n  reassign_policy      VARCHAR(16) NOT NULL DEFAULT 'RETRY',\n  issued_at            DATETIME(6) NOT NULL,\n  heartbeat_at         DATETIME(6) NOT NULL,\n  expires_at           DATETIME(6) NOT NULL,\n  released_at          DATETIME(6) NULL,\n  active_task_key      VARCHAR(64) GENERATED ALWAYS AS (CASE WHEN status='ACTIVE' THEN swarm_task_id ELSE NULL END) STORED,\n  UNIQUE KEY uq_swarm_leases_active_task (active_task_key),\n  UNIQUE KEY uq_swarm_leases_task_fencing (swarm_task_id, fencing_token),\n  KEY idx_swarm_leases_expiry (status, expires_at),\n  CONSTRAINT fk_swarm_leases_task FOREIGN KEY (tenant_id, swarm_task_id) REFERENCES dg_system.swarm_tasks(tenant_id, swarm_task_id),\n  CONSTRAINT fk_swarm_leases_agent FOREIGN KEY (tenant_id, agent_id) REFERENCES dg_system.swarm_agents(tenant_id, agent_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_edges (\n  edge_id        VARCHAR(64) PRIMARY KEY,\n  tenant_id      VARCHAR(64) NOT NULL,\n  run_id         VARCHAR(64) NOT NULL,\n  from_agent_id  VARCHAR(64) NOT NULL,\n  to_agent_id    VARCHAR(64) NOT NULL,\n  type           VARCHAR(24) NOT NULL,\n  correlation_id VARCHAR(64) NOT NULL,\n  payload_json   JSON NULL,\n  created_at     DATETIME(6) NOT NULL,\n  KEY idx_swarm_edges_run (tenant_id, run_id, created_at),\n  KEY idx_swarm_edges_from (from_agent_id),\n  KEY idx_swarm_edges_to (to_agent_id),\n  CONSTRAINT fk_swarm_edges_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_messages (\n  message_id     VARCHAR(64) PRIMARY KEY,\n  tenant_id      VARCHAR(64) NOT NULL,\n  run_id         VARCHAR(64) NOT NULL,\n  from_agent_id  VARCHAR(64) NOT NULL,\n  to_agent_id    VARCHAR(64) NOT NULL,\n  kind           VARCHAR(24) NOT NULL,\n  correlation_id VARCHAR(64) NOT NULL,\n  hop_count      TINYINT NOT NULL DEFAULT 0,\n  visited_json   JSON NULL,\n  payload_json   JSON NOT NULL,\n  created_at     DATETIME(6) NOT NULL,\n  delivered_at   DATETIME(6) NULL,\n  ack_at         DATETIME(6) NULL,\n  KEY idx_swarm_msg_run (tenant_id, run_id, created_at),\n  KEY idx_swarm_msg_inbox (tenant_id, to_agent_id, ack_at, created_at),\n  KEY idx_swarm_msg_corr (correlation_id),\n  CONSTRAINT fk_swarm_msg_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_blackboard (\n  tenant_id     VARCHAR(64) NOT NULL,\n  run_id        VARCHAR(64) NOT NULL,\n  `key`         VARCHAR(128) NOT NULL,\n  value_json    JSON NOT NULL,\n  version       INT NOT NULL DEFAULT 1,\n  updated_by    VARCHAR(64) NOT NULL,\n  fencing_token BIGINT NOT NULL DEFAULT 0,\n  updated_at    DATETIME(6) NOT NULL,\n  ttl_s         INT NULL,\n  PRIMARY KEY (run_id, `key`),\n  KEY idx_swarm_bb_tenant_upd (tenant_id, run_id, updated_at),\n  CONSTRAINT fk_swarm_bb_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_events (\n  event_id            VARCHAR(64) PRIMARY KEY,\n  tenant_id           VARCHAR(64) NOT NULL,\n  run_id              VARCHAR(64) NOT NULL,\n  seq                 INT NOT NULL,\n  type                VARCHAR(48) NOT NULL,\n  actor_agent_id      VARCHAR(64) NULL,\n  correlation_id      VARCHAR(64) NULL,\n  payload_json        JSON NOT NULL,\n  previous_event_hash CHAR(64) NOT NULL,\n  event_hash          CHAR(64) NOT NULL,\n  created_at          DATETIME(6) NOT NULL,\n  UNIQUE KEY uq_swarm_events_run_seq (run_id, seq),\n  UNIQUE KEY uq_swarm_events_run_prev (run_id, previous_event_hash),\n  KEY idx_swarm_events_tenant_type (tenant_id, type, created_at),\n  CONSTRAINT fk_swarm_events_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_interventions (\n  intervention_id VARCHAR(64) PRIMARY KEY,\n  tenant_id       VARCHAR(64) NOT NULL,\n  run_id          VARCHAR(64) NOT NULL,\n  target_agent_id VARCHAR(64) NULL,\n  kind            VARCHAR(24) NOT NULL,\n  actor_user_id   VARCHAR(64) NOT NULL,\n  reason          VARCHAR(512) NULL,\n  payload_json    JSON NULL,\n  created_at      DATETIME(6) NOT NULL,\n  KEY idx_swarm_interv_run (tenant_id, run_id, created_at),\n  CONSTRAINT fk_swarm_interv_run FOREIGN KEY (tenant_id, run_id) REFERENCES dg_system.swarm_runs(tenant_id, run_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_resident_status (\n  tenant_id          VARCHAR(64) NOT NULL,\n  role_id            VARCHAR(32) NOT NULL,\n  health_status      VARCHAR(16) NOT NULL DEFAULT 'HEALTHY',\n  last_patrol_at     DATETIME(6) NULL,\n  watched_assets     INT NOT NULL DEFAULT 0,\n  active_incidents   INT NOT NULL DEFAULT 0,\n  summary_json       JSON NULL,\n  updated_at         DATETIME(6) NOT NULL,\n  PRIMARY KEY (tenant_id, role_id),\n  CONSTRAINT fk_swarm_resident_tenant FOREIGN KEY (tenant_id) REFERENCES dg_system.tenants(tenant_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_scheduler_leases (\n  lock_name   VARCHAR(64) PRIMARY KEY,\n  holder_id   VARCHAR(128) NOT NULL,\n  fencing_gen BIGINT NOT NULL DEFAULT 1,\n  expires_at  DATETIME(6) NOT NULL,\n  updated_at  DATETIME(6) NOT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_tenant_quotas (\n  tenant_id                 VARCHAR(64) PRIMARY KEY,\n  tier                      VARCHAR(24) NOT NULL DEFAULT 'Assist',\n  max_concurrent_runs       INT NOT NULL DEFAULT 2,\n  max_agents_per_run        INT NOT NULL DEFAULT 8,\n  max_daily_tokens          BIGINT NOT NULL DEFAULT 500000,\n  max_daily_cost_usd        DECIMAL(12,4) NULL,\n  max_assets                INT NOT NULL DEFAULT 20,\n  max_sse_connections       INT NOT NULL DEFAULT 10,\n  retention_days            INT NOT NULL DEFAULT 30,\n  updated_at                DATETIME(6) NOT NULL,\n  CONSTRAINT fk_swarm_quotas_tenant FOREIGN KEY (tenant_id) REFERENCES dg_system.tenants(tenant_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
+        "CREATE TABLE IF NOT EXISTS dg_system.swarm_metrics_daily (\n  day                 DATE NOT NULL,\n  tenant_id           VARCHAR(64) NOT NULL,\n  runs_total          INT NOT NULL DEFAULT 0,\n  auto_fixed          INT NOT NULL DEFAULT 0,\n  approval_wait_s_p95 INT NOT NULL DEFAULT 0,\n  mttr_s_p95          INT NOT NULL DEFAULT 0,\n  tokens_total        BIGINT NOT NULL DEFAULT 0,\n  cost_usd            DECIMAL(12,4) NULL,\n  false_positive_rate DECIMAL(6,4) NOT NULL DEFAULT 0,\n  PRIMARY KEY (day, tenant_id),\n  CONSTRAINT fk_swarm_metrics_tenant FOREIGN KEY (tenant_id) REFERENCES dg_system.tenants(tenant_id)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+      ],
+      "既有表可空关联扩展": [
+        "ALTER TABLE dg_system.tasks ADD COLUMN swarm_run_id VARCHAR(64) NULL, ADD COLUMN swarm_agent_id VARCHAR(64) NULL, ADD KEY idx_tasks_swarm (tenant_id, swarm_run_id);"
+      ],
+      "dg_ctl最小权限增量_同步bootstrap与00_roles": {
+        "基础只追加表(仅SELECT+INSERT)": [
+          "swarm_events",
+          "swarm_interventions"
+        ],
+        "受控状态表(追加UPDATE白名单，不含DELETE)": [
+          "swarm_missions",
+          "swarm_runs",
+          "swarm_tasks",
+          "swarm_agents",
+          "swarm_leases",
+          "swarm_edges",
+          "swarm_messages(仅更新delivered_at/ack_at)",
+          "swarm_blackboard(支持TTL过期清理需独立策略，运行时仅INSERT/UPDATE)",
+          "swarm_resident_status",
+          "swarm_scheduler_leases",
+          "swarm_metrics_daily"
+        ],
+        "迁移与清理约束": "DDL 与过期热数据归档清理（在 WORM ArchiveRef 落盘验证之后）严格由 DG_MIGRATE_DSN / DG_ADMIN_DSN 维护任务按分区/归档批执行；运行时账号 dg_ctl 保持零 DDL 与对审计表零 DELETE/UPDATE；配套提供 database/migrations/rollback/020_rollback.sql。"
+      }
+    }
+  },
+  "七_API契约": {
+    "权限": [
+      "swarm:read",
+      "swarm:run",
+      "swarm:control",
+      "swarm:approve",
+      "swarm:admin"
+    ],
+    "端点": [
+      {
+        "method": "POST",
+        "path": "/v1/swarm/missions",
+        "权限": "swarm:admin",
+        "请求": "MissionCreate",
+        "响应": "Mission"
+      },
+      {
+        "method": "GET",
+        "path": "/v1/swarm/missions",
+        "权限": "swarm:read",
+        "响应": "Mission[]"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/swarm/missions/{mission_id}/run",
+        "权限": "swarm:run",
+        "请求": "{trigger_payload?}",
+        "响应": "Run"
+      },
+      {
+        "method": "GET",
+        "path": "/v1/swarm/runs",
+        "权限": "swarm:read",
+        "响应": "Run[]"
+      },
+      {
+        "method": "GET",
+        "path": "/v1/swarm/runs/{run_id}",
+        "权限": "swarm:read",
+        "响应": "RunDetail"
+      },
+      {
+        "method": "GET",
+        "path": "/v1/swarm/runs/{run_id}/graph",
+        "权限": "swarm:read",
+        "响应": "{nodes:[],edges:[],version}"
+      },
+      {
+        "method": "GET",
+        "path": "/v1/swarm/runs/{run_id}/stream",
+        "权限": "swarm:read",
+        "响应": "SSE"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/swarm/runs/{run_id}/pause",
+        "权限": "swarm:control",
+        "响应": "{status}"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/swarm/runs/{run_id}/resume",
+        "权限": "swarm:control",
+        "响应": "{status}"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/swarm/runs/{run_id}/kill",
+        "权限": "swarm:control",
+        "请求": "{reason}",
+        "响应": "{status}"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/swarm/agents/{agent_id}/takeover",
+        "权限": "swarm:control",
+        "响应": "{status}"
+      },
+      {
+        "method": "POST",
+        "path": "/v1/swarm/approvals/{approval_id}/decide",
+        "权限": "swarm:approve",
+        "请求": "{decision, reason}",
+        "响应": "Approval"
+      },
+      {
+        "method": "GET",
+        "path": "/v1/swarm/metrics",
+        "权限": "swarm:read",
+        "响应": "Metrics"
+      }
+    ],
+    "SSE事件": [
+      {
+        "event": "run.snapshot",
+        "data": "完整图快照，连接建立时发送一次"
+      },
+      {
+        "event": "run.started",
+        "data": "{run_id, mission_id, at}"
+      },
+      {
+        "event": "agent.spawned",
+        "data": "{run_id, agent_id, role, parent_agent_id, status, at}"
+      },
+      {
+        "event": "agent.status",
+        "data": "{run_id, agent_id, status, current_task_id, at}"
+      },
+      {
+        "event": "edge.created",
+        "data": "{run_id, edge_id, from, to, type, at}"
+      },
+      {
+        "event": "message.sent",
+        "data": "{run_id, message_id, from, to, kind, summary, at}"
+      },
+      {
+        "event": "blackboard.updated",
+        "data": "{run_id, key, version, updated_by, at}"
+      },
+      {
+        "event": "approval.required",
+        "data": "{run_id, approval_id, action, blast_radius, expires_at}"
+      },
+      {
+        "event": "approval.decided",
+        "data": "{run_id, approval_id, decision, actor, at}"
+      },
+      {
+        "event": "run.finished",
+        "data": "{run_id, status, summary, metrics, at}"
+      },
+      {
+        "event": "run.killed",
+        "data": "{run_id, reason, actor, at}"
+      }
+    ],
+    "错误码": [
+      "SWARM_NOT_FOUND",
+      "SWARM_BUDGET_EXCEEDED",
+      "SWARM_LEASE_LOST",
+      "SWARM_APPROVAL_REQUIRED",
+      "SWARM_POLICY_DENIED",
+      "SWARM_KILLED",
+      "SWARM_TENANT_QUOTA_EXCEEDED"
+    ],
+    "兼容策略": "旧 /v1/tasks 与 /console 保留；默认路由改到 /swarm，旧接口内部可映射为单 Agent Run。",
+    "扩展": {
+      "权限与既有RBAC角色映射": {
+        "纠偏原因": "v1 提到 DBA 角色且误给 Administrator 审批权；实际 core/security/roles.py 中仅存在 Viewer/Operator/Approver/Administrator/ServiceWorker/Auditor，且严格执行职责分离（Administrator 无 APPROVAL_DECIDE）。",
+        "映射表": {
+          "swarm:read": [
+            "Viewer",
+            "Operator",
+            "Approver",
+            "Administrator",
+            "Auditor"
+          ],
+          "swarm:run": [
+            "Operator",
+            "Administrator"
+          ],
+          "swarm:control": [
+            "Operator",
+            "Administrator"
+          ],
+          "swarm:approve": [
+            "Approver"
+          ],
+          "swarm:admin": [
+            "Administrator"
+          ],
+          "swarm:lease": [
+            "ServiceWorker"
+          ]
+        },
+        "强制不变量": "swarm:approve (APPROVAL_DECIDE) 仅授予 Approver；创建人 (requested_by) 与审批人 (approver_id) 禁止同一主体（ensure_segregation_of_duty）。"
+      },
+      "审批接口安全对齐": {
+        "纠偏原因": "v1 建议审批通过后向 FIXER 传递一次性 token，存在令牌经 MessageBus/模型泄漏和参数替换 (TOCTOU) 风险。",
+        "标准实现": "沿用 /v1/approvals/{approval_id}/approve|reject|revoke 及三段披露快照 (risk/compensation/verification_plan)；FIXER 仅传递 approval_id + 参数入 ExecutionEnvelope，由 ToolGateway 在消费第 8b 步事务内重算 action_digest/environment_fingerprint 并原子写 approval_consumptions。"
+      },
+      "SSE协议与断线重连细节": {
+        "端点": "GET /v1/swarm/runs/{run_id}/stream?since_seq=<int>",
+        "完整事件列表": [
+          "run.snapshot (连接建立首帧，携带 graph + last_seq)",
+          "run.started",
+          "task.updated",
+          "agent.spawned",
+          "agent.status",
+          "lease.reassigned",
+          "edge.created",
+          "message.sent (仅摘要与 correlation_id)",
+          "blackboard.updated (仅 key/version/updated_by)",
+          "tool.called (仅脱敏工具名/参数摘要，无敏感原值)",
+          "tool.result (仅 status/duration_ms/evidence_id)",
+          "approval.required",
+          "approval.decided",
+          "intervention.applied",
+          "run.finished",
+          "run.killed",
+          "heartbeat (每 15 秒一次，含 server_time)",
+          "resync.required (当 since_seq 落后超过 2000 条时下发，触发前端全量拉取 /graph)"
+        ],
+        "防泄漏与背压控制": [
+          "所有事件载荷入 SSE 前强制经过 redact_payload()；原始数据库查询结果/evidence 永不走 SSE，只推送 evidence_id。",
+          "服务端按 150ms 窗口合并高频 agent.status / tool.called 事件；单租户 SSE 并发连接上限 10（超出返回 429）。",
+          "支持 HTTP Header Last-Event-ID（取值为 swarm_events.seq）无缝续传，前端丢弃 seq <= lastSeq 的重复事件。"
+        ]
+      },
+      "错误码对齐core_errors": {
+        "复用既有ErrorCode": [
+          "APPROVAL_REQUIRED",
+          "POLICY_DENIED",
+          "BUDGET_EXCEEDED",
+          "QUOTA_EXCEEDED",
+          "STATE_CONFLICT",
+          "FORBIDDEN"
+        ],
+        "仅新增SWARM专用ErrorCode": [
+          "SWARM_RUN_NOT_FOUND",
+          "SWARM_MISSION_NOT_FOUND",
+          "SWARM_KILLED",
+          "SWARM_LEASE_LOST",
+          "SWARM_TAKEOVER_ACTIVE",
+          "SWARM_DAG_CYCLE",
+          "SWARM_BLACKBOARD_CONFLICT"
+        ]
+      },
+      "人工接管与任务覆盖端点": [
+        {
+          "method": "POST",
+          "path": "/v1/swarm/tasks/{swarm_task_id}/override",
+          "权限": "swarm:control",
+          "请求": "{status, summary, evidence_refs?, reason}",
+          "响应": "SwarmTask"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/swarm/resident",
+          "权限": "swarm:read",
+          "响应": "ResidentRoleStatus[] (供无 Run 时的空态健康画布使用)"
+        }
+      ]
+    }
+  },
+  "八_可视化规格": {
+    "默认入口": "/swarm，登录后直接进入；无 Run 时显示常驻蜂群健康态。",
+    "布局": {
+      "风格": "中心辐射 + 分层",
+      "中心": "ORCHESTRATOR 大节点",
+      "内环": [
+        "TRIAGE",
+        "CRITIC",
+        "REPORTER",
+        "LIBRARIAN"
+      ],
+      "外环": [
+        "SENTINEL",
+        "DB_SPECIALIST",
+        "K8S_SPECIALIST",
+        "HOST_SPECIALIST",
+        "APPSEC_SPECIALIST",
+        "FIXER",
+        "VERIFIER"
+      ],
+      "自动布局": "dagre/elk 分层；同一域节点聚簇；支持手动拖拽并持久化位置"
+    },
+    "节点": {
+      "形状": {
+        "ORCHESTRATOR": "大圆角矩形",
+        "SENTINEL": "小圆",
+        "SPECIALIST": "圆角矩形",
+        "CRITIC": "菱形",
+        "FIXER": "六边形",
+        "VERIFIER": "盾形",
+        "REPORTER": "文档形",
+        "LIBRARIAN": "数据库形"
+      },
+      "显示字段": [
+        "角色名",
+        "当前任务摘要",
+        "状态",
+        "耗时",
+        "token/成本",
+        "最后一条消息",
+        "健康度"
+      ],
+      "状态颜色": {
+        "IDLE": "gray",
+        "BUSY": "blue",
+        "WAITING": "amber",
+        "DONE": "green",
+        "FAILED": "red",
+        "KILLED": "red"
+      },
+      "状态非颜色提示": "节点左上角图标 + 文本状态，禁止只靠颜色区分"
+    },
+    "边": {
+      "类型": {
+        "command": "实线箭头",
+        "report": "细实线",
+        "challenge": "虚线红色",
+        "handoff": "粗实线",
+        "peer_query": "点线"
+      },
+      "动画": "仅在消息流动时动画；低性能模式关闭",
+      "标签": "显示 kind 与 correlation_id 短码"
+    },
+    "面板": [
+      {
+        "名称": "Mission Bar",
+        "内容": [
+          "Run 状态",
+          "预算使用",
+          "自治等级",
+          "当前阶段",
+          "Kill Switch"
+        ]
+      },
+      {
+        "名称": "KPI 条",
+        "内容": [
+          "活跃 Agent",
+          "队列年龄",
+          "审批等待",
+          "MTTR",
+          "成本"
+        ]
+      },
+      {
+        "名称": "时间线",
+        "内容": [
+          "事件流",
+          "工具调用",
+          "审批",
+          "异常"
+        ],
+        "支持": [
+          "过滤",
+          "暂停跟随",
+          "跳转回放"
+        ]
+      },
+      {
+        "名称": "Inspector",
+        "内容": [
+          "角色/能力",
+          "上下文摘要",
+          "证据引用",
+          "工具调用",
+          "token/成本",
+          "错误"
+        ]
+      },
+      {
+        "名称": "Approval Drawer",
+        "内容": [
+          "动作",
+          "爆炸半径",
+          "回滚方案",
+          "证据",
+          "批准/拒绝"
+        ]
+      },
+      {
+        "名称": "回放控制",
+        "内容": [
+          "播放/暂停",
+          "速度",
+          "进度条",
+          "跳到事件"
+        ]
+      }
+    ],
+    "交互": [
+      "单击节点 -> Inspector；双击 -> 该 Agent 轨迹",
+      "悬停边 -> 消息摘要；点击 -> 消息详情",
+      "右键节点 -> 暂停/接管/终止（需权限）",
+      "画布支持缩放、平移、框选、节点固定",
+      "Kill Switch 二次确认，执行后画布显示 KILLED 状态"
+    ],
+    "空状态": "显示常驻蜂群、最近 24h Run、健康检查结果、下一步建议；不允许出现纯空白页。",
+    "性能": {
+      "目标": "200 节点、500 边下交互 60fps；首屏快照 < 1s",
+      "策略": [
+        "快照 + 增量 SSE",
+        "节点虚拟化",
+        "边简化/聚合",
+        "低性能模式关闭动画"
+      ]
+    },
+    "可访问性": [
+      "键盘可达",
+      "屏幕阅读器可读节点状态",
+      "对比度达标",
+      "不依赖颜色",
+      "减少动画选项"
+    ],
+    "前端建议": {
+      "框架": "React + React Flow（或 Cytoscape.js）",
+      "状态": "Zustand/Redux 管理快照与增量",
+      "传输": "SSE 优先；需要双向控制时再上 WebSocket",
+      "构建": "Vite 构建后由 FastAPI 静态托管；不要把 CDN 作为生产依赖"
+    },
+    "待补充": {
+      "说明": "已由 v1.1 补充完成，实现以本节为准。",
+      "节点视觉稿与设计令牌": {
+        "复用既有主题变量": "严格复用 apps/web/index.html 的 CSS Token（--bg-void: #05070e, --bg-canvas: #060913, --bg-panel, --accent-cyan: #00f0ff, --accent-magenta: #ff2a6d, --accent-amber: #fcee09, --accent-emerald: #00ff9d, --accent-purple: #b829ff；支持 dark/light 主题切换）。",
+        "状态令牌映射": {
+          "IDLE": {
+            "color": "--text-muted",
+            "icon": "dot-outline",
+            "label": "待命"
+          },
+          "BUSY": {
+            "color": "--accent-cyan",
+            "icon": "pulse-spin",
+            "label": "执行中"
+          },
+          "WAITING": {
+            "color": "--accent-amber",
+            "icon": "pause-shield",
+            "label": "等待/挂起"
+          },
+          "DONE": {
+            "color": "--accent-emerald",
+            "icon": "check-circle",
+            "label": "完成"
+          },
+          "FAILED": {
+            "color": "--accent-magenta",
+            "icon": "alert-triangle",
+            "label": "失败"
+          },
+          "KILLED": {
+            "color": "--accent-magenta",
+            "icon": "octagon-stop",
+            "label": "已终止"
+          },
+          "PAUSED_FOR_TAKEOVER": {
+            "color": "--accent-purple",
+            "icon": "user-hand",
+            "label": "人工接管"
+          }
+        },
+        "节点卡片结构(3段式)": [
+          "顶栏：几何形状徽标 + 职能名（禁用虚拟人名，遵循 core/agents/base.py 约定）+ 状态图标与文本标签",
+          "中栏：当前 SwarmTask 摘要 + 关联 asset_id 标签",
+          "底栏：耗时(s) + tokens_used + 租约心跳健康点"
+        ]
+      },
+      "前端状态同步与CSP合规": {
+        "状态同步状态机": "INITIAL_FETCH (/graph) -> STREAMING (SSE, 校验 event.seq == lastSeq + 1) -> GAP_DETECTED/RESYNC (调用 /graph 并丢弃过时事件) -> REPLAY_PAUSED (拖动回放进度条时断开实时覆盖，基于 swarm_events 本地重构任意 seq 的图快照)。",
+        "CSP修复要求": "必须在 apps/api/main.py 的 attach_security_headers 中为 /swarm 与 /assets 路径配置严格 SPA CSP：default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'（禁止回退到 default-src 'none' 导致白屏，且 React/Vite 产物流禁用内联脚本）。",
+        "桌面端与旧控制台兼容": "保留 /console 与 apps/desktop/launcher.py (AegisForge.exe) 兼容；默认 Web 访问 / 跳转 /swarm。"
+      },
+      "响应式与大屏模式": {
+        "桌面端(>=1280px)": "左 Mission/Run 列表(可折叠) + 中 Swarm Canvas + 右 Inspector/Approval 抽屉 + 底可拖拽 Timeline。",
+        "平板/移动端(<1024px)": "画布切为只读概览 + 底部 Tab 切换（任务流 / 审批收件箱 / 告警摘要），审批与 Kill Switch 保持置顶。",
+        "大屏NOC模式": "?mode=noc 隐藏编辑工具栏，放大 KPI 条与健康蜂群拓扑，自动轮播活跃 Run 与待审批队列。"
+      },
+      "多租户切换器": "顶部栏仅展示服务端 Principal 返回的 tenant_id 徽章；只有持有跨租户 OIDC 声明的用户才允许在重新认证后切换租户上下文，严禁前端通过 Header 伪造 X-Tenant-Id。"
+    }
+  },
+  "九_自治与安全": {
+    "自治等级": [
+      {
+        "等级": "L0",
+        "名称": "手动",
+        "允许": [
+          "只读诊断",
+          "生成报告"
+        ],
+        "写操作": "禁止",
+        "适用": "新接入/高敏感库"
+      },
+      {
+        "等级": "L1",
+        "名称": "观察",
+        "允许": [
+          "巡检",
+          "告警",
+          "建议"
+        ],
+        "写操作": "禁止",
+        "适用": "默认观察期"
+      },
+      {
+        "等级": "L2",
+        "名称": "建议+审批",
+        "允许": [
+          "诊断",
+          "生成修复方案"
+        ],
+        "写操作": "必须审批",
+        "适用": "新客户默认"
+      },
+      {
+        "等级": "L3",
+        "名称": "低风险自动",
+        "允许": [
+          "低风险修复",
+          "自动验证"
+        ],
+        "写操作": "低风险自动，高风险审批",
+        "适用": "稳定客户"
+      },
+      {
+        "等级": "L4",
+        "名称": "策略内全自动",
+        "允许": [
+          "策略内全部动作"
+        ],
+        "写操作": "自动",
+        "适用": "仅沙箱/非生产"
+      }
+    ],
+    "策略字段": {
+      "autonomy_level": "L0-L4",
+      "allowed_actions": "工具白名单",
+      "forbidden_actions": "硬禁止，优先级最高",
+      "blast_radius": {
+        "max_instances": 1,
+        "max_rows": 1000,
+        "max_duration_s": 300,
+        "max_concurrent_agents": 8
+      },
+      "change_window": {
+        "days": [
+          "MON",
+          "TUE"
+        ],
+        "start": "02:00",
+        "end": "05:00",
+        "timezone": "Asia/Shanghai"
+      },
+      "budget": {
+        "max_tokens": 200000,
+        "max_cost_usd": 5,
+        "max_tool_calls": 100,
+        "max_seconds": 900
+      },
+      "approval_roles": [
+        "Administrator",
+        "DBA"
+      ],
+      "rollback_required": true,
+      "verification_required": true
+    },
+    "硬性红线": [
+      "未审批不得执行任何生产写操作。",
+      "FIXER 不得执行 DROP/TRUNCATE/批量 DELETE/跨租户操作。",
+      "VERIFIER 不得由 FIXER 兼任。",
+      "所有 Agent 默认只读；写工具必须显式授权。",
+      "Kill Switch 触发后 5 秒内停止新 spawn 与执行。",
+      "预算耗尽必须停止，不得静默超支。",
+      "任何跨租户数据访问直接拒绝并审计。"
+    ],
+    "审批门": {
+      "触发": [
+        "高风险动作",
+        "爆炸半径超限",
+        "变更窗口外",
+        "L2 的所有写操作",
+        "双人复核规则"
+      ],
+      "流程": [
+        "生成审批单",
+        "附证据/回滚方案/影响面",
+        "通知审批人",
+        "批准后签发一次性 token",
+        "FIXER 凭 token 执行",
+        "token 用完即废"
+      ],
+      "超时": "默认 30 分钟；超时自动拒绝并暂停 Run"
+    },
+    "Kill Switch": {
+      "范围": [
+        "单 Run",
+        "单租户",
+        "全局"
+      ],
+      "动作": [
+        "停止 spawn",
+        "取消排队任务",
+        "中断执行中 Agent",
+        "冻结写工具",
+        "保留审计"
+      ],
+      "权限": "swarm:control + 二次确认",
+      "审计": "swarm_interventions + security_events"
+    },
+    "回滚": [
+      "变更前快照",
+      "回滚脚本/补偿动作",
+      "回滚验证",
+      "回滚失败升级人工"
+    ],
+    "待补充": {
+      "说明": "已由 v1.1 补充完成，并与 PolicyEngine / ApprovalService / ToolGateway 对齐。",
+      "LAB到PROD演进门禁": {
+        "当前代码现实": "core/security/policy.py 与 core/approval/service.py 硬拒绝所有非 LAB 环境写入（PROD_TARGET_NOT_ALLOWED / ENVIRONMENT_NOT_LAB）。",
+        "分阶段解锁条件(需待决策拍板)": [
+          "阶段A(当前基线): 仅 LAB 环境允许 R2 写入；PROD 仅允许 R0 只读巡检（L0/L1）。",
+          "阶段B(L2受控生产): 新增环境层级 STAGING/PROD_CONTROLLED；仅在 ToolDefinition.allowed_environments 显式包含且由 Administrator + Approver 签发变更策略后开放 R2 审批执行。",
+          "阶段C(L3低风险自动): 仅开放幂等、单实例、影响行数=0或严格有界且自带 CompensationSpec 的 R1/低风险 R2 动作，仍必须经过 ToolGateway 写入 step_prepared/step_observed 与 approval_consumptions（由 PolicyAutoGrant 签章，绝不绕过唯一执行链）。"
+        ]
+      },
+      "工具风险分级表": [
+        {
+          "tool": "metrics.query / logs.query / alerts.read / mysql.show_status / mysql.explain / pg.stat",
+          "domain": "database/obs",
+          "side_effect": "read",
+          "risk": "R0",
+          "approval": "无",
+          "dual_review": false
+        },
+        {
+          "tool": "k8s.get / k8s.describe / k8s.logs / host.metrics / sast.read / sca.read",
+          "domain": "k8s/host/appsec",
+          "side_effect": "read",
+          "risk": "R0",
+          "approval": "无",
+          "dual_review": false
+        },
+        {
+          "tool": "sandbox.dry_run / target.readback / mysql.analyze_table(受控采样)",
+          "domain": "cross",
+          "side_effect": "read/experiment",
+          "risk": "R1",
+          "approval": "无(受并发与QPS熔断限制)",
+          "dual_review": false
+        },
+        {
+          "tool": "mysql.kill_query(单非关键只读会话) / k8s.rollout_restart(单无状态副本) / appsec.create_pr_patch",
+          "domain": "cross",
+          "side_effect": "write",
+          "risk": "R2",
+          "approval": "L2需单人Approver；L3需策略白名单+ToolGateway",
+          "dual_review": false
+        },
+        {
+          "tool": "mysql.kill_trx(写事务) / k8s.scale_replicas / host.restart_service / mysql.add_index_online",
+          "domain": "cross",
+          "side_effect": "write",
+          "risk": "R2_HIGH",
+          "approval": "强制人工Approver + 变更窗口",
+          "dual_review": true
+        },
+        {
+          "tool": "ALTER TABLE(锁表) / 主从切换 / 权限变更(GRANT/REVOKE) / 配置全局参数写",
+          "domain": "database",
+          "side_effect": "write",
+          "risk": "R3",
+          "approval": "禁止Agent自动执行（仅生成人工工单/Runbook）",
+          "dual_review": true
+        },
+        {
+          "tool": "DROP / TRUNCATE / 无WHERE批量DELETE / 跨租户操作",
+          "domain": "database",
+          "side_effect": "write",
+          "risk": "R4",
+          "approval": "硬禁止（PolicyEngine直接阻断）",
+          "dual_review": true
+        }
+      ],
+      "自治等级到动作映射": {
+        "L0_手动": {
+          "允许风险": [
+            "R0"
+          ],
+          "写操作": "全禁",
+          "需要审批": "不适用"
+        },
+        "L1_观察": {
+          "允许风险": [
+            "R0",
+            "R1(仅只读沙箱)"
+          ],
+          "写操作": "全禁",
+          "需要审批": "不适用"
+        },
+        "L2_建议审批": {
+          "允许风险": [
+            "R0",
+            "R1",
+            "R2"
+          ],
+          "写操作": "全部R2写入必须人工审批",
+          "需要审批": "Approver(单人或双人)"
+        },
+        "L3_低风险自动": {
+          "允许风险": [
+            "R0",
+            "R1",
+            "R2(白名单低风险自动, 高风险审批)"
+          ],
+          "写操作": "白名单内走ToolGateway自动授信，高风险走审批",
+          "需要审批": "高风险与窗口外动作"
+        },
+        "L4_沙箱全自动": {
+          "允许风险": [
+            "R0",
+            "R1",
+            "R2"
+          ],
+          "写操作": "仅限 LAB/Sandbox 环境自动",
+          "需要审批": "禁止用于 PROD"
+        }
+      },
+      "爆炸半径默认值": {
+        "max_instances_per_run": 1,
+        "max_affected_rows": 1000,
+        "max_estimated_lock_wait_ms": 5000,
+        "max_single_tool_timeout_ms": 5000,
+        "max_concurrent_ro_probes_per_asset": 2,
+        "max_concurrent_write_per_asset": 1,
+        "max_concurrent_agents_per_run": 8
+      },
+      "双人复核适用范围": [
+        "目标环境为 PROD 且属于 CORE_TRADE / HIGH_FINANCE 业务等级",
+        "变更时间落在 change_window 之外（紧急修复）",
+        "涉及有状态服务重启、写事务终止或受影响行数预估 > 100",
+        "同一资产 24 小时内发生过至少 1 次修复后验证失败（VERIFY FAIL）"
+      ],
+      "合规与SoD硬规则": [
+        "approval_roles 仅限 Approver，移除 Administrator；requested_by != approver_id；双人复核时 approver_1 != approver_2。",
+        "沿用 CompensationService 口径：面向人界面与契约严禁将数据库写后补偿描述为'自动回滚(auto-rollback)'，补偿是需独立审批与验证的独立 R2 动作。"
+      ]
+    }
+  },
+  "十_7x24闭环": {
+    "状态机": [
+      "WATCH",
+      "DETECT",
+      "TRIAGE",
+      "PLAN",
+      "DIAGNOSE",
+      "CRITIC",
+      "APPROVE",
+      "ACT",
+      "VERIFY",
+      "LEARN",
+      "IDLE"
+    ],
+    "触发": [
+      {
+        "类型": "cron",
+        "示例": "每 1 分钟轻量巡检；每小时深度扫描；每天基线对比"
+      },
+      {
+        "类型": "slo",
+        "示例": "错误率/延迟/可用性越限"
+      },
+      {
+        "类型": "event",
+        "示例": "SIEM 告警、慢查询、复制延迟、磁盘水位、Pod CrashLoop"
+      },
+      {
+        "类型": "ci",
+        "示例": "PR 门禁、发布后验证"
+      },
+      {
+        "类型": "manual",
+        "示例": "控制台手动发起"
+      }
+    ],
+    "循环": [
+      "WATCH：Sentinel 采集指标/日志/告警，写入黑板",
+      "DETECT：规则/模型判断异常，生成 Incident",
+      "TRIAGE：定级、去重、选择域与资产",
+      "PLAN：Orchestrator 拆解 DAG，分配预算",
+      "DIAGNOSE：专家并行只读诊断",
+      "CRITIC：审查证据与方案，最多 3 轮",
+      "APPROVE：按策略触发审批",
+      "ACT：Fixer 执行最小变更",
+      "VERIFY：Verifier 独立验证",
+      "LEARN：Librarian 沉淀案例/策略",
+      "IDLE：等待下一次触发"
+    ],
+    "调度策略": [
+      "每租户最大并发 Run 默认 2；全局最大 20。",
+      "同一资产同一症状去重窗口 10 分钟。",
+      "深度扫描避开业务高峰；变更窗口外只读。",
+      "预算按租户/天/ Run 三级控制。"
+    ],
+    "升级策略": [
+      "专家连续 2 次超时 -> 升级 Orchestrator 重派。",
+      "Critic 连续 3 次驳回 -> 暂停并转人工。",
+      "审批超时 -> 拒绝并暂停。",
+      "修复失败 -> 自动回滚；回滚失败 -> 立即人工。",
+      "错误预算耗尽 -> 自动降级到 L1 观察模式。"
+    ],
+    "报告": [
+      {
+        "类型": "即时",
+        "触发": "Run 结束",
+        "接收": "值班人/客户"
+      },
+      {
+        "类型": "日报",
+        "触发": "每天固定时间",
+        "内容": "巡检覆盖、发现、修复、未决、成本"
+      },
+      {
+        "类型": "周报",
+        "触发": "每周",
+        "内容": "趋势、Top 问题、策略效果、建议"
+      },
+      {
+        "类型": "月报",
+        "触发": "每月",
+        "内容": "SLA、MTTR、自动化率、节省工时"
+      }
+    ],
+    "待补充": {
+      "说明": "已由 v1.1 补充完成，解决空转烧钱与缺少巡检模板问题。",
+      "L0无LLM巡检与触发门槛": "每 60s 轻量巡检完全由确定性规则探针执行，只更新 swarm_resident_status；仅当连续 2 个采样窗口越限或突发严重告警时，才生成 Incident 并唤醒 TRIAGE 创建 swarm_runs。",
+      "分域巡检项清单": {
+        "database": [
+          "活跃连接数使用率 > 80%（warning）/ > 92%（critical）",
+          "InnoDB 长事务或锁等待持续 > 10s",
+          "主从复制延迟 Seconds_Behind_Source > 30s 或 IO/SQL 线程异常",
+          "慢查询 P95 突变 > 基线 2.5 倍",
+          "表空间/磁盘剩余空间 < 15%",
+          "死锁速率突然升高（> 5次/分钟）"
+        ],
+        "k8s": [
+          "Pod CrashLoopBackOff / ImagePullBackOff / OOMKilled",
+          "Deployment 可用副本数 < 期望副本数持续 > 2m",
+          "Node NotReady / MemoryPressure / DiskPressure"
+        ],
+        "host": [
+          "CPU steal/iowait > 35% 持续 3m",
+          "可用内存 < 10% 或 OOM killer 触发日志",
+          "根目录/数据盘 inode 或容量 > 85%"
+        ],
+        "appsec": [
+          "PR 门禁或每日基线新增高危 CVSS >= 7.0 依赖漏洞",
+          "核心服务暴露面变化或异常高危 SAST 发现"
+        ]
+      },
+      "SLO模板": [
+        {
+          "name": "db_availability",
+          "target": ">= 99.95%",
+          "burn_rate_fast_1h": 14.4,
+          "burn_rate_slow_6h": 6.0
+        },
+        {
+          "name": "db_query_latency_p95",
+          "target": "<= 200ms",
+          "trigger_incident_after_windows": 3
+        },
+        {
+          "name": "mttr_auto_remediation",
+          "target": "P2 <= 10m, P3 <= 30m"
+        }
+      ],
+      "告警抑制与风暴熔断": [
+        "同类去重窗口：同一 (tenant_id, asset_id, symptom_code) 10 分钟内合并到同一活跃 Incident/Run。",
+        "拓扑根因抑制：若宿主机/K8s Node 失联或数据库实例不可达，自动抑制其下挂的慢查询/副本延迟子告警。",
+        "风暴熔断：单租户 1 分钟内新增 Incident > 20 条时，暂停单条自动扩散，合并为一条批处理分诊 Run 并立即升级值班人员。"
+      ],
+      "错误预算与自动降级策略": [
+        "每个租户/任务配置修复错误预算：24 小时内出现 >= 2 次 VERIFY FAIL、NEEDS_RECONCILIATION 或手动 Kill Switch 触发，该租户自动降级为 L1(观察) 模式。",
+        "降级后只能由 Administrator 在复盘完成后显式恢复 L2/L3，并写入 security_events 审计。"
+      ],
+      "值班与通知渠道": {
+        "支持渠道": [
+          "Webhook(经 core/models/ssrf.py 校验)",
+          "Slack/Feishu/DingTalk",
+          "Email",
+          "PagerDuty"
+        ],
+        "升级链": "0m 通知值班人(Operator/Approver) -> 15m 未认领/未审批升级备份审批人 -> 30m 审批超时自动拒绝并暂停 Run。"
+      }
+    }
+  },
+  "十一_可观测性": {
+    "指标": [
+      {
+        "名称": "swarm_runs_total",
+        "类型": "counter",
+        "标签": [
+          "tenant",
+          "status",
+          "trigger"
+        ]
+      },
+      {
+        "名称": "swarm_agents_active",
+        "类型": "gauge",
+        "标签": [
+          "tenant",
+          "role"
+        ]
+      },
+      {
+        "名称": "swarm_agent_heartbeat_miss_total",
+        "类型": "counter",
+        "标签": [
+          "role"
+        ]
+      },
+      {
+        "名称": "swarm_task_queue_age_seconds",
+        "类型": "histogram",
+        "标签": [
+          "tenant"
+        ]
+      },
+      {
+        "名称": "swarm_mttr_seconds",
+        "类型": "histogram",
+        "标签": [
+          "severity",
+          "domain"
+        ]
+      },
+      {
+        "名称": "swarm_auto_fix_success_rate",
+        "类型": "gauge",
+        "标签": [
+          "tenant",
+          "domain"
+        ]
+      },
+      {
+        "名称": "swarm_approval_wait_seconds",
+        "类型": "histogram",
+        "标签": [
+          "action_risk"
+        ]
+      },
+      {
+        "名称": "swarm_cost_usd_total",
+        "类型": "counter",
+        "标签": [
+          "tenant",
+          "role"
+        ]
+      },
+      {
+        "名称": "swarm_false_positive_rate",
+        "类型": "gauge",
+        "标签": [
+          "tenant",
+          "domain"
+        ]
+      },
+      {
+        "名称": "swarm_kill_switch_total",
+        "类型": "counter",
+        "标签": [
+          "scope"
+        ]
+      }
+    ],
+    "追踪": [
+      "run_id",
+      "agent_id",
+      "message_id",
+      "correlation_id",
+      "tool_call_id"
+    ],
+    "日志": "结构化 JSON；禁止记录 token、密码、完整连接串、敏感数据；只记录引用 ID",
+    "审计": [
+      "swarm_events",
+      "security_events",
+      "swarm_interventions",
+      "approval 记录"
+    ],
+    "告警": [
+      "Agent 心跳丢失",
+      "Run 卡住",
+      "审批积压",
+      "成本异常",
+      "Kill Switch 触发",
+      "WORM 写入失败"
+    ]
+  },
+  "十二_多租户与商业化": {
+    "隔离": [
+      "所有表带 tenant_id",
+      "查询强制租户过滤",
+      "Agent 不得跨租户",
+      "模型密钥按租户隔离",
+      "WORM 按租户可导出"
+    ],
+    "配额": [
+      "最大并发 Run",
+      "最大 Agent 数",
+      "每日 token/成本",
+      "保留天数",
+      "最大资产数"
+    ],
+    "计费维度": [
+      "托管实例数",
+      "Agent 工时",
+      "自动修复次数",
+      "扫描次数",
+      "存储/归档"
+    ],
+    "套餐": [
+      {
+        "名称": "Observe",
+        "自治": "L1",
+        "内容": [
+          "巡检",
+          "告警",
+          "报告"
+        ]
+      },
+      {
+        "名称": "Assist",
+        "自治": "L2",
+        "内容": [
+          "诊断",
+          "修复建议",
+          "审批"
+        ]
+      },
+      {
+        "名称": "Autopilot",
+        "自治": "L3",
+        "内容": [
+          "低风险自动修复",
+          "高风险审批",
+          "SLA"
+        ]
+      },
+      {
+        "名称": "Sandbox",
+        "自治": "L4",
+        "内容": [
+          "策略内全自动",
+          "仅非生产"
+        ]
+      }
+    ],
+    "一人公司工作流": [
+      "早上看日报：昨天发现/修复/未决/成本",
+      "审批收件箱：只处理高风险动作",
+      "异常升级：只有系统无法处理时才通知",
+      "周报：趋势与策略建议",
+      "客户门户：只读状态与报告"
+    ],
+    "待补充": {
+      "说明": "已由 v1.1 补充完成，配额字段映射到 swarm_tenant_quotas 与 TenantQuota。",
+      "套餐配额默认值": {
+        "Observe": {
+          "max_concurrent_runs": 1,
+          "max_agents_per_run": 4,
+          "max_daily_tokens": 100000,
+          "max_assets": 10,
+          "max_sse_connections": 5,
+          "retention_days": 7
+        },
+        "Assist": {
+          "max_concurrent_runs": 2,
+          "max_agents_per_run": 8,
+          "max_daily_tokens": 500000,
+          "max_assets": 30,
+          "max_sse_connections": 10,
+          "retention_days": 30
+        },
+        "Autopilot": {
+          "max_concurrent_runs": 5,
+          "max_agents_per_run": 12,
+          "max_daily_tokens": 2000000,
+          "max_assets": 100,
+          "max_sse_connections": 25,
+          "retention_days": 90
+        },
+        "Sandbox": {
+          "max_concurrent_runs": 3,
+          "max_agents_per_run": 8,
+          "max_daily_tokens": 1000000,
+          "max_assets": 20,
+          "max_sse_connections": 10,
+          "retention_days": 14
+        }
+      },
+      "INV06合规计费计量": {
+        "原则": "严格对齐 core/models/quota.py，仅基于真实可观测用量计费；未配置单价时 cost_usd 为 NULL，严禁内部估算。",
+        "计量指标": [
+          "managed_assets_hours",
+          "runs_succeeded_count",
+          "prompt_tokens_actual",
+          "completion_tokens_actual",
+          "verified_remediations_count",
+          "worm_archive_gb"
+        ]
+      },
+      "租户数据驻留与Onboarding": {
+        "数据隔离": "KMS 密钥与 BYOK model_providers 按 tenant_id 隔离；WORM 对象存储按 <prefix>/<tenant_id>/ 分目录导出，禁止跨租户检索。",
+        "标准接入流程": [
+          "1. 创建租户与管理员账号（强制强密码策略与 MFA 注册）",
+          "2. 创建 Approver 账号（与 Operator/Administrator 职责分离）",
+          "3. 配置目标只读账号与环境指纹，完成健康探针验收",
+          "4. 强制开启 7 天 L1 观察基线期并校准误报阈值",
+          "5. 按需签署变更窗口与爆炸半径策略后开启 L2"
+        ]
+      }
+    }
+  },
+  "十三_实施阶段": [
+    {
+      "阶段": "P0 蜂群内核",
+      "目标": "能并发跑起来，事件能投影成图",
+      "交付": [
+        "迁移 020：swarm_missions/runs/agents/edges/messages/blackboard/events/interventions",
+        "core/swarm/：models、registry、bus、orchestrator、lease、projector",
+        "swarmd 常驻进程：MissionScheduler + Orchestrator + LeaseManager",
+        "AgentRuntime 适配现有 core/agent/loop.py",
+        "API：missions/runs/graph/stream/kill",
+        "最小画布：只读节点+边+状态"
+      ],
+      "验收": [
+        "一个 mission 并行拉起 4 个 specialist",
+        "Worker 被杀后租约过期自动重派",
+        "SSE 能收到 spawn/status/finish",
+        "所有动作可在 swarm_events 回放"
+      ]
+    },
+    {
+      "阶段": "P1 默认拓扑与可视化",
+      "目标": "默认打开就是蜂群，能干预",
+      "交付": [
+        "常驻/临时角色注册与能力矩阵",
+        "动态 spawn/retire、fan-out 预算",
+        "React Flow 画布、时间线、Inspector、审批抽屉",
+        "回放、暂停/恢复/接管/Kill Switch",
+        "旧 /console 降级为次级页面"
+      ],
+      "验收": [
+        "默认路由 /swarm 显示常驻蜂群",
+        "200 节点/500 边交互流畅",
+        "一次 Run 可完整回放",
+        "Kill Switch 5 秒内停止"
+      ]
+    },
+    {
+      "阶段": "P2 7x24 自治闭环",
+      "目标": "无人值守巡检与受控修复",
+      "交付": [
+        "Mission 模板：健康巡检/SLO/告警/CI",
+        "Sentinel + Triage + Critic + Fixer + Verifier 闭环",
+        "自治等级 L1-L3、审批门、爆炸半径、变更窗口",
+        "日报/周报、错误预算、自动降级"
+      ],
+      "验收": [
+        "低风险故障自动修复并验证",
+        "高风险动作审批前零写入",
+        "连续 24h soak 无失控 spawn/预算超支",
+        "MTTR/自动化率可观测"
+      ]
+    },
+    {
+      "阶段": "P3 一人公司产品化",
+      "目标": "可对外交付的 AI 运维团队",
+      "交付": [
+        "多租户配额/公平调度/计费",
+        "客户门户、报告订阅、审批收件箱",
+        "Playbook 市场、策略模板",
+        "SLA/审计导出/合规包"
+      ],
+      "验收": [
+        "新租户 1 小时内完成接入",
+        "连续 7 天只需处理审批与异常",
+        "账单/配额/隔离可核验"
+      ]
+    }
+  ],
+  "十四_验收标准": {
+    "功能": [
+      "默认入口是蜂群画布",
+      "一个 Mission 可并行拉起 ≥4 个专家",
+      "Agent 崩溃可自动重派",
+      "审批前无生产写",
+      "Kill Switch 5 秒内生效",
+      "Run 可完整回放"
+    ],
+    "性能": [
+      "图快照 <1s；SSE 增量 <2s",
+      "200 节点/500 边 60fps",
+      "Mission 调度延迟 P95 <5s"
+    ],
+    "安全": [
+      "租户隔离测试通过",
+      "越权/注入/重放测试通过",
+      "审计链完整",
+      "预算不可绕过",
+      "敏感信息不落日志"
+    ],
+    "可靠性": [
+      "Worker 失联自动重派",
+      "Orchestrator 失联停止新任务",
+      "WORM 不可写时 fail closed",
+      "24h soak 无内存/租约泄漏"
+    ],
+    "产品": [
+      "新用户 10 分钟内看懂蜂群状态",
+      "审批收件箱可用",
+      "日报/周报可订阅",
+      "成本可归因到租户/Run/角色"
+    ]
+  },
+  "十五_与现有代码映射": {
+    "core/orchestrator/state_graph.py": "保留；作为 AgentRuntime 内层计划与回放引擎；新增 swarm_run_id/agent_id 关联。",
+    "core/agents/supervisor.py": "重构/包装为 SwarmOrchestrator 的 planner/dispatcher；保留预算与串行确定性能力作为单分支模式。",
+    "core/agents/specialists/*": "注册为 AgentRegistry 的 domain specialist；工具白名单沿用现有只读工具。",
+    "core/agent/loop.py": "作为 AgentRuntime 单实例执行循环；增加 heartbeat/lease/cancel 钩子。",
+    "workers/queue.py、workers/heartbeat.py、workers/runner.py": "扩展为 swarm worker：领取 agent lease、上报心跳、支持重派。",
+    "core/tasks/*": "任务/步骤继续承载具体执行；新增 swarm_run_id、agent_id 字段映射。",
+    "core/approvals/*": "复用为 ApprovalGate；审批单增加 blast_radius/rollback/verification 字段。",
+    "core/audit/* 与 security_events": "复用；新增 swarm 事件类型；所有事件进 WORM。",
+    "apps/api/routes/*": "新增 /v1/swarm/*；旧 /v1/tasks 保留兼容。",
+    "apps/web/index.html": "保留旧控制台；新增 React 画布构建产物，默认路由切换。",
+    "database/migrations/*": "新增 020_swarm_runtime.sql；不修改既有表语义，只加可空关联字段。"
+  },
+  "十六_待决策问题": [
+    {
+      "问题": "消息总线用 MySQL 轮询还是 Redis Streams？",
+      "建议": "P0 用 MySQL（少依赖、可审计）；P2 高并发再引入 Redis 加速。",
+      "影响": "延迟、运维复杂度、部署依赖"
+    },
+    {
+      "问题": "Agent 执行是同进程还是独立 Worker？",
+      "建议": "独立 Worker + 租约；API 不执行长任务。",
+      "影响": "隔离、伸缩、故障恢复"
+    },
+    {
+      "问题": "前端用 React Flow 还是 Cytoscape？",
+      "建议": "React Flow（节点交互/自定义组件更合适）；超大图再评估 Cytoscape。",
+      "影响": "开发成本、性能、视觉"
+    },
+    {
+      "问题": "v1 是否允许任何生产写自动执行？",
+      "建议": "否；L2 默认，L3 仅低风险且需稳定期。",
+      "影响": "风险、客户信任、合规"
+    },
+    {
+      "问题": "默认拓扑是中心辐射还是纯分层？",
+      "建议": "中心辐射 + 分层混合；画布可切换。",
+      "影响": "可读性、布局算法"
+    },
+    {
+      "问题": "事件保留与成本？",
+      "建议": "热 30 天 + WORM 归档；消息 7 天。",
+      "影响": "存储成本、回放能力"
+    },
+    {
+      "问题": "多租户共享 Worker 还是独占？",
+      "建议": "共享池 + 配额/隔离；高敏客户可独占。",
+      "影响": "成本、隔离等级"
+    },
+    {
+      "问题": "模型路由与成本上限？",
+      "建议": "角色分级：哨兵小模型、专家中/大模型、Critic 独立模型；每 Run 硬预算。",
+      "影响": "效果、成本、延迟"
+    },
+    {
+      "问题": "一人公司的边界？",
+      "建议": "人负责策略、审批、异常；系统负责巡检、诊断、低风险修复、报告。",
+      "影响": "产品定位、SLA"
+    }
+  ],
+  "十七_给其他AI的补充指令": {
+    "任务": "在不违反不变量的前提下，补充/优化本规格，输出可直接用于实现的增量。",
+    "优先补充": [
+      "角色能力矩阵与工具风险分级",
+      "数据表字段的完整 DDL 与索引",
+      "SSE 与前端状态同步细节",
+      "自治等级到具体动作的映射",
+      "7x24 巡检项与 SLO 模板",
+      "多租户配额与计费模型",
+      "失败/回滚/升级状态机",
+      "性能与容量规划"
+    ],
+    "输出格式": {
+      "首选": "JSON Patch（RFC 6902）",
+      "备选": "完整 JSON + 变更说明",
+      "必须包含": [
+        "变更理由",
+        "风险",
+        "影响的验收项",
+        "待决策项"
+      ]
+    },
+    "禁止": [
+      "删除审计/审批/只读优先/租户隔离/Kill Switch",
+      "把蜂群改成无边界自由对话",
+      "引入未评估的外部依赖作为硬要求",
+      "为待决策项写死实现",
+      "忽略现有代码映射"
+    ],
+    "自检清单": [
+      "默认入口是否仍是蜂群画布？",
+      "是否仍能回放？",
+      "是否仍能 5 秒内 Kill？",
+      "高风险动作是否仍需审批？",
+      "是否所有 Agent 都有预算/租约/超时？",
+      "是否所有跨租户访问都被拒绝？"
+    ]
+  },
+  "十八_v1评审缺陷与架构纠偏": [
+    {
+      "id": "CRIT-P0-01",
+      "严重度": "P0",
+      "v1位置": "九_自治与安全(L3/L4) / 七_API契约 / 四_默认蜂群拓扑(FIXER)",
+      "问题": "v1 声称 L3/L4 可不经审批自动写生产，且由 MessageBus 传递一次性 token 给 FIXER；这直接违反既有 PolicyEngine (PROD_TARGET_NOT_ALLOWED)、ApprovalService (ENVIRONMENT_NOT_LAB) 及 ToolGateway (9项重算校验 + approval_consumptions 单次消费)，且 token 进 MessageBus/LLM 上下文存在泄露和 TOCTOU 参数篡改风险。",
+      "v1_1修正": "禁止绕过 ToolGateway；FIXER 仅传递 approval_id，由 ToolGateway 重算 action_digest 后消费；确立 LAB->STAGING->PROD 分阶段解锁待决策门。"
+    },
+    {
+      "id": "CRIT-P0-02",
+      "严重度": "P0",
+      "v1位置": "三_总体架构(部署形态) / 十三_实施阶段 / 十五_与现有代码映射",
+      "问题": "v1 将 AgentRuntime(core/agent/loop.py, 需要访问大模型) 与 Worker(执行工具访问目标库)合为同一进程，击穿 P6-T1 确立的 model_net 与 lab_net 零信任物理/网络隔离边界。",
+      "v1_1修正": "拆分为 reasoning_worker (control_net + model_net，通过 017 只读派发队列取数) 与 execution_worker (control_net + lab_net, DG_MODEL_PROVIDER=disabled)。"
+    },
+    {
+      "id": "CRIT-P0-03",
+      "严重度": "P0",
+      "v1位置": "四_默认蜂群拓扑(FIXER) / 九_自治与安全(回滚) / 十_7x24闭环",
+      "问题": "v1 多次要求写操作失败后'自动回滚(auto-rollback)'；这违背核心不变量 AC-11 (core/tools/contracts.py 与 core/verification/compensation.py)：数据库写操作不存在自动回滚，补偿是独立审批的 R2 动作，且未知结果必须收敛为 NEEDS_RECONCILIATION。",
+      "v1_1修正": "将自动回滚纠正为独立审批的 CompensationService 流程 + NEEDS_RECONCILIATION 状态收敛。"
+    },
+    {
+      "id": "CRIT-P0-04",
+      "严重度": "P0",
+      "v1位置": "六_数据模型 / 七_API契约 / 八_可视化规格 / 九_自治与安全",
+      "问题": "多处隐性破坏既有多租户、审计与认证防线：(1) 6 张核心 swarm 表缺失 tenant_id 与复合外键；(2) swarm_events 无哈希链且使用 AUTO_INCREMENT 易导致 SEQ_GAP，还把高频蜂群事件混入全局单链 security_events；(3) 声明热数据 7/30 天清理却忽略 dg_ctl 零 DELETE/UPDATE 授权限制；(4) 漏掉 apps/api/main.py 对非 /console 路径强制下发 CSP default-src 'none' 的限制，会导致 /swarm 白屏；(5) 发明不存在的 DBA 角色并误把审批权交给 Administrator（违反 SoD）。",
+      "v1_1修正": "全部表补齐 tenant_id 与复合外键；swarm_events 对齐 per-run 连续 seq + previous_event_hash 防叉链；清理改由分区或管理员归档批处理；显式给出 /swarm SPA CSP 规则；角色权限严格映射至 Viewer/Operator/Approver/Administrator/ServiceWorker/Auditor。"
+    },
+    {
+      "id": "CRIT-P1-05",
+      "严重度": "P1",
+      "v1位置": "十_7x24闭环 / 五_运行时模型",
+      "问题": "每 1 分钟 cron 巡检若直接创建 Run 并调模型会造成账单爆炸和海量空转 Run 污染画布；且常驻角色与强绑定 run_id 的 AgentInstance 模型冲突。",
+      "v1_1修正": "拆出无 LLM 的 L0 规则探针与 swarm_resident_status 常驻健康表，仅故障越限时才创建 Run。"
+    },
+    {
+      "id": "CRIT-P1-06",
+      "严重度": "P1",
+      "v1位置": "五_运行时模型 / 四_默认蜂群拓扑 / 二_现状评估",
+      "问题": "缺少 DAG 逻辑任务实体 (SwarmTask) 与 fencing_token；未区分只读资产并发限制与排他写锁；peer_query 存在环路死锁风险；Blackboard 缺写入 ACL 易被投毒；遗漏了既有代码中重要的 HypothesisVerifierAgent、EvolutionAgent(ShadowEvaluator>=0.95 门禁) 与 Reconciler。",
+      "v1_1修正": "新增 swarm_tasks、swarm_leases(fencing_token + 生成列互斥)、Blackboard 键前缀 ACL、peer_query 非阻塞防环约束，并把既有三个核心组件纳入拓扑。"
+    },
+    {
+      "id": "CRIT-P1-07",
+      "严重度": "P1",
+      "v1位置": "三_总体架构 / 五_运行时模型 / 七_API契约 / 十一_可观测性",
+      "问题": "swarmd 单进程存在单点/双活冲突；TAKEOVER 与 5s Kill Switch 缺少执行中断与下游收敛闭环；Run 状态机漏掉 NEEDS_RECONCILIATION；SSE 事件清单漏掉 tool.called/tool.result 且缺脱敏与重连机制；SWARM_* 错误码与 core/errors.py 重复；cost_used NOT NULL DEFAULT 0 违背 INV-06 不估算成本原则。",
+      "v1_1修正": "补充 swarmd MySQL 租约选主、TAKEOVER 人工覆盖接口、对齐 15 状态机、补齐 SSE 事件与预脱敏/断线重连协议、复用既有 ErrorCode、将成本字段改为可空 + cost_available。"
+    },
+    {
+      "id": "CRIT-P2-08",
+      "严重度": "P2",
+      "v1位置": "使用说明(阅读顺序) / 八_可视化规格 / 十三_实施阶段",
+      "问题": "阅读顺序漏列 十一、十二、十七 章节；200 节点/500 边性能目标与单 Run fan-out<=8 语义未对齐；未考虑迁移 020 配套回滚脚本及桌面壳 AegisForge.exe 兼容。",
+      "v1_1修正": "修正阅读顺序、澄清 200 节点对应多 Run/大资产总览视图、补齐 rollback/020_rollback.sql 与桌面端兼容说明。"
+    }
+  ],
+  "十九_性能与容量规划": {
+    "典型规模基准": {
+      "单Run平均规模": "1 Orchestrator + 1 Triage + 2..4 Specialists + 1 Critic + (可选 1 Fixer + 1 Verifier + 1 Reporter/Librarian) ≈ 6~12 个 AgentInstance，产生 60~150 条 swarm_events，总事件体积 ~120~250 KB。",
+      "多Run集群总览视图(200节点/500边)": "对应单个租户开启 20 个并发 Run 或跨 100+ 资产的全局巡检聚合画布；单 Run 内 fan-out 仍硬上限 <= 8。"
+    },
+    "控制库吞吐与升级门槛": {
+      "MySQL8轮询基线(P0-P1)": "适用 <= 20 全局并发 Run、<= 50 活跃 Agent 实例；swarm_messages 轮询间隔 250ms~500ms（按索引 (tenant_id, to_agent_id, ack_at, created_at) 覆盖查询），控制库写入 < 300 QPS，MySQL 8.0 单主库可轻松承载。",
+      "RedisStreams升级阈值(P2+)": "当全局并发 Run > 30、MessageBus > 500 msg/s 或需要 < 50ms 跨进程 SSE 广播扇出时，启用 Redis Streams 作为消息/事件加速层（控制库仍是唯一审计真相源，Redis 丢失可从 swarm_events 重建）。"
+    },
+    "SSE与API资源预算": {
+      "单API副本SSE连接": "限制单租户 <= 10、单 API 实例 <= 200 并发 SSE（每个连接 150ms 批推合并，内存开销 < 256KB/连接），避免占满 DB 连接池（SSE 推送线程/协程按批次轮询快照或订阅内部广播器，**禁止**每个 SSE 连接独占 1 条 MySQL 长连接！）。",
+      "关键红线": "Api 进程内绝不运行同步阻塞循环占用 uvicorn worker；所有 DB 访问通过异步/线程池短借还（db_pool_max_size 隔离）。"
+    },
+    "存储增长估算(按500Runs/天)": {
+      "swarm_events": "500 * 120 * 1.5KB ≈ 90 MB/天，30 天热存 ≈ 2.7 GB（含索引约 4.5 GB），完全可控。",
+      "swarm_messages": "7 天热存约 < 1 GB。",
+      "WORM归档": "按批压缩后上传 S3/MinIO Object Lock，年增量 < 15 GB/千次巡检租户。"
+    }
+  },
+  "二十_变更说明与门禁影响": {
+    "变更理由": "v1.0 作为高层方向稿较完整，但在与 DBGuaredian 既有代码基线（W01-W12 及 2026-12-07 安全整改）对接时存在 4 类 P0 级安全/不变量冲突与 4 类 P1/P2 级运行时与模型缺口。v1.1 在保留原不变量的基础上补全可执行 DDL、双网 Worker 拆分、补偿语义、SSE 细节、工具风险矩阵与容量规划。",
+    "涉及写操作_权限_多租户隔离的风险专项说明": [
+      {
+        "领域": "数据库写操作",
+        "风险": "若按 v1 在 L3 跳过审批、在失败时自动回滚、或在单一 worker 中同时连接模型与生产库，会破坏 INV-01 唯一执行链与 P6-T1 隔离，并可能因无审批反向写入导致数据损坏。",
+        "缓解措施": "v1.1 强制拆分 reasoning_worker 与 execution_worker；所有写入经 ToolGateway 消费一次性审批/策略签章；未知结果收敛为 NEEDS_RECONCILIATION；补偿由独立审批的 CompensationService 执行；严格受限于 LAB->STAGING->PROD 解锁门禁。"
+      },
+      {
+        "领域": "权限模型(RBAC & SoD)",
+        "风险": "v1 引入未注册的 DBA 角色并让 Administrator 拥有审批权，同时遗漏了 /swarm 路径的 CSP 与速率限制边界。",
+        "缓解措施": "严格映射至 core/security/roles.py 六个既有角色；保持 Administrator 与 Approver 职责分离；为 /swarm 静态前端配置不含 unsafe-inline 的严格 script-src 'self' CSP。"
+      },
+      {
+        "领域": "多租户隔离与只追加审计",
+        "风险": "v1 六张表缺少 tenant_id，且要求运行时清理热表与混用 security_events，易造成跨租户数据泄漏、dg_ctl 越权或审计链断裂。",
+        "缓解措施": "全表补齐 tenant_id 与复合租户外键；swarm_events 独立采用 per-run 连续 seq + previous_event_hash 防叉链；保留 dg_ctl 零 DDL/对审计表零 DELETE；热存回收走分区或已验证 WORM 后的管理员离线归档。"
+      }
+    ],
+    "影响的验收项": [
+      "十四_验收标准.功能: 增加『双网 Worker 物理隔离验证』『TAKEOVER 人工接管不死锁』『UNKNOWN_OUTCOME 必收敛至 NEEDS_RECONCILIATION』",
+      "十四_验收标准.安全: 增加『/swarm 严格 CSP 验证』『Blackboard 越权键写入拦截』『Approver 与 Administrator 职责分离校验』『SSE 载荷零敏感明文泄漏』",
+      "十四_验收标准.性能与可靠性: 增加『swarmd 主备选主切换 <15s』『L0 60s 巡检零多余 Run 与零 LLM 消耗』『SSE 并发连接不占用 DB 长连接』"
+    ],
+    "新增待决策项": [
+      {
+        "问题": "何时以及以何种控制条件放开 PolicyEngine 的 PROD_TARGET_NOT_ALLOWED 与 ApprovalService 的 ENVIRONMENT_NOT_LAB？",
+        "建议": "P0/P1 严格保持 LAB-only + PROD 只读；P2 经独立安全门禁评审后，按 ToolDefinition 白名单灰度开放 PROD_CONTROLLED 人工审批写入 (L2)。"
+      },
+      {
+        "问题": "L3 低风险白名单自动执行是否采用预签章 PolicyAutoGrant 记录入 approval_consumptions？",
+        "建议": "是，确保任何生产写操作在数据库中都有可对账的消费台账，绝不允许绕过 ToolGateway。"
+      },
+      {
+        "问题": "是否保留或彻底禁用 SPECIALIST 间直连 peer_query？",
+        "建议": "P0/P1 禁直连，统一经 Blackboard + ORCHESTRATOR 拆子任务；P2 若需 peer_query，必须强制防环 visited_agent_ids 与非阻塞只读快照。"
+      },
+      {
+        "问题": "swarm_blackboard / swarm_messages 过期清理采用 MySQL 按时间 RANGE 分区还是管理员定期归档批处理？",
+        "建议": "优先按月/按周分区 + DG_ADMIN_DSN 确认 WORM ArchiveRef 后 DROP PARTITION，绝不向 dg_ctl 开放 DELETE。"
+      }
+    ]
+  }
+}

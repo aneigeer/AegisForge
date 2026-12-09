@@ -169,7 +169,12 @@ def run_agent(
     loop = _build_loop(
         settings, request or RunAgentRequest(), tenant_id=principal.tenant_id
     )
-    result = loop.run(task_id)
+    try:
+        result = loop.run(task_id)
+    finally:
+        # SEC-04：网关按请求构造，本次运行结束即释放 httpx 连接池与网关线程池，
+        # 否则每个 /run 请求都会泄漏一个连接池。
+        loop.close()
     # P3-T2：任务后沉淀为 PROPOSED 草稿（默认关闭；绝不自动晋升 INDEXED，
     # 落库必经 MemoryService.record → RedactionGate）。
     if bool(getattr(settings, "memory_auto_draft", False)):

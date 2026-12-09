@@ -55,6 +55,12 @@ class TriageAgent(BaseAgent):
             }
             collected.extend(result.data.get("findings", []))
 
+        # V8-04D：探针失败显式标记审查完整性，禁止静默 PASS。
+        review_completeness = (
+            "INCOMPLETE_REVIEW"
+            if any(str(item.get("error", "")) for item in probe_meta.values())
+            else "COMPLETE"
+        )
         scored = self._score(collected, asset_map)
         by_id = {item["finding_id"]: item for item in collected}
         tickets: list[dict[str, Any]] = []
@@ -107,6 +113,7 @@ class TriageAgent(BaseAgent):
                 for priority in ("P0", "P1", "P2", "P3")
             },
             "probe": probe_meta,
+            "review_completeness": review_completeness,
         }
 
         self.worm(

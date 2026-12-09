@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DBGuaredian · 客户门户（只读）</title>
+  <link rel="stylesheet" href="/swarm/styles.css">
+  <link rel="stylesheet" href="/swarm/portal/portal.css">
+  <script src="/swarm/portal/portal.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div>
+      <h1>客户门户 · SLA 与用量</h1>
+      <p id="status">只读视图：数据来自服务端实测，缺测字段显示为 —</p>
+    </div>
+    <div class="controls">
+      <input id="token" type="password" placeholder="Bearer Token" autocomplete="off">
+      <input id="month" type="month" aria-label="统计月份">
+      <button id="reload" type="button">加载</button>
+    </div>
+  </header>
+  <main class="portal">
+    <section class="panel">
+      <h2>SLA 月报</h2>
+      <div id="sla" class="cards">—</div>
+      <p id="sla-note" class="drawer-note"></p>
+    </section>
+    <section class="panel">
+      <h2>近 30 天用量与成本</h2>
+      <div id="billing" class="billing"></div>
+      <p id="billing-note" class="drawer-note"></p>
+    </section>
+  </main>
+</body>
+</html>

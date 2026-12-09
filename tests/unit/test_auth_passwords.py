@@ -27,7 +27,7 @@ def test_hash_roundtrip_and_format() -> None:
     parts = _parts(hashed)
     assert len(parts) == 6
     assert parts[0] == "scrypt"
-    assert int(parts[1]) == SCRYPT_N == 16384
+    assert int(parts[1]) == SCRYPT_N >= 2**17
     assert int(parts[2]) == SCRYPT_R == 8
     assert int(parts[3]) == SCRYPT_P == 1
     assert len(base64.b64decode(parts[4], validate=True)) == SALT_BYTES == 16

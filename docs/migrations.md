@@ -21,9 +21,13 @@
 | `015_p5_eval_platform` | 评测中台四表：`eval_suites` / `eval_runs` / `eval_case_results` / `eval_comparisons`（只追加；metrics 只存实测值，缺测为 NULL） |
 | `016_p4_oidc_subject_mapping` | `users` 增 `oidc_issuer`/`oidc_subject` 与唯一键：仅做身份映射，角色仍只来自 `memberships` |
 | `017_p6_readonly_tool_dispatch` | `readonly_tool_requests` / `readonly_tool_responses`（只追加，API 经控制库派发只读工具给 Worker 执行，解除 API 对 `lab_net` 依赖） |
+| `018_security_audit` | `security_events`（认证/账号/权限/配置/审计读取；全局 hash 链，previous_hash 唯一防叉链；只追加） |
+| `019_mfa_totp` | `users` 增 MFA 六列（密文密钥/启用位/恢复码哈希/确认时间/最近使用/失败计数与锁定）；只加列不改历史行 |
+| `020_swarm_runtime` | 蜂群内核 14 表（missions/runs/tasks/agents/leases/edges/messages/blackboard/events/interventions/resident/scheduler/quotas/metrics）+ `tasks` 两列；事件表 per-run seq + previous_event_hash 防叉链 |
+| `021_swarm_hardening` | 蜂群 Wave 1 加固：`swarm_runs`/`swarm_agents` 增 `tool_calls_used`；`swarm_tasks` 增 `retry_after`/`dlq_reason`/`compensation_approval_id` 与 `idx_swarm_tasks_retry`；`swarm_events.seq` 扩为 `BIGINT`（回放深度）；不新增表、不新增授权，事件表仍仅追加 |
 
-正向文件共 **17 支（001–017）**，回滚脚本共 **10 支**（`rollback/002_004_rollback.sql` 覆盖 002–004，
-另有 `005`–`011`、`017` 等各一支；`014` 只增列，回滚可人工 `DROP COLUMN`），逐支清单见下文「回滚」。
+正向文件共 **21 支（001–021）**，回滚脚本共 **12 支**（`rollback/002_004_rollback.sql` 覆盖 002–004，
+另有 `005`–`011`、`017`、`020`、`021` 等各一支；`014` 只增列，回滚可人工 `DROP COLUMN`），逐支清单见下文「回滚」。
 
 `005_w05_identity_policy` 的具体变更：
 
@@ -111,9 +115,11 @@ MySQL DDL 不回滚数据。回滚脚本：
 - `database/migrations/rollback/009_rollback.sql`：回滚 009，删除 `redaction_quarantine` 与 `evidence.source_payload_hash`，并删除版本记录。
 - `database/migrations/rollback/010_rollback.sql`：回滚 010，删除 `report_snapshots`，并删除版本记录。
 - `database/migrations/rollback/011_rollback.sql`：回滚 011，删除 `knowledge_entries`，并删除版本记录。回滚前须先导出全量 revision（知识含人工审核结论）。
+- `database/migrations/rollback/020_rollback.sql`：回滚 020，逆序删除蜂群 14 表与 `tasks.swarm_run_id`/`swarm_agent_id`。
+- `database/migrations/rollback/021_rollback.sql`：回滚 021，还原 `swarm_events.seq` 为 `INT` 并删除 `tool_calls_used`/`retry_after`/`dlq_reason`/`compensation_approval_id` 与 `idx_swarm_tasks_retry`；执行前须确认没有 `seq > 2147483647` 的事件。
 
 008–011 的回滚脚本与 005–007 同规格：含 `DROP`，**只写不自动执行**，须用 `DG_ADMIN_DSN` 人工执行。
-回滚顺序为逆序：011 → 010 → 009 → 008 → 007 → 006 → 005 → 002–004。
+回滚顺序为逆序：021 → 020 → 011 → 010 → 009 → 008 → 007 → 006 → 005 → 002–004。
 
 回滚脚本含 `DROP` 且最后一步 `DELETE FROM schema_migrations` 需要 DELETE 权限
 （`dg_ctl` 对 `schema_migrations` 只有 `SELECT/INSERT`），因此**必须用 `DG_ADMIN_DSN` 执行**。

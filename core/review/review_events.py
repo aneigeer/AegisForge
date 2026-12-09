@@ -1,0 +1,29 @@
+"""V8.1：全栈审查子系统的审计事件名常量。
+
+为什么不直接 import ``core.audit.events.AuditEventType``：
+
+``core.audit.events`` 依赖 ``core.tasks.models``（pydantic），而 ``core.review``
+必须能在零第三方依赖解释器里独立运行（INV-06）。这里只保留字符串常量，
+由 ``tests/unit/test_v8_regression_fixes.py`` 断言与枚举字面值逐一相等，
+保证两侧不会漂移。
+"""
+
+from __future__ import annotations
+
+SCOPE_ROUTING_DECISION = "SCOPE_ROUTING_DECISION"
+MIGRATION_GATE_EVALUATED = "MIGRATION_GATE_EVALUATED"
+REVIEW_VERDICT_RECORDED = "REVIEW_VERDICT_RECORDED"
+ADVERSARIAL_REFUTATION = "ADVERSARIAL_REFUTATION"
+CIRCUIT_BREAKER_TRANSITION = "CIRCUIT_BREAKER_TRANSITION"
+RULE_PROBATION_CHANGED = "RULE_PROBATION_CHANGED"
+REVIEW_CONTEXT_OVERRIDE = "REVIEW_CONTEXT_OVERRIDE"
+
+__all__ = [
+    "ADVERSARIAL_REFUTATION",
+    "CIRCUIT_BREAKER_TRANSITION",
+    "MIGRATION_GATE_EVALUATED",
+    "REVIEW_CONTEXT_OVERRIDE",
+    "REVIEW_VERDICT_RECORDED",
+    "RULE_PROBATION_CHANGED",
+    "SCOPE_ROUTING_DECISION",
+]

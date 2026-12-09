@@ -49,26 +49,63 @@ def _b64url_uint(value: str) -> int:
 
 @dataclass
 class JwksCache:
-    """按 `kid` 缓存的 JWKS；`fetcher` 可注入（测试用确定性公钥集）。"""
+    """按 `kid` 缓存的 JWKS；`fetcher` 可注入（测试用确定性公钥集）。
+
+    M-7：未知 `kid` 不再每次触发远端拉取——命中负缓存窗口直接拒绝；
+    远端刷新同时受最小间隔节流，避免未认证请求放大 IdP 流量。
+    """
 
     fetcher: Callable[[str], Mapping[str, Any]]
     ttl_s: int = DEFAULT_JWKS_TTL_S
+    negative_ttl_s: int = 30
+    min_refresh_s: float = 5.0
     _keys: dict[str, Any] = field(default_factory=dict)
+    _missing: dict[str, float] = field(default_factory=dict)
     _fetched_at: float = 0.0
+    _last_attempt: float = 0.0
     _uri: str = ""
 
     def key_for(self, uri: str, kid: str, *, now: float | None = None) -> Any:
-        moment = time.monotonic() if now is None else now
-        if uri != self._uri or moment - self._fetched_at > self.ttl_s or kid not in self._keys:
-            self._load(uri, moment)
+        # SEC-07：缓存时钟必须与调用方传入的 now 同域（均为 epoch 秒）。
+        # 旧实现默认用 time.monotonic()，一旦调用方传 epoch（如在测试或注入时钟的
+        # 场景）就会与 _fetched_at 不可比，导致每次验签都重新拉取 JWKS。
+        moment = time.time() if now is None else now
+        fresh = uri == self._uri and (moment - self._fetched_at) <= self.ttl_s
+
+        key = self._keys.get(kid) if fresh else None
+        if key is not None:
+            self._missing.pop(kid, None)
+            return key
+
+        missing_at = self._missing.get(kid)
+        if missing_at is not None and (moment - missing_at) < self.negative_ttl_s:
+            raise AuthInvalidError(
+                "令牌 kid 不在 JWKS 中",
+                details={"reason": "KID_NOT_FOUND", "kid": kid, "cached": True},
+            )
+
+        # 需要远端刷新：按最小间隔节流；节流窗口内直接判定失败（不回退旧缓存）。
+        if uri != self._uri or not fresh or kid not in self._keys:
+            if moment - self._last_attempt >= self.min_refresh_s:
+                self._load(uri, moment)
+            else:
+                self._missing[kid] = moment
+                raise AuthInvalidError(
+                    "令牌 kid 不在 JWKS 中",
+                    details={"reason": "KID_NOT_FOUND", "kid": kid, "throttled": True},
+                )
+
         key = self._keys.get(kid)
         if key is None:
+            self._missing[kid] = moment
             raise AuthInvalidError(
                 "令牌 kid 不在 JWKS 中", details={"reason": "KID_NOT_FOUND", "kid": kid}
             )
+        self._missing.pop(kid, None)
         return key
 
     def _load(self, uri: str, moment: float) -> None:
+        self._last_attempt = moment
         try:
             payload = self.fetcher(uri)
         except Exception as exc:  # noqa: BLE001 - 拉取失败即拒绝（不沿用过期缓存）

@@ -31,6 +31,25 @@ if ($null -eq $Docker) {
         Write-Host 'SKIPPED: docker daemon unavailable'
     } else {
         Push-Location $Root
+        # compose 已移除 CHANGE_ME 回退；校验阶段用一次性占位值，不落盘。
+        $composeDefaults = @{
+            DG_CONTROL_ROOT_PASSWORD = 'ci_check_control_root'
+            DG_CONTROL_PASSWORD = 'ci_check_control'
+            DG_MYSQL_ROOT_PASSWORD = 'ci_check_root'
+            DG_RO_PASSWORD = 'ci_check_ro'
+            DG_RW_PASSWORD = 'ci_check_rw'
+            DG_PG_RO_PASSWORD = 'ci_check_pg_ro'
+            DG_PG_RW_PASSWORD = 'ci_check_pg_rw'
+            DG_GATEWAY_SIGNING_KEY = 'ci_check_signing_key_0123456789'
+            DG_WORM_ROOT_USER = 'ci_check_minio_root'
+            DG_WORM_ROOT_PASSWORD = 'ci_check_minio_root_password'
+            DG_WORM_APP_ACCESS_KEY = 'ci_check_minio_app'
+            DG_WORM_APP_SECRET_KEY = 'ci_check_minio_app_password'
+            DG_REDIS_PASSWORD = 'ci_check_redis_password'
+        }
+        foreach ($key in $composeDefaults.Keys) {
+            if (-not (Test-Path "env:$key")) { Set-Item "env:$key" $composeDefaults[$key] }
+        }
         & docker compose config | Out-Null
         if ($LASTEXITCODE -ne 0) { $Failures += 'docker compose config' }
         Pop-Location

@@ -13,12 +13,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from core.auth.repository import AuthRepository, new_session_id
+from core.auth.throttle import LoginThrottle
+from core.audit.security import SecurityAuditService, SecurityEventType
 from core.config import Settings
-from core.errors import AuthExpiredError, AuthInvalidError, ConfigError
+from core.errors import AuthExpiredError, AuthInvalidError, AuthLockedError, ConfigError
 from core.security.models import AuthMethod, Principal
 from core.security.passwords import verify_password
 from core.security.roles import Role
 from core.security.tokens import hash_token, new_session_token
+from core.security.totp import MfaService
 from database.mysql.connection import MysqlClient
 
 _ACTIVE = "ACTIVE"
@@ -43,40 +46,205 @@ def _status(value: object) -> str:
 
 
 class AuthService:
-    def __init__(self, control_client: MysqlClient, settings: Settings) -> None:
+    def __init__(
+        self,
+        control_client: MysqlClient,
+        settings: Settings,
+        audit: SecurityAuditService | None = None,
+        throttle: LoginThrottle | None = None,
+    ) -> None:
         self._repository = AuthRepository(control_client)
         self._settings = settings
+        self._throttle = throttle
+        self._audit = audit or SecurityAuditService(
+            control_client,
+            fail_closed=bool(getattr(settings, "security_audit_required", False)),
+        )
 
     @property
     def repository(self) -> AuthRepository:
         return self._repository
 
+    @property
+    def audit(self) -> SecurityAuditService:
+        return self._audit
+
+    def _test_lock(self, source_ip: str | None, username: str) -> None:
+        if self._throttle is None:
+            return
+        decision = self._throttle.check(source_ip, username)
+        if decision.allowed:
+            return
+        self._audit.emit(
+            SecurityEventType.AUTH_LOGIN_LOCKED,
+            result="FAILURE",
+            source_ip=source_ip,
+            details={
+                "username": username,
+                "retry_after_s": decision.retry_after_s,
+                "scope": decision.scope,
+            },
+        )
+        raise AuthLockedError(
+            "登录失败次数过多，请稍后重试",
+            details={
+                "retry_after_s": decision.retry_after_s,
+                "scope": decision.scope,
+            },
+        )
+
+    def _note_failure(self, source_ip: str | None, username: str) -> None:
+        if self._throttle is None:
+            return
+        decision = self._throttle.record_failure(source_ip, username)
+        if not decision.allowed:
+            self._audit.emit(
+                SecurityEventType.AUTH_LOGIN_LOCKED,
+                result="FAILURE",
+                source_ip=source_ip,
+                details={
+                    "username": username,
+                    "retry_after_s": decision.retry_after_s,
+                    "scope": decision.scope,
+                },
+            )
+            raise AuthLockedError(
+                "登录失败次数过多，请稍后重试",
+                details={
+                    "retry_after_s": decision.retry_after_s,
+                    "scope": decision.scope,
+                },
+            )
+
+    def _audit_failed_login(
+        self,
+        *,
+        username: str,
+        reason: str,
+        tenant_id: str | None,
+        source_ip: str | None,
+        user_agent: str | None,
+    ) -> None:
+        self._audit.emit(
+            SecurityEventType.AUTH_LOGIN_FAILED,
+            result="FAILURE",
+            tenant_id=tenant_id,
+            source_ip=source_ip,
+            user_agent=user_agent,
+            details={"username": username, "reason": reason},
+        )
+
     # ---- login ---------------------------------------------------------
     def login(
-        self, username: str, password: str, tenant_id: str | None = None
+        self,
+        username: str,
+        password: str,
+        tenant_id: str | None = None,
+        *,
+        otp: str | None = None,
+        source_ip: str | None = None,
+        user_agent: str | None = None,
     ) -> LoginResult:
-        user = self._repository.get_user(username) if isinstance(username, str) else None
+        username_text = username if isinstance(username, str) else ""
+        self._test_lock(source_ip, username_text)
+        user = self._repository.get_user(username) if username_text else None
         if user is None:
             # 用户不存在也执行一次 dummy scrypt，减小时序差异。
             verify_password(password if isinstance(password, str) else "", None)
+            self._audit_failed_login(
+                username=username_text,
+                reason="USER_NOT_FOUND",
+                tenant_id=tenant_id,
+                source_ip=source_ip,
+                user_agent=user_agent,
+            )
+            self._note_failure(source_ip, username_text)
             raise AuthInvalidError("用户名或密码无效")
 
         if _status(user["status"]) != _ACTIVE or not user.get("password_hash"):
             verify_password(password if isinstance(password, str) else "", None)
-            raise AuthInvalidError(
-                "用户名或密码无效", details={"user_id": user["user_id"]}
+            # SEC-05：不返回 user_id——否则可与"用户不存在"分支对比枚举有效账号。
+            self._audit_failed_login(
+                username=username_text,
+                reason="USER_DISABLED_OR_NO_PASSWORD",
+                tenant_id=tenant_id,
+                source_ip=source_ip,
+                user_agent=user_agent,
             )
+            self._note_failure(source_ip, username_text)
+            raise AuthInvalidError("用户名或密码无效")
 
         if not verify_password(
             password if isinstance(password, str) else "", str(user["password_hash"])
         ):
-            raise AuthInvalidError(
-                "用户名或密码无效", details={"user_id": user["user_id"]}
+            self._audit_failed_login(
+                username=username_text,
+                reason="INVALID_CREDENTIALS",
+                tenant_id=tenant_id,
+                source_ip=source_ip,
+                user_agent=user_agent,
             )
+            self._note_failure(source_ip, username_text)
+            raise AuthInvalidError("用户名或密码无效")
 
         memberships = self._memberships_by_tenant(user["user_id"])
-        tenant = self._select_tenant(memberships, tenant_id, user["user_id"])
+        try:
+            tenant = self._select_tenant(memberships, tenant_id, user["user_id"])
+        except AuthInvalidError as exc:
+            self._audit_failed_login(
+                username=username_text,
+                reason=f"TENANT_REJECTED:{exc.details.get('reason', 'UNKNOWN')}",
+                tenant_id=tenant_id,
+                source_ip=source_ip,
+                user_agent=user_agent,
+            )
+            self._note_failure(source_ip, username_text)
+            raise
         roles = memberships[tenant]
+
+        # M-1：启用 MFA 的账号必须通过第二因子；未启用但被策略要求的管理员
+        # 直接拒绝登录，提示先完成注册（避免升级后静默绕过）。
+        if user.get("mfa_enabled"):
+            if not otp:
+                self._audit_failed_login(
+                    username=username_text,
+                    reason="MFA_REQUIRED",
+                    tenant_id=tenant,
+                    source_ip=source_ip,
+                    user_agent=user_agent,
+                )
+                raise AuthInvalidError(
+                    "需要动态验证码",
+                    details={"reason": "MFA_REQUIRED"},
+                )
+            try:
+                MfaService(self._repository, self._settings).verify(
+                    user["user_id"], otp
+                )
+            except (AuthInvalidError, AuthLockedError) as exc:
+                self._audit_failed_login(
+                    username=username_text,
+                    reason=f"MFA_REJECTED:{exc.details.get('reason', 'INVALID')}",
+                    tenant_id=tenant,
+                    source_ip=source_ip,
+                    user_agent=user_agent,
+                )
+                raise
+        elif (
+            bool(getattr(self._settings, "mfa_required_for_admin", False))
+            and Role.ADMINISTRATOR in roles
+        ):
+            self._audit_failed_login(
+                username=username_text,
+                reason="MFA_ENROLLMENT_REQUIRED",
+                tenant_id=tenant,
+                source_ip=source_ip,
+                user_agent=user_agent,
+            )
+            raise AuthInvalidError(
+                "管理员必须先启用 MFA",
+                details={"reason": "MFA_ENROLLMENT_REQUIRED"},
+            )
 
         now = _now()
         expires_at = now + timedelta(seconds=self._settings.auth_token_ttl_s)
@@ -99,6 +267,24 @@ class AuthService:
             session_id=session_id,
             auth_method=AuthMethod.PASSWORD,
         )
+        if self._throttle is not None:
+            self._throttle.record_success(source_ip, username_text)
+        try:
+            self._audit.emit(
+                SecurityEventType.AUTH_LOGIN_SUCCEEDED,
+                actor_user_id=user["user_id"],
+                tenant_id=tenant,
+                source_ip=source_ip,
+                user_agent=user_agent,
+                details={
+                    "session_id": session_id,
+                    "auth_method": AuthMethod.PASSWORD.value,
+                },
+            )
+        except Exception:
+            # 审计 fail-closed：不留可用会话，避免"登录成功但无审计"。
+            self._repository.revoke_session(session_id)
+            raise
         return LoginResult(principal=principal, token=raw_token, expires_at=expires_at)
 
     # ---- authenticate --------------------------------------------------
@@ -123,6 +309,22 @@ class AuthService:
                 "用户不存在或已停用", details={"user_id": session["user_id"]}
             )
 
+        # M-2：密码轮换后，旧会话必须立即失效。
+        # 不新增列：直接用 users.password_updated_at 与 session.created_at 比较；
+        # 同一微秒也判定失效（保守），避免"改密与登录同刻"的边界漏网。
+        password_updated = user.get("password_updated_at")
+        session_created = session.get("created_at")
+        if (
+            isinstance(password_updated, datetime)
+            and isinstance(session_created, datetime)
+            and session_created <= password_updated
+        ):
+            self._repository.revoke_session(session_id)
+            raise AuthInvalidError(
+                "Token 已失效",
+                details={"session_id": session_id, "reason": "PASSWORD_ROTATED"},
+            )
+
         memberships = self._memberships_by_tenant(user["user_id"])
         roles = memberships.get(session["tenant_id"])
         if not roles:
@@ -142,18 +344,54 @@ class AuthService:
         )
 
     # ---- logout --------------------------------------------------------
-    def logout(self, token: str) -> bool:
+    def logout(
+        self,
+        token: str,
+        *,
+        source_ip: str | None = None,
+        user_agent: str | None = None,
+    ) -> bool:
         try:
             token_hash = hash_token(token)
         except ValueError:
+            self._audit.emit(
+                SecurityEventType.AUTH_LOGOUT,
+                result="FAILURE",
+                source_ip=source_ip,
+                user_agent=user_agent,
+                details={"reason": "TOKEN_MALFORMED"},
+            )
             return False
         session = self._repository.get_session_by_token_hash(token_hash)
         if session is None:
+            self._audit.emit(
+                SecurityEventType.AUTH_LOGOUT,
+                result="FAILURE",
+                source_ip=source_ip,
+                user_agent=user_agent,
+                details={"reason": "SESSION_NOT_FOUND"},
+            )
             return False
-        return self._repository.revoke_session(session["session_id"]) > 0
+        revoked = self._repository.revoke_session(session["session_id"]) > 0
+        self._audit.emit(
+            SecurityEventType.AUTH_LOGOUT,
+            result="SUCCESS" if revoked else "FAILURE",
+            actor_user_id=session["user_id"],
+            tenant_id=session["tenant_id"],
+            source_ip=source_ip,
+            user_agent=user_agent,
+            details={"session_id": session["session_id"]},
+        )
+        return revoked
 
     # ---- rotate --------------------------------------------------------
-    def rotate(self, token: str) -> LoginResult:
+    def rotate(
+        self,
+        token: str,
+        *,
+        source_ip: str | None = None,
+        user_agent: str | None = None,
+    ) -> LoginResult:
         principal = self.authenticate(token)
         if principal.session_id is None:
             raise AuthInvalidError("Token 无效")
@@ -170,6 +408,17 @@ class AuthService:
                 "Token 已失效", details={"session_id": old_session_id}
             )
         rotated = principal.model_copy(update={"session_id": new_session_id})
+        self._audit.emit(
+            SecurityEventType.AUTH_TOKEN_ROTATED,
+            actor_user_id=rotated.user_id,
+            tenant_id=rotated.tenant_id,
+            source_ip=source_ip,
+            user_agent=user_agent,
+            details={
+                "old_session_id": old_session_id,
+                "new_session_id": new_session_id,
+            },
+        )
         return LoginResult(principal=rotated, token=raw_token, expires_at=expires_at)
 
     # ---- dev_local -----------------------------------------------------

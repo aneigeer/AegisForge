@@ -1,6 +1,6 @@
 """本地账号密码哈希（scrypt，仅标准库）。
 
-格式：``scrypt$16384$8$1$<salt_b64>$<digest_b64>``。
+格式：``scrypt$<N>$8$1$<salt_b64>$<digest_b64>``；新哈希 N=2^17，历史 N=2^14 可校验。
 
 约束：
 - 只使用 hashlib.scrypt，固定 n=2**14、r=8、p=1、dklen=32，盐为 16 字节随机值；
@@ -20,7 +20,10 @@ import secrets
 from typing import Final
 
 SCHEME: Final = "scrypt"
-SCRYPT_N: Final = 2**14
+# L-7：新哈希提升到 OWASP 2023 建议的 N=2^17（约 128 MiB）；历史 N=2^14 仍可校验。
+SCRYPT_N: Final = 2**17
+LEGACY_SCRYPT_N: Final = 2**14
+ALLOWED_SCRYPT_N: Final = frozenset({LEGACY_SCRYPT_N, SCRYPT_N})
 SCRYPT_R: Final = 8
 SCRYPT_P: Final = 1
 SALT_BYTES: Final = 16
@@ -41,18 +44,21 @@ _DUMMY_HASH = (
 )
 
 
-def _derive(password: str, salt: bytes) -> bytes:
+def _derive(password: str, salt: bytes, *, n: int = SCRYPT_N) -> bytes:
+    # OpenSSL 默认 maxmem=32MiB，会拒绝 N=2^17；按 n/r 计算上限并留 25% 余量。
+    maxmem = max(32 * 1024 * 1024, int(128 * n * SCRYPT_R * 1.25))
     return hashlib.scrypt(
         password.encode("utf-8"),
         salt=salt,
-        n=SCRYPT_N,
+        n=n,
         r=SCRYPT_R,
         p=SCRYPT_P,
         dklen=KEY_BYTES,
+        maxmem=maxmem,
     )
 
 
-def _parse(password_hash: str | None) -> tuple[bytes, bytes] | None:
+def _parse(password_hash: str | None) -> tuple[int, bytes, bytes] | None:
     """严格解析存储格式；任何偏差返回 None。"""
     if not isinstance(password_hash, str):
         return None
@@ -68,7 +74,7 @@ def _parse(password_hash: str | None) -> tuple[bytes, bytes] | None:
         p = int(p_text)
     except (TypeError, ValueError):
         return None
-    if (n, r, p) != (SCRYPT_N, SCRYPT_R, SCRYPT_P):
+    if r != SCRYPT_R or p != SCRYPT_P or n not in ALLOWED_SCRYPT_N:
         return None
     try:
         salt = base64.b64decode(salt_text.encode("ascii"), validate=True)
@@ -77,7 +83,7 @@ def _parse(password_hash: str | None) -> tuple[bytes, bytes] | None:
         return None
     if len(salt) != SALT_BYTES or len(digest) != KEY_BYTES:
         return None
-    return salt, digest
+    return n, salt, digest
 
 
 def _dummy_verify(password: str) -> None:
@@ -110,9 +116,9 @@ def verify_password(password: str, password_hash: str | None) -> bool:
     if parsed is None:
         _dummy_verify(password)
         return False
-    salt, expected = parsed
+    n, salt, expected = parsed
     try:
-        actual = _derive(password, salt)
+        actual = _derive(password, salt, n=n)
     except (TypeError, ValueError, UnicodeEncodeError):
         _dummy_verify(password)
         return False

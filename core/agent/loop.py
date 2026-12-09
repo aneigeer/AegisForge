@@ -109,6 +109,8 @@ class AgentLoop:
         degradation: DegradationController | None = None,
         redaction_gate: RedactionGate | None = None,
         knowledge_loader: Callable[[Any], Any] | None = None,
+        stop_requested: Callable[[], bool] | None = None,
+        pause_check: Callable[[], bool] | None = None,
     ) -> None:
         self._service = service
         self._registry = registry
@@ -126,8 +128,26 @@ class AgentLoop:
         self._redaction_gate = redaction_gate
         # P3-T2：可选的"已验证知识"加载器（返回 EvidenceItem 列表）；缺省不注入。
         self._knowledge_loader = knowledge_loader
+        # P0 蜂群：可选停止钩子；None 时行为与既有逐字一致。
+        self._stop_requested = stop_requested
+        # Wave 1 / HB-05：Pause 与 Kill 必须分开判定。PAUSE 只写 checkpoint 并挂起
+        # （任务保持可恢复），KILL 才走 _cancel() 落 CANCELLED。
+        self._pause_check = pause_check
 
     # ---- public --------------------------------------------------------
+    def close(self) -> None:
+        """释放网关持有的传输资源（httpx 连接池 / 线程池）。
+
+        SEC-04：网关按请求构造，若不显式关闭，连接池与文件描述符会随请求量累积。
+        关闭失败不得覆盖诊断结果，因此一律吞掉异常。
+        """
+        close = getattr(self._gateway, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - 清理失败不影响业务结论
+                pass
+
     def run(self, task_id: str) -> AgentRunResult | DegradedBrief:
         task = self._service.get_task(task_id)
         if task.status in TERMINAL_STATUSES:
@@ -177,6 +197,7 @@ class AgentLoop:
                 recorder.record("stop", {"stop_reason": "paused", "phase": "before_plan"})
                 raise _StopLoop("paused")
 
+            self._check_swarm_control(task)
             task = self._transition(task, TaskStatus.PLANNING)
             bundle = self._build_context(task, evidence, tracker)
             plan, response = self._call_model(
@@ -219,6 +240,7 @@ class AgentLoop:
                     recorder.record("stop", {"stop_reason": "paused", "step_index": index})
                     raise _StopLoop("paused")
 
+                self._check_swarm_control(task)
                 step = plan.steps[index]
                 key = self._call_key(step)
                 if executed_keys[key] >= self._max_duplicate_calls:
@@ -325,6 +347,7 @@ class AgentLoop:
                         details={"tool_name": step.tool_name, "repeats": same_digest_count + 1},
                     )
 
+                self._check_swarm_control(task)
                 task = self._ensure_diagnosing(task)
                 bundle = self._build_context(task, evidence, tracker)
                 decision, response = self._call_model(
@@ -748,6 +771,44 @@ class AgentLoop:
         self._service.repository.insert_event(
             make_event(event_type, task_id=task.task_id, run_id=task.run_id, payload=payload)
         )
+
+    def _check_swarm_control(self, task: Task) -> None:
+        """蜂群控制面检查：KILL 优先（不可逆），其次 PAUSE（可恢复挂起）。"""
+        self._check_swarm_stop()
+        self._check_swarm_pause(task)
+
+    def _check_swarm_pause(self, task: Task) -> None:
+        """Wave 1 / HB-05：Pause 在途语义。
+
+        与 KILL 的区别必须保持清晰：这里**不**调用 `_cancel()`，任务状态保持不变，
+        只写 checkpoint 并抛 `_StopLoop("paused")`；`_finalize` 见到 `paused` 分支
+        不会落 FAILED/CANCELLED，因此 resume 后可以继续。
+        """
+        if self._pause_check is None or not self._pause_check():
+            return
+        try:
+            self._service.save_checkpoint(
+                task.task_id,
+                {
+                    "status": task.status.value,
+                    "reason": "swarm_pause_requested",
+                    "resumable": True,
+                },
+            )
+        except DBGuardianError:
+            # checkpoint 写失败不得把任务误判为已完成；仍然挂起，交给人工核对。
+            logger.exception("写入 Pause checkpoint 失败，任务保持挂起")
+        self._emit(
+            task,
+            AuditEventType.AGENT_PAUSED,
+            {"reason": "swarm_pause_requested", "resumable": True},
+        )
+        raise _StopLoop("paused")
+
+    def _check_swarm_stop(self) -> None:
+        """蜂群 Kill Switch：只在步骤边界检查，不强行中断在途工具调用。"""
+        if self._stop_requested is not None and self._stop_requested():
+            raise _StopLoop("cancelled")
 
     def _adapter_version(self) -> str | None:
         adapter = getattr(self._gateway, "adapter", None)

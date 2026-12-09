@@ -23,4 +23,5 @@ RUN useradd --create-home --uid 10001 dguser \
 USER dguser
 
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# L-2：不暴露 Server 头；M-24：仅信任显式配置的反代地址转发头。
+CMD ["sh", "-c", "exec python -m uvicorn apps.api.main:app --host 0.0.0.0 --port 8000 --no-server-header --proxy-headers --forwarded-allow-ips=${DG_TRUSTED_PROXIES:-127.0.0.1}"]

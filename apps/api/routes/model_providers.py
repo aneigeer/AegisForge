@@ -201,16 +201,22 @@ def test_provider(
             allowlist=getattr(settings, "byok_allowed_hosts", ()) or (),
             allow_http=bool(getattr(settings, "byok_allow_http", False)),
         )
-        output = gateway.generate_structured(
-            [
-                {"role": "system", "content": "只返回 JSON：{\"ok\": true}"},
-                {"role": "user", "content": "ping"},
-            ],
-            _Probe,
-            temperature=0.0,
-            max_tokens=16,
-            purpose="byok.provider_probe",
-        )
+        try:
+            output = gateway.generate_structured(
+                [
+                    {"role": "system", "content": "只返回 JSON：{\"ok\": true}"},
+                    {"role": "user", "content": "ping"},
+                ],
+                _Probe,
+                temperature=0.0,
+                max_tokens=16,
+                purpose="byok.provider_probe",
+            )
+        finally:
+            # SEC-04：探测用的网关是一次性的，必须释放其 httpx 连接池与线程池。
+            close = getattr(gateway, "close", None)
+            if callable(close):
+                close()
     except DBGuardianError as exc:
         # 只回错误码与定位字段，不回上游正文（可能含网关自己的诊断信息）。
         return {

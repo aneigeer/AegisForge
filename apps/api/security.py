@@ -2,6 +2,9 @@
 
 约束：
 - dev_local 模式固定使用控制库中的本地主体，绝不读取 X-Role/X-Tenant 等请求头；
+- dev_local 默认只允许回环来源（SEC-01）：非回环请求直接拒绝，防止"忘记设
+  DG_ENV=prod"时把 Administrator 暴露给网络；确需远程调试须显式开启
+  ``dev_local_allow_remote`` 并由启动告警提示；
 - token 模式只接受 ``Authorization: Bearer <token>``；请求体/查询参数不参与身份构造；
 - 日志只记录 user_id/session_id，绝不记录完整 token 或密码。
 """
@@ -20,6 +23,19 @@ from core.security.roles import Permission
 from database.mysql.connection import MysqlClient
 
 logger = get_logger(__name__)
+
+#: dev_local 允许的来源主机（TestClient 固定为 "testclient"，属回环等价场景）。
+_DEV_LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
+def _client_host(http_request: Request) -> str:
+    """提取来源主机；ASGI scope 缺失 client 时返回空串（此后按拒绝处理）。"""
+    client = getattr(http_request, "client", None)
+    host = getattr(client, "host", None)
+    if host is None and isinstance(client, (tuple, list)) and client:
+        host = client[0]
+    return str(host or "").strip().lower()
+
 
 
 def _control_client() -> MysqlClient:
@@ -55,7 +71,18 @@ def get_principal(
     """构造当前请求的服务端 Principal。"""
     service = AuthService(control_client, settings)
     if settings.auth_mode == "dev_local":
-        # dev_local 由服务端固定主体决定，完全忽略客户端 Authorization 头。
+        # SEC-01：dev_local 由服务端固定主体决定，完全忽略客户端 Authorization 头；
+        # 但必须限制来源，否则"默认配置 + 对外端口"等于匿名 Administrator。
+        if not getattr(settings, "dev_local_allow_remote", False):
+            host = _client_host(http_request)
+            if host not in _DEV_LOCAL_LOOPBACK_HOSTS:
+                raise AuthRequiredError(
+                    "dev_local 认证仅允许本机回环访问",
+                    details={
+                        "reason": "DEV_LOCAL_REMOTE_DENIED",
+                        "hint": "改用 token/oidc 认证，或显式设置 DG_DEV_LOCAL_ALLOW_REMOTE=1",
+                    },
+                )
         principal = service.dev_principal()
         logger.debug(
             "dev_local 主体已加载",

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, TextIO
 
 _DSN_PATTERN = re.compile(
-    r"(?i)(mysql(?:\+pymysql)?://)([^:/@\s]+):([^@\s/]*)@"
+    r"(?i)((?:mysql(?:\+pymysql)?|postgres(?:ql)?|postgresql\+psycopg)://)([^:/@\s]+):([^@\s/]*)@"
 )
 _PASSWORD_PATTERN = re.compile(
     r"(?i)(password|passwd|pwd|secret|token)(['\"]?)(\s*[=:]\s*)(['\"]?)([^'\"\s,;}&\\]+)"

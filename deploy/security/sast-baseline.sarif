@@ -1,0 +1,4705 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "AegisForge CI Gate",
+          "informationUri": "https://aegisforge.local/secops",
+          "version": "4.1.0",
+          "rules": [
+            {
+              "id": "APP-SQLI-01",
+              "name": "SQL_INJECTION",
+              "shortDescription": {
+                "text": "adapters/mysql/prepare_probe.py:45 SQL 语句拼接外部输入（SQL 注入）"
+              },
+              "properties": {
+                "domain": "appsec",
+                "baseCvss": 9.1,
+                "cweIds": [
+                  "CWE-89"
+                ],
+                "owaspCategory": "A03:2021 Injection",
+                "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本"
+              }
+            },
+            {
+              "id": "APP-PATH-01",
+              "name": "PATH_TRAVERSAL",
+              "shortDescription": {
+                "text": "core/benchmark/runner.py:256 文件路径拼接外部输入（路径穿越）"
+              },
+              "properties": {
+                "domain": "appsec",
+                "baseCvss": 8.1,
+                "cweIds": [
+                  "CWE-22"
+                ],
+                "owaspCategory": "A01:2021 Broken Access Control",
+                "remediationHint": "按白名单校验路径并 canonicalize 后限定根目录，拒绝 ../ 逃逸"
+              }
+            },
+            {
+              "id": "APP-SEC-01",
+              "name": "HARDCODED_SECRET",
+              "shortDescription": {
+                "text": "core/report/samples.py:107 源码硬编码口令 / Token / AK"
+              },
+              "properties": {
+                "domain": "appsec",
+                "baseCvss": 8.6,
+                "cweIds": [
+                  "CWE-798"
+                ],
+                "owaspCategory": "A07:2021 Identification and Authentication Failures",
+                "remediationHint": "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符"
+              }
+            },
+            {
+              "id": "APP-RES-01",
+              "name": "RESOURCE_LEAK",
+              "shortDescription": {
+                "text": "adapters/postgres_mcp/client.py:60 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404）"
+              },
+              "properties": {
+                "domain": "appsec",
+                "baseCvss": 6.2,
+                "cweIds": [
+                  "CWE-772",
+                  "CWE-404"
+                ],
+                "owaspCategory": "A04:2021 Insecure Design",
+                "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release"
+              }
+            },
+            {
+              "id": "APP-PERF-01",
+              "name": "N_PLUS_ONE",
+              "shortDescription": {
+                "text": "core/review/scope_router.py:350 循环内逐条查询导致 N+1 查询放大"
+              },
+              "properties": {
+                "domain": "appsec",
+                "baseCvss": 5.4,
+                "cweIds": [
+                  "CWE-1049"
+                ],
+                "owaspCategory": "A04:2021 Insecure Design",
+                "remediationHint": "改为批量查询/join/prefetch，避免循环内逐条 I/O"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "adapters/mysql/prepare_probe.py:45 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "adapters/mysql/prepare_probe.py"
+                },
+                "region": {
+                  "startLine": 45
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "e5833dbba5b4eba19577a60e96ddab85d2ff120fd5b7a135dc517948af70c55a"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "e5833dbba5b4eba19577a60e96ddab85d2ff120fd5b7a135dc517948af70c55a",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "865a218a98209d36e9471fcff840be9d1e4145aa04bd960d41a8be1e6bd02f6b",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://adapters/mysql/prepare_probe.py#L45",
+                "path": "adapters/mysql/prepare_probe.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "adapters/mysql/readback.py:29 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "adapters/mysql/readback.py"
+                },
+                "region": {
+                  "startLine": 29
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "78d96b7b4e3a193847664af96a29cad6265a7c8cf8e83ca63388a7ab2575ae9d"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "78d96b7b4e3a193847664af96a29cad6265a7c8cf8e83ca63388a7ab2575ae9d",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "b32053812109d5603a4683ddb1f6f8b94b0651e455dc0c74117a2eab95aae7e3",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://adapters/mysql/readback.py#L29",
+                "path": "adapters/mysql/readback.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "apps/api/routes/adapters.py:154 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "apps/api/routes/adapters.py"
+                },
+                "region": {
+                  "startLine": 154
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "125f559bba8e755225c59515d69bb6a63e763186171c1c929f19fdc027b23c4e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "taint",
+              "auth_context"
+            ],
+            "fingerprint": "125f559bba8e755225c59515d69bb6a63e763186171c1c929f19fdc027b23c4e",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "75af77be5769e5dc7b9b93f88c4ca5c14f9f636dce6fce6040d696582051462b",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://apps/api/routes/adapters.py#L154",
+                "path": "apps/api/routes/adapters.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "apps/api/routes/v1.py:145 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "apps/api/routes/v1.py"
+                },
+                "region": {
+                  "startLine": 145
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "9665940b7103a870f0c6d07c9824ea31f50c85f32fe6dbbde0a2238927976b8d"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "9665940b7103a870f0c6d07c9824ea31f50c85f32fe6dbbde0a2238927976b8d",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "bfec1632304433d2a70a2ea24dbf7c8009262ba027705e4114fa2732dab5e00a",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://apps/api/routes/v1.py#L145",
+                "path": "apps/api/routes/v1.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:407 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 407
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "0cbaf39d1c522649ba2c26478724f5b1df1e5a67560e2e249fa1f0d7880465e0"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "0cbaf39d1c522649ba2c26478724f5b1df1e5a67560e2e249fa1f0d7880465e0",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "65bd210ab8b8c79523b6500036ca4186c5a6ef29df2e2c5a9dba71e2b1c143db",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L407",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:422 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 422
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "1bbbc5ee20eafbd7bdd4945d20e38e2d3ece7891bbe19c3defa2df978487fd8d"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "1bbbc5ee20eafbd7bdd4945d20e38e2d3ece7891bbe19c3defa2df978487fd8d",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "8bfd0cb4636d5291dbf81d344ef3cc98b1645b9a22cf956f203360898c98b178",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L422",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:423 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 423
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "a00fc72887308dee933265b78ba2b3fac8688df83598768d5454787544a1eb9b"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "a00fc72887308dee933265b78ba2b3fac8688df83598768d5454787544a1eb9b",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "9c6e4c2b83070e5625a8cef6ef346310b8175a3576f0e453ad871152ff80878f",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L423",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:434 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 434
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "432502ca9c341ffc393f5eb7e7414896ad0aa0564c640d6aa94a209de05b0eea"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "432502ca9c341ffc393f5eb7e7414896ad0aa0564c640d6aa94a209de05b0eea",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "f4d6663e1263cbbab222164a5bc675b12918e1e8fefce7317306d8f62b50cdce",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L434",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:526 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 526
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "b87b0f8480d3f12ae65c266935dc5ebc1d3c0917eb99650af5f2df2de10bbdaa"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "b87b0f8480d3f12ae65c266935dc5ebc1d3c0917eb99650af5f2df2de10bbdaa",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "f3a23301a03ea34f43e03601ec93cfb91c086ae6d1a4969bae08a4cb224b3b57",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L526",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:562 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 562
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "1dddd250cd4cb26fb8ae917e3b45a2c16596ada09d2b57694c4637aa452dbe48"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "1dddd250cd4cb26fb8ae917e3b45a2c16596ada09d2b57694c4637aa452dbe48",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "7c6c891ae17d7b8f7ca833e1d9e46a61baf57a877697a910f3d12931bdc76ed1",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L562",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:567 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 567
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "bf99f38fe65ed92f2f9502edbd6d3e40701209660007e533cca8011c2ba62d79"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "bf99f38fe65ed92f2f9502edbd6d3e40701209660007e533cca8011c2ba62d79",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "c9742d5bee4044a85a103364e2087bf755116cd1ad3912a386546062fa636299",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L567",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:649 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 649
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "698fe7a7d87f5ddda47502a3284a51450b97122e5422ad81e7780d84fd03e9ec"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "698fe7a7d87f5ddda47502a3284a51450b97122e5422ad81e7780d84fd03e9ec",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "5d77bca092372381e1360e5578aaafc51293364620abe79ba1d4c07dc61effb4",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L649",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:658 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 658
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "ded5aee054b0db3f357a086496bcaf56b99520fdf609869d4cdfec4022b3e867"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "ded5aee054b0db3f357a086496bcaf56b99520fdf609869d4cdfec4022b3e867",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "18b007ee245941e6b1af5c9ec1ca8edcbfefdd364d5471e04aeabeaed7335932",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L658",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:661 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 661
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "92921caf5da7ea035f1dda7f748c2db9f5e06cfe26726084a0e44cb826efc7ed"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "92921caf5da7ea035f1dda7f748c2db9f5e06cfe26726084a0e44cb826efc7ed",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "18273629ccdef1cc75872c301dc916601c3017f272bd08a13c8d7d764b6cd88a",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L661",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:754 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 754
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "40707f5509b4057d69cc5e12814a4507cec20dc182478a75b7f464aba18a7568"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "40707f5509b4057d69cc5e12814a4507cec20dc182478a75b7f464aba18a7568",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "cce2ae2b9f7fcd68debb69f8c510ea06d7118a53d63918eb11493df33986c671",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L754",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:784 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 784
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "bb5fa1264c96edf236902c6ce50dea34fa8da946b204cb4f705f25522e7463f3"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "bb5fa1264c96edf236902c6ce50dea34fa8da946b204cb4f705f25522e7463f3",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "05be8427274de321530041c977036ff03e1b09c00ea9031d43a121113a2861b4",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L784",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "benchmarks/faults/injector.py:787 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 787
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "99a5f7db6a2a35d3c2692dbec89289765446bdda44076376ad1aa3c4786f89b2"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "99a5f7db6a2a35d3c2692dbec89289765446bdda44076376ad1aa3c4786f89b2",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "982f9bca56c9117815fa200051b151df6a482b8e0e15e4c34be25bca96dfa0bd",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L787",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/approval/repository.py:303 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/approval/repository.py"
+                },
+                "region": {
+                  "startLine": 303
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "19a78e513791e906a0390638e6aaf3a92d8e4201305ca2fb62ccad616b86006e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "19a78e513791e906a0390638e6aaf3a92d8e4201305ca2fb62ccad616b86006e",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "5a8a66f0e5a6a74c7017c9d590474bb270003c742053d8e18e73accfe40ec1a8",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/approval/repository.py#L303",
+                "path": "core/approval/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/approval/repository.py:348 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/approval/repository.py"
+                },
+                "region": {
+                  "startLine": 348
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "6123166450e1d4b549b1991312fe51b09b0339d74f36772ec12a4eab01ee41ab"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "6123166450e1d4b549b1991312fe51b09b0339d74f36772ec12a4eab01ee41ab",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "f0541d8ab600326e37425f36197bcfa49d3f5f4e426227359fa2bd079ee93cd4",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/approval/repository.py#L348",
+                "path": "core/approval/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/assurance/backup.py:520 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/assurance/backup.py"
+                },
+                "region": {
+                  "startLine": 520
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "a9502ae6a6063a1e06044468c91043abd3051a510b6d3d6a6a101d731052585e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "a9502ae6a6063a1e06044468c91043abd3051a510b6d3d6a6a101d731052585e",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "298e33fd9f677035990622f90bdd7544cf0ca7c0d9a54aed9205549d379f41a8",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/assurance/backup.py#L520",
+                "path": "core/assurance/backup.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/audit/security.py:231 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/audit/security.py"
+                },
+                "region": {
+                  "startLine": 231
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "084472a0bded95a694ee3c34ca59597320347063fcb5b917a0515b262e14a654"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "084472a0bded95a694ee3c34ca59597320347063fcb5b917a0515b262e14a654",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "aec360e3f82a87ff911533a71038378bdf75167657ce0e9f31b5dcef1de8083a",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/audit/security.py#L231",
+                "path": "core/audit/security.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/audit/service.py:143 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/audit/service.py"
+                },
+                "region": {
+                  "startLine": 143
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "1de71dbf97372a1323867395e10ec1ab550ee48d0a55406284a083a037e300e6"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "1de71dbf97372a1323867395e10ec1ab550ee48d0a55406284a083a037e300e6",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "1e6bfda10a94a9bd0a40965d5d966530f4820cab61a4555fd57b05adc1452489",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/audit/service.py#L143",
+                "path": "core/audit/service.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON dg_system.task_events FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON dg_system.task_events TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/diagnosis/runner.py:192 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/diagnosis/runner.py"
+                },
+                "region": {
+                  "startLine": 192
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "05336030d6f65ea18231e26d7ac4bb8c805d5a4d3154e9d1cc63e1784c7ab24a"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "05336030d6f65ea18231e26d7ac4bb8c805d5a4d3154e9d1cc63e1784c7ab24a",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "0ce39cf31c19964b4eb5acf19a609e5c5c6feb26139f1f11db72ceb2338b1d9e",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/diagnosis/runner.py#L192",
+                "path": "core/diagnosis/runner.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/diagnosis/runner.py:198 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/diagnosis/runner.py"
+                },
+                "region": {
+                  "startLine": 198
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "bffdee2ece3f67f131a3d0fff513a070a9ec5574c8588f2cc307f63efd415b0d"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "bffdee2ece3f67f131a3d0fff513a070a9ec5574c8588f2cc307f63efd415b0d",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "4c443ecb7360baeefb25ea68761cd83389eab5ad05f500e187a48062b3eb2932",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/diagnosis/runner.py#L198",
+                "path": "core/diagnosis/runner.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/evidence/repository.py:157 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/evidence/repository.py"
+                },
+                "region": {
+                  "startLine": 157
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "bc07c2cee94db99b9ced249cd1745ab61f70a4dfac1dad6db8cd591672396724"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "bc07c2cee94db99b9ced249cd1745ab61f70a4dfac1dad6db8cd591672396724",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "2f92f757ae98e1cadcbc8e5209cc301dfc8e2d87d5a36db277649ef1dd2ee061",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/evidence/repository.py#L157",
+                "path": "core/evidence/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/evidence/repository.py:176 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/evidence/repository.py"
+                },
+                "region": {
+                  "startLine": 176
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "9a6ce9be952a73b1c07a9884ab2bd36ba808819df2c4ac8ddcc434d1db7aee7e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "9a6ce9be952a73b1c07a9884ab2bd36ba808819df2c4ac8ddcc434d1db7aee7e",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "35d5f6a13769570615cd30e8c82738586915c1c23abe04705a5906b47f7b4d13",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/evidence/repository.py#L176",
+                "path": "core/evidence/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/evidence/repository.py:191 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/evidence/repository.py"
+                },
+                "region": {
+                  "startLine": 191
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "573130ec34749789d5b0f1e99f82b6089b96a6d9ad1bbf68b96a6e36228d8b8e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "573130ec34749789d5b0f1e99f82b6089b96a6d9ad1bbf68b96a6e36228d8b8e",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "21a2b34d145ea20e6ffb280f96508fe0d0c30c82f8d8901b348eedd4282413a1",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/evidence/repository.py#L191",
+                "path": "core/evidence/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/evidence/repository.py:221 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/evidence/repository.py"
+                },
+                "region": {
+                  "startLine": 221
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "ce0d1b8d0d5bed8e202ae7b1a66371cd1937a097b297d4c54a2415194a550cc8"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "ce0d1b8d0d5bed8e202ae7b1a66371cd1937a097b297d4c54a2415194a550cc8",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "5405107a2dd4eab8f155c91ee55b119ccea061be83999276b1e92d7a3c37f739",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/evidence/repository.py#L221",
+                "path": "core/evidence/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/evolution/strategy_store.py:225 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/evolution/strategy_store.py"
+                },
+                "region": {
+                  "startLine": 225
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "1743d352fbd907f84b3c6a53ec4814b3620a6044c7758554743882f5bfda5e87"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "1743d352fbd907f84b3c6a53ec4814b3620a6044c7758554743882f5bfda5e87",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "8cb6ab3cd534ea7ac33ef893947f84ab13d4b0aa8c1730adae32312f005ca608",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/evolution/strategy_store.py#L225",
+                "path": "core/evolution/strategy_store.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/execution/step_records.py:258 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/execution/step_records.py"
+                },
+                "region": {
+                  "startLine": 258
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "881b9752f9a62c626fb9ea8c79908796cd87a967c56410f7ebab81bc130ccb60"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "881b9752f9a62c626fb9ea8c79908796cd87a967c56410f7ebab81bc130ccb60",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "084966f00c9770525a150766a729e54733fe47101a1593106b2728dc63561c78",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/execution/step_records.py#L258",
+                "path": "core/execution/step_records.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON dg_system.step_prepared FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON dg_system.step_prepared TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/execution/step_records.py:290 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/execution/step_records.py"
+                },
+                "region": {
+                  "startLine": 290
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "2dd911a02d003b37428a1f39cb0eb8fa3c669830ede9383b069b2b6b0e48ce8b"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "2dd911a02d003b37428a1f39cb0eb8fa3c669830ede9383b069b2b6b0e48ce8b",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "c51481bcf16660f89a92e61bf118ce4d25683d93b8401fd96e2211a2924729a5",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/execution/step_records.py#L290",
+                "path": "core/execution/step_records.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/execution/step_records.py:303 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/execution/step_records.py"
+                },
+                "region": {
+                  "startLine": 303
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "9298ff3d63966966c0afcf361e439c8d44c7525f3c25a5ed103b01c80ce9becd"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "9298ff3d63966966c0afcf361e439c8d44c7525f3c25a5ed103b01c80ce9becd",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "aa307e0f54acfa23ad5bd4b560a83bfd96ec16e2292f11a50af64a730a055583",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/execution/step_records.py#L303",
+                "path": "core/execution/step_records.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/appsec/analyzer.py:620 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/appsec/analyzer.py"
+                },
+                "region": {
+                  "startLine": 620
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "9c4d65f39e79ba14a15bb01fb09f6549cc824859a8bc8ebb8c325c3e07d12f81"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "9c4d65f39e79ba14a15bb01fb09f6549cc824859a8bc8ebb8c325c3e07d12f81",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "cd366d775c37e9da96bc53e454ecbc1eae4626f5a8135f7f03ea56ca982d563b",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/appsec/analyzer.py#L620",
+                "path": "core/plugins/appsec/analyzer.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/appsec/plugin.py:102 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/appsec/plugin.py"
+                },
+                "region": {
+                  "startLine": 102
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "7df40caf0c5da6613917447bcf569c519bed50e963e9e162050257beddf79c7b"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "7df40caf0c5da6613917447bcf569c519bed50e963e9e162050257beddf79c7b",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "4eb2bdc1ef296bc77aa08785b6cda439b7b8099c299e9dd2472bf829b9918193",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/appsec/plugin.py#L102",
+                "path": "core/plugins/appsec/plugin.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/appsec/plugin.py:1105 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/appsec/plugin.py"
+                },
+                "region": {
+                  "startLine": 1105
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "d671490429a24f44b9bcb2d644d51cbeacf14e9c5d3f7eae2f1de125474615a4"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "d671490429a24f44b9bcb2d644d51cbeacf14e9c5d3f7eae2f1de125474615a4",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "0385b030980924f1a5c00c8188983d3c207213633e30ecc94c226791b79762ab",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/appsec/plugin.py#L1105",
+                "path": "core/plugins/appsec/plugin.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/appsec/plugin.py:1108 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/appsec/plugin.py"
+                },
+                "region": {
+                  "startLine": 1108
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "6ba3f4326a4c1ddf19f01ef56d379c89369c4020ad7f591692e8c2a08542ab95"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "6ba3f4326a4c1ddf19f01ef56d379c89369c4020ad7f591692e8c2a08542ab95",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "2f4405ab9bf4ee8433721b2887d51e432688b39444d6e7fd1c474bf5e82de1e8",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/appsec/plugin.py#L1108",
+                "path": "core/plugins/appsec/plugin.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON ON FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON ON TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/appsec/plugin.py:93 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/appsec/plugin.py"
+                },
+                "region": {
+                  "startLine": 93
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "2f9cd150069148fa6b4988fdd44c1001c0319e2616dd58f273adf1b44a74ad17"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "2f9cd150069148fa6b4988fdd44c1001c0319e2616dd58f273adf1b44a74ad17",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "bb77b61e9dd84db0a9fd0c6b11f462611efce62ac742204f58516e660d71ec71",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/appsec/plugin.py#L93",
+                "path": "core/plugins/appsec/plugin.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/appsec/plugin.py:94 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/appsec/plugin.py"
+                },
+                "region": {
+                  "startLine": 94
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "e847c39dad4b94052498d72f948bf3196ff4304f6ad8d49ee88fa04789848226"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "e847c39dad4b94052498d72f948bf3196ff4304f6ad8d49ee88fa04789848226",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "b668b5ce94b4d4a42779bddb3bb896894cc6eec0b8b1acf8024efd4d7d05290d",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/appsec/plugin.py#L94",
+                "path": "core/plugins/appsec/plugin.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/plugins/k8s/plugin.py:433 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/k8s/plugin.py"
+                },
+                "region": {
+                  "startLine": 433
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "9f9a3541f7e9a58fc43e9929eff0c2e76da402256e7b38e7c8e18cfded0b3ff0"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "9f9a3541f7e9a58fc43e9929eff0c2e76da402256e7b38e7c8e18cfded0b3ff0",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "61e0980e9a5d1514c3d1cd43ed6ed46df09b02d3713cfb297447a4a26767714d",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/k8s/plugin.py#L433",
+                "path": "core/plugins/k8s/plugin.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/tasks/repository.py:168 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/tasks/repository.py"
+                },
+                "region": {
+                  "startLine": 168
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "d76c806057a3b9d306d3436488040824e9305d0a59e88c84392c925fc5ee613f"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "d76c806057a3b9d306d3436488040824e9305d0a59e88c84392c925fc5ee613f",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "f37f5322660abc30a0ac5764deee9efa6c6543e88b6fd561169383466fc3a710",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/tasks/repository.py#L168",
+                "path": "core/tasks/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/tasks/repository.py:187 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/tasks/repository.py"
+                },
+                "region": {
+                  "startLine": 187
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "fb45d435dec97bd404853a191afa041a69885c16e4b233fdc4bd119bd348abde"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "fb45d435dec97bd404853a191afa041a69885c16e4b233fdc4bd119bd348abde",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "3cfcf6c54824e4c8aaf05eada4c54cdc4d197d034387adcf955efb1c4de55217",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/tasks/repository.py#L187",
+                "path": "core/tasks/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/tasks/repository.py:277 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/tasks/repository.py"
+                },
+                "region": {
+                  "startLine": 277
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "5c44cebb3311349521588aa528123df7a061f44d7aeeb2a656ab6f6d0473b34f"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "5c44cebb3311349521588aa528123df7a061f44d7aeeb2a656ab6f6d0473b34f",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "93c4cf7fb280f61924bb921f25a8ac968364945b291940fd1eca33f5a7e5c6b2",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/tasks/repository.py#L277",
+                "path": "core/tasks/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/tasks/repository.py:505 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/tasks/repository.py"
+                },
+                "region": {
+                  "startLine": 505
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "a6e817a051ee6a588e0cb2858c4b5cf50a6eaa7e20390da405b8df13bc1073d7"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "a6e817a051ee6a588e0cb2858c4b5cf50a6eaa7e20390da405b8df13bc1073d7",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "04776b8aaf84e5b0fff3a5009728659ae5eb6e6f1372c6a36182b8d871fbb9b1",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/tasks/repository.py#L505",
+                "path": "core/tasks/repository.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "core/tasks/service.py:424 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/tasks/service.py"
+                },
+                "region": {
+                  "startLine": 424
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "34c48191438f8b4887bedf1ab83127f31b04013b5e7f6c44150df18d978211ae"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "taint"
+            ],
+            "fingerprint": "34c48191438f8b4887bedf1ab83127f31b04013b5e7f6c44150df18d978211ae",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "95cb457b2730496809ef396b0e7c7905ffd88a7df10b0e0c36a7ca2d0656058d",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/tasks/service.py#L424",
+                "path": "core/tasks/service.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "database/mysql/capabilities.py:55 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "database/mysql/capabilities.py"
+                },
+                "region": {
+                  "startLine": 55
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "28418acd081062e4884efb17ef3ef78e54d9f3e8d9daa43457cfa50e4fcc73e0"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "28418acd081062e4884efb17ef3ef78e54d9f3e8d9daa43457cfa50e4fcc73e0",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "bc92650f410bcdf2e4cf917c6cfa1f4b8f3c1afb9362bcd3eafc56b22d935e5f",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://database/mysql/capabilities.py#L55",
+                "path": "database/mysql/capabilities.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON information_schema.TABLES FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON information_schema.TABLES TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "database/observers/query_stats.py:49 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "database/observers/query_stats.py"
+                },
+                "region": {
+                  "startLine": 49
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "aa92a60306ea966f6cba00e48c1edb1fab66653e68389bdfabe462feadf97334"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "aa92a60306ea966f6cba00e48c1edb1fab66653e68389bdfabe462feadf97334",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "5e6f0e34e8fc2183bd34adb53b317fb074bec0368e35c9329b61cb43033c313d",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://database/observers/query_stats.py#L49",
+                "path": "database/observers/query_stats.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "database/observers/server_info.py:147 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "database/observers/server_info.py"
+                },
+                "region": {
+                  "startLine": 147
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "b9709f652a60f7ec716df263e9c2578a797d08945520fb512974064dd0d25613"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "b9709f652a60f7ec716df263e9c2578a797d08945520fb512974064dd0d25613",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "0994d638bb11ccfbc67d77a04931af66745c03b99e6ac24fbeb7b8e163d37794",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://database/observers/server_info.py#L147",
+                "path": "database/observers/server_info.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "database/observers/table_stats.py:222 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "database/observers/table_stats.py"
+                },
+                "region": {
+                  "startLine": 222
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "92a6135fb6579302797785057d6f70a9a4f48a4360ce08fc31673ef531db8561"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "92a6135fb6579302797785057d6f70a9a4f48a4360ce08fc31673ef531db8561",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "1fb2370c86970a235a4f48275b539423ba147c170fdde8fc72b514e8702a19c0",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://database/observers/table_stats.py#L222",
+                "path": "database/observers/table_stats.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "database/postgres/capabilities.py:64 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "database/postgres/capabilities.py"
+                },
+                "region": {
+                  "startLine": 64
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "2f473e7c87bae9299560870a6df484b5c6c41a59f240e0ba23ef949243154767"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "2f473e7c87bae9299560870a6df484b5c6c41a59f240e0ba23ef949243154767",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "b66a6d3bc802121b2ceaef57f47382b410203011194f60ab70bdb4c52129c20d",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://database/postgres/capabilities.py#L64",
+                "path": "database/postgres/capabilities.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON app_table FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON app_table TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "scripts/cleanup_test_artifacts.py:58 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/cleanup_test_artifacts.py"
+                },
+                "region": {
+                  "startLine": 58
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "789e6351894b6e8a1aa9495f2ee1362a5e31fb41c86c0200e32d9e0614205b13"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "789e6351894b6e8a1aa9495f2ee1362a5e31fb41c86c0200e32d9e0614205b13",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "b6ea320b52122dae27ca4bf14b12f9c10332f4e488fd254f81b5f15bf14a040f",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://scripts/cleanup_test_artifacts.py#L58",
+                "path": "scripts/cleanup_test_artifacts.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON dg_system.users FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON dg_system.users TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "scripts/cleanup_test_artifacts.py:74 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/cleanup_test_artifacts.py"
+                },
+                "region": {
+                  "startLine": 74
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "c600416d8f6f50524c5061a6a91e3aa6cf3799b7b5b3f9218bace5ae370766a8"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "c600416d8f6f50524c5061a6a91e3aa6cf3799b7b5b3f9218bace5ae370766a8",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "de9167f2b20549f65acb89df3f35205f83540a0fc2276711d4457c6609ed1b8f",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://scripts/cleanup_test_artifacts.py#L74",
+                "path": "scripts/cleanup_test_artifacts.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON dg_system.auth_sessions FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON dg_system.auth_sessions TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "scripts/cleanup_test_artifacts.py:78 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/cleanup_test_artifacts.py"
+                },
+                "region": {
+                  "startLine": 78
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "dea08a934802c6a902839516c22863167c9fe2c6a3c3911126ad53f91d1b03e3"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "dea08a934802c6a902839516c22863167c9fe2c6a3c3911126ad53f91d1b03e3",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "766e6e100ba0b6278e45274be4acc8df62b6896579cc64aa93f106f57d623a6d",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://scripts/cleanup_test_artifacts.py#L78",
+                "path": "scripts/cleanup_test_artifacts.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON dg_system.memberships FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON dg_system.memberships TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SQLI-01",
+          "level": "error",
+          "message": {
+            "text": "scripts/cleanup_test_artifacts.py:82 SQL 语句拼接外部输入（SQL 注入） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/cleanup_test_artifacts.py"
+                },
+                "region": {
+                  "startLine": 82
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "437e6606b7c4ac0cf352389fe827cdbb4a58767550794ee957f941a1739bbfd3"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "SQL_INJECTION",
+            "baseCvss": 9.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "sql_injection",
+              "source"
+            ],
+            "fingerprint": "437e6606b7c4ac0cf352389fe827cdbb4a58767550794ee957f941a1739bbfd3",
+            "cweIds": [
+              "CWE-89"
+            ],
+            "owaspCategory": "A03:2021 Injection",
+            "remediationHint": "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本",
+            "approvalDigest": "89a826c6cfbc368526e97baa319462f67e2ee3ceebc36007ed59e1ed423068ed",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://scripts/cleanup_test_artifacts.py#L82",
+                "path": "scripts/cleanup_test_artifacts.py",
+                "rule_id": "APP-SQLI-01"
+              },
+              {
+                "kind": "db_sql",
+                "asset_id": "db://unknown",
+                "sql": "-- 配套 DB 最小权限加固（同一审批执行）\nSET SESSION lock_wait_timeout = 3;\nREVOKE ALL PRIVILEGES ON dg_system.users FROM app_rw;\nGRANT SELECT, INSERT, UPDATE ON dg_system.users TO app_rw;"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-PATH-01",
+          "level": "error",
+          "message": {
+            "text": "core/benchmark/runner.py:256 文件路径拼接外部输入（路径穿越） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/benchmark/runner.py"
+                },
+                "region": {
+                  "startLine": 256
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "51fd3b8eaafcd23074ea1f62a4b79d8be31aa8471d580f41b265f4c185c8986e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "PATH_TRAVERSAL",
+            "baseCvss": 8.1,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "path_traversal",
+              "taint"
+            ],
+            "fingerprint": "51fd3b8eaafcd23074ea1f62a4b79d8be31aa8471d580f41b265f4c185c8986e",
+            "cweIds": [
+              "CWE-22"
+            ],
+            "owaspCategory": "A01:2021 Broken Access Control",
+            "remediationHint": "按白名单校验路径并 canonicalize 后限定根目录，拒绝 ../ 逃逸",
+            "approvalDigest": "fe06861a0b918b55a0faf74b07da4be9c7a4ac29a52266b5aa7a070b4dc87968",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/benchmark/runner.py#L256",
+                "path": "core/benchmark/runner.py",
+                "rule_id": "APP-PATH-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SEC-01",
+          "level": "error",
+          "message": {
+            "text": "core/report/samples.py:107 源码硬编码口令 / Token / AK (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/report/samples.py"
+                },
+                "region": {
+                  "startLine": 107
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "db067a8ef31caf91682a86cb8a5389fbcf2ed68bd474d57aae2605a463cac453"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "HARDCODED_SECRET",
+            "baseCvss": 8.6,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "hardcoded_secret",
+              "source"
+            ],
+            "fingerprint": "db067a8ef31caf91682a86cb8a5389fbcf2ed68bd474d57aae2605a463cac453",
+            "cweIds": [
+              "CWE-798"
+            ],
+            "owaspCategory": "A07:2021 Identification and Authentication Failures",
+            "remediationHint": "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符",
+            "approvalDigest": "1ba26fc04c45ed121e226db25b10c8fb0284a9f24c2ee4ac12f97b53c8523ba5",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/report/samples.py#L107",
+                "path": "core/report/samples.py",
+                "rule_id": "APP-SEC-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SEC-01",
+          "level": "error",
+          "message": {
+            "text": "core/report/samples.py:119 源码硬编码口令 / Token / AK (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/report/samples.py"
+                },
+                "region": {
+                  "startLine": 119
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "7644a8c347f1dc413d974bc5f13035478cb7968719d0f5b898e89cc43a851ec7"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "HARDCODED_SECRET",
+            "baseCvss": 8.6,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "hardcoded_secret",
+              "source"
+            ],
+            "fingerprint": "7644a8c347f1dc413d974bc5f13035478cb7968719d0f5b898e89cc43a851ec7",
+            "cweIds": [
+              "CWE-798"
+            ],
+            "owaspCategory": "A07:2021 Identification and Authentication Failures",
+            "remediationHint": "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符",
+            "approvalDigest": "11a944cf9e8bce62c1ef98e965952d8711dadcbc4dcf60caaf48bdd8bff3dee1",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/report/samples.py#L119",
+                "path": "core/report/samples.py",
+                "rule_id": "APP-SEC-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SEC-01",
+          "level": "error",
+          "message": {
+            "text": "core/report/samples.py:126 源码硬编码口令 / Token / AK (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/report/samples.py"
+                },
+                "region": {
+                  "startLine": 126
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "02dad6ab8eb34f997368cd9a7d5b178070dfd4142d0f1029967da8b60201ca1e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "HARDCODED_SECRET",
+            "baseCvss": 8.6,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "hardcoded_secret",
+              "source"
+            ],
+            "fingerprint": "02dad6ab8eb34f997368cd9a7d5b178070dfd4142d0f1029967da8b60201ca1e",
+            "cweIds": [
+              "CWE-798"
+            ],
+            "owaspCategory": "A07:2021 Identification and Authentication Failures",
+            "remediationHint": "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符",
+            "approvalDigest": "7644ce3f01f2092d4a9962ee3fc71a571f6669d8385f19a2aecb54fc88a0b944",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/report/samples.py#L126",
+                "path": "core/report/samples.py",
+                "rule_id": "APP-SEC-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SEC-01",
+          "level": "error",
+          "message": {
+            "text": "core/report/samples.py:133 源码硬编码口令 / Token / AK (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/report/samples.py"
+                },
+                "region": {
+                  "startLine": 133
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "055c6276f82fce7aae65dfc816a602b370cbe68116b30d8f3df01d5a5acad9aa"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "HARDCODED_SECRET",
+            "baseCvss": 8.6,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "hardcoded_secret",
+              "source"
+            ],
+            "fingerprint": "055c6276f82fce7aae65dfc816a602b370cbe68116b30d8f3df01d5a5acad9aa",
+            "cweIds": [
+              "CWE-798"
+            ],
+            "owaspCategory": "A07:2021 Identification and Authentication Failures",
+            "remediationHint": "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符",
+            "approvalDigest": "33d3c469fcc0ae9bf91c25df6bed7f61f8f9137f00ec28d936b29538d1fe8c58",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/report/samples.py#L133",
+                "path": "core/report/samples.py",
+                "rule_id": "APP-SEC-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-SEC-01",
+          "level": "error",
+          "message": {
+            "text": "core/report/samples.py:151 源码硬编码口令 / Token / AK (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/report/samples.py"
+                },
+                "region": {
+                  "startLine": 151
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "bc0e7201811fe7d0d253753697733b597144b924a80b366df4a3232b77e8b4fb"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "HARDCODED_SECRET",
+            "baseCvss": 8.6,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "hardcoded_secret",
+              "source"
+            ],
+            "fingerprint": "bc0e7201811fe7d0d253753697733b597144b924a80b366df4a3232b77e8b4fb",
+            "cweIds": [
+              "CWE-798"
+            ],
+            "owaspCategory": "A07:2021 Identification and Authentication Failures",
+            "remediationHint": "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符",
+            "approvalDigest": "67567fba57606b85ffd177d7622a34e4e9614abd3e26c009d5dbb8dc36dfe26e",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/report/samples.py#L151",
+                "path": "core/report/samples.py",
+                "rule_id": "APP-SEC-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "adapters/postgres_mcp/client.py:60 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "adapters/postgres_mcp/client.py"
+                },
+                "region": {
+                  "startLine": 60
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "affdc975aaa32295fda2b95c9f317e1f994b77445e5fbe553df25e9348feed99"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "affdc975aaa32295fda2b95c9f317e1f994b77445e5fbe553df25e9348feed99",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "b2e73cb0116f5839d50609d9953a362ae5d5339ff6578571d5d515c39e708cf6",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://adapters/postgres_mcp/client.py#L60",
+                "path": "adapters/postgres_mcp/client.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "apps/api/main.py:78 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "apps/api/main.py"
+                },
+                "region": {
+                  "startLine": 78
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "dc3969456d0c729eb88da3028e79be0d6c0addb47d1a796b08fcee746f010da1"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "dc3969456d0c729eb88da3028e79be0d6c0addb47d1a796b08fcee746f010da1",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "674a493e393fa3bb2cab2cdbad7ffd1133001d9e91094b0a0d6b86be72ac7b15",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://apps/api/main.py#L78",
+                "path": "apps/api/main.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "benchmarks/faults/injector.py:475 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 475
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "69b17d45ce6f4bca85368c1c5f86e63819295f38278bbecbe6e9e3dc256d516e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "69b17d45ce6f4bca85368c1c5f86e63819295f38278bbecbe6e9e3dc256d516e",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "f69b65e689b48ded5a2d524f915e964f926f83c1ec9c812f46962b22934c4409",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L475",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "benchmarks/faults/injector.py:514 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 514
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "936c0a6e581af5a88381079c6d18b9ff960057c2be14488ce56436868a800e78"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "936c0a6e581af5a88381079c6d18b9ff960057c2be14488ce56436868a800e78",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "dd1bab8333a5524d4f2512173c36d9c99f9dc8d0f48c4499b9fdc0b2f375b14b",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L514",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "benchmarks/faults/injector.py:515 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "benchmarks/faults/injector.py"
+                },
+                "region": {
+                  "startLine": 515
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "71953c9058a3190bd271174897f0d7babda96877abd9b8feaeae8e46c7fa688c"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "71953c9058a3190bd271174897f0d7babda96877abd9b8feaeae8e46c7fa688c",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "ca5c0ebfea45d2c731f728812ab48cf356ba528e503ca1ef8030bd9b27c40ae7",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://benchmarks/faults/injector.py#L515",
+                "path": "benchmarks/faults/injector.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/assurance/soak_runner.py:78 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/assurance/soak_runner.py"
+                },
+                "region": {
+                  "startLine": 78
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "055ec70681ea6ded898df1d24222e43fadd25f9ba563cc1aa1882fbbcc1451d2"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "055ec70681ea6ded898df1d24222e43fadd25f9ba563cc1aa1882fbbcc1451d2",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "fe0e91941b76c26cf96ae2932bbbe6d474a7a56491a135229cde661dd98ea5e9",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/assurance/soak_runner.py#L78",
+                "path": "core/assurance/soak_runner.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/audit/spool.py:58 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/audit/spool.py"
+                },
+                "region": {
+                  "startLine": 58
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "42f72d207475408891939eb8fb81ddcac925f128e4e03a79b688f9d6a4417274"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "42f72d207475408891939eb8fb81ddcac925f128e4e03a79b688f9d6a4417274",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "61e96a85554d758ca6ddd2e92e257a0305354c41be9a0911959cb930c6473bc2",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/audit/spool.py#L58",
+                "path": "core/audit/spool.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/audit/worm.py:323 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/audit/worm.py"
+                },
+                "region": {
+                  "startLine": 323
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "f62fda978dcd39a99ade4f7fffe1091106639ec184cb587e5cffbe0657e1655c"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "f62fda978dcd39a99ade4f7fffe1091106639ec184cb587e5cffbe0657e1655c",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "6f1a8cfbffcd9b9399bcea7f294b99ce4d73b154808be8553073852e897512ff",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/audit/worm.py#L323",
+                "path": "core/audit/worm.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/audit/worm.py:506 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/audit/worm.py"
+                },
+                "region": {
+                  "startLine": 506
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "4daf901ef6752c0df9ee2f124e8db0128a5c80e3890d0bf40d5abe0844ac2647"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "4daf901ef6752c0df9ee2f124e8db0128a5c80e3890d0bf40d5abe0844ac2647",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "e3f0da5175f7d92f452d871e2d40c039ab05f1534029a159f6abe64d823b4745",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/audit/worm.py#L506",
+                "path": "core/audit/worm.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/auth/throttle.py:46 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/auth/throttle.py"
+                },
+                "region": {
+                  "startLine": 46
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "08742f85f2b537073408a0613662a17943ad8865e65323920f61bf63f6fb6a4e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "08742f85f2b537073408a0613662a17943ad8865e65323920f61bf63f6fb6a4e",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "60370d101898f834d6f778a8ba3483efd8ea33b7f7c6753289c04da51b1753b3",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/auth/throttle.py#L46",
+                "path": "core/auth/throttle.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/models/adapters/openai_compat.py:103 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/models/adapters/openai_compat.py"
+                },
+                "region": {
+                  "startLine": 103
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "d43b7bc7abfdac38c0598eb1cfbbff1b346ea934a77aa6738ccf865d93fc4663"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "d43b7bc7abfdac38c0598eb1cfbbff1b346ea934a77aa6738ccf865d93fc4663",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "f34e43522ff675f49cc32b8301408b42ec5c0735512984564f544428ebbdb776",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/models/adapters/openai_compat.py#L103",
+                "path": "core/models/adapters/openai_compat.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/models/circuit_breaker.py:71 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/models/circuit_breaker.py"
+                },
+                "region": {
+                  "startLine": 71
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "f4ec36d09aceca387f7b9c7d92b374b8eab3ca51fb178cf8bc5d2b0c112d3624"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "f4ec36d09aceca387f7b9c7d92b374b8eab3ca51fb178cf8bc5d2b0c112d3624",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "dc67c4860654dad091247709873bc3f7c3e23c8faa0f01cf5c2eeb515de8ef89",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/models/circuit_breaker.py#L71",
+                "path": "core/models/circuit_breaker.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/plugins/knowledge_packs.py:231 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/plugins/knowledge_packs.py"
+                },
+                "region": {
+                  "startLine": 231
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "74d1a54ff7862ed6e78f07734aa152373612182570fde1a736fd83a53900a2f9"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "74d1a54ff7862ed6e78f07734aa152373612182570fde1a736fd83a53900a2f9",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "e83bf417d9344fc4dbcd3615a5f77196f9995cdbe91cba0431bbd491a15522be",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/plugins/knowledge_packs.py#L231",
+                "path": "core/plugins/knowledge_packs.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/review/calibration.py:80 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/review/calibration.py"
+                },
+                "region": {
+                  "startLine": 80
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "395b2b790e87c7f3d8e84e0bc52d6a58ccda4f61fa127477ac147961d85dcf48"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "395b2b790e87c7f3d8e84e0bc52d6a58ccda4f61fa127477ac147961d85dcf48",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "cd403fd24484d14558761bfb688f5a6de04c744eb5c685ad281a9836e473cf6f",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/review/calibration.py#L80",
+                "path": "core/review/calibration.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-PERF-01",
+          "level": "warning",
+          "message": {
+            "text": "core/review/scope_router.py:350 循环内逐条查询导致 N+1 查询放大 (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/review/scope_router.py"
+                },
+                "region": {
+                  "startLine": 350
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "f5ecd7bf081eb3aa346f6677dbef97b5a6d90fbaa535ec3c9863b6d6dd3e7b13"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "N_PLUS_ONE",
+            "baseCvss": 5.4,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "n_plus_one",
+              "source"
+            ],
+            "fingerprint": "f5ecd7bf081eb3aa346f6677dbef97b5a6d90fbaa535ec3c9863b6d6dd3e7b13",
+            "cweIds": [
+              "CWE-1049"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改为批量查询/join/prefetch，避免循环内逐条 I/O",
+            "approvalDigest": "8695d6a5e47e0afa0ef7abc12836e66355a9aefd5eb633be271feb1648312a70",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/review/scope_router.py#L350",
+                "path": "core/review/scope_router.py",
+                "rule_id": "APP-PERF-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-PERF-01",
+          "level": "warning",
+          "message": {
+            "text": "core/scanners/attack_surface.py:526 循环内逐条查询导致 N+1 查询放大 (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/scanners/attack_surface.py"
+                },
+                "region": {
+                  "startLine": 526
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "143596c56e7eb91837ca49a140ec1e7b2b63f0d41b493c8374362d7f1971822e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "N_PLUS_ONE",
+            "baseCvss": 5.4,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "n_plus_one",
+              "source"
+            ],
+            "fingerprint": "143596c56e7eb91837ca49a140ec1e7b2b63f0d41b493c8374362d7f1971822e",
+            "cweIds": [
+              "CWE-1049"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改为批量查询/join/prefetch，避免循环内逐条 I/O",
+            "approvalDigest": "2604dec40bd057411f4b50cc98dfd14df1eee9d8f110cf79fcd2e818af47b614",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/scanners/attack_surface.py#L526",
+                "path": "core/scanners/attack_surface.py",
+                "rule_id": "APP-PERF-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-PERF-01",
+          "level": "warning",
+          "message": {
+            "text": "core/security/roles.py:138 循环内逐条查询导致 N+1 查询放大 (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/security/roles.py"
+                },
+                "region": {
+                  "startLine": 138
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "f4183a88d54c09888652122e046e382609465de91d1b39bc9c204f996974118b"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "N_PLUS_ONE",
+            "baseCvss": 5.4,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "n_plus_one",
+              "source"
+            ],
+            "fingerprint": "f4183a88d54c09888652122e046e382609465de91d1b39bc9c204f996974118b",
+            "cweIds": [
+              "CWE-1049"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改为批量查询/join/prefetch，避免循环内逐条 I/O",
+            "approvalDigest": "5bf1be944c96b7d466c09c2754fd57670fb6920e30fb687b0b0af0452acfc888",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/security/roles.py#L138",
+                "path": "core/security/roles.py",
+                "rule_id": "APP-PERF-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/telemetry/kpi.py:246 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/telemetry/kpi.py"
+                },
+                "region": {
+                  "startLine": 246
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "9696c9d898eeb8ff10b2cf03270d565b184cee2b401cac73820e0308c48098fe"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "9696c9d898eeb8ff10b2cf03270d565b184cee2b401cac73820e0308c48098fe",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "69f66a745224d5a603be9ecade04620626463a27292383e1cfa42b49ae2fb175",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/telemetry/kpi.py#L246",
+                "path": "core/telemetry/kpi.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/telemetry/metrics.py:49 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/telemetry/metrics.py"
+                },
+                "region": {
+                  "startLine": 49
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "eac785d93cfbe58edef91fc5e45f3e9ea2fa81cb5ce86380315667361ee7e221"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "eac785d93cfbe58edef91fc5e45f3e9ea2fa81cb5ce86380315667361ee7e221",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "81c4cfdb0e86bff2180e21b65e7d41d2e04b5227e9f22d32082ca920f7ccc2f4",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/telemetry/metrics.py#L49",
+                "path": "core/telemetry/metrics.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "core/telemetry/tracing.py:105 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "core/telemetry/tracing.py"
+                },
+                "region": {
+                  "startLine": 105
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "51b4f8e28d799445d03d56c6a9826f4fe8dd27a370797caf89bef00d25b38cbf"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "51b4f8e28d799445d03d56c6a9826f4fe8dd27a370797caf89bef00d25b38cbf",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "69c50c6d635d9fb251a23c3906ff7b3f17a77af8565d69cedd817a520b4508d6",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://core/telemetry/tracing.py#L105",
+                "path": "core/telemetry/tracing.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "database/pool.py:47 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "database/pool.py"
+                },
+                "region": {
+                  "startLine": 47
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "a7c2c4c66a33c32c6a847cd7147fd29054a6864a3b095ab8d1eb044dbed6262f"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "a7c2c4c66a33c32c6a847cd7147fd29054a6864a3b095ab8d1eb044dbed6262f",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "e06441bb47635e2df52f508445bdc079c4e7bddabde4176e91eda28c4831a09e",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://database/pool.py#L47",
+                "path": "database/pool.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-PERF-01",
+          "level": "warning",
+          "message": {
+            "text": "scripts/bootstrap_pg_lab.py:63 循环内逐条查询导致 N+1 查询放大 (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "scripts/bootstrap_pg_lab.py"
+                },
+                "region": {
+                  "startLine": 63
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "943041b107a6f1a196197dd1db98ac29ee654eae7ede1b6fbcbaa30575436ebb"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "N_PLUS_ONE",
+            "baseCvss": 5.4,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "n_plus_one",
+              "source"
+            ],
+            "fingerprint": "943041b107a6f1a196197dd1db98ac29ee654eae7ede1b6fbcbaa30575436ebb",
+            "cweIds": [
+              "CWE-1049"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改为批量查询/join/prefetch，避免循环内逐条 I/O",
+            "approvalDigest": "181e02b16f45ace3251600599779d85f89883c2d6a6e91bf3c33140e5a863754",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://scripts/bootstrap_pg_lab.py#L63",
+                "path": "scripts/bootstrap_pg_lab.py",
+                "rule_id": "APP-PERF-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "workers/queue.py:211 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "workers/queue.py"
+                },
+                "region": {
+                  "startLine": 211
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "47de18d75b59a7f8f6b5d3170d66bfd1ad0a95ba38dc3404237d39aa15ba7c2d"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "47de18d75b59a7f8f6b5d3170d66bfd1ad0a95ba38dc3404237d39aa15ba7c2d",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "b57d90f76108b9c4abb950c1fc5dd9ca49ad97273ed373c47f78ab4a533aea3a",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://workers/queue.py#L211",
+                "path": "workers/queue.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "workers/queue.py:400 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "workers/queue.py"
+                },
+                "region": {
+                  "startLine": 400
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "fcf9d72183bd64ff9c2e9feda723f690ce811718fd2de1f4dc72ae1d8c097606"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "fcf9d72183bd64ff9c2e9feda723f690ce811718fd2de1f4dc72ae1d8c097606",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "34d175f452ff6ca05d83f856bccebf5550cc83173148678572039ebd19731e9e",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://workers/queue.py#L400",
+                "path": "workers/queue.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        },
+        {
+          "ruleId": "APP-RES-01",
+          "level": "warning",
+          "message": {
+            "text": "workers/runner.py:315 文件/连接/锁未进入上下文且未显式关闭（CWE-772/404） (repo-dbguaredian-e6257426)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "workers/runner.py"
+                },
+                "region": {
+                  "startLine": 315
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "aegisforge/v1": "6c4e0c907835f03fccbf74d741e8112b0a80ce77d9b629f693a5dd7469714f5e"
+          },
+          "properties": {
+            "domain": "appsec",
+            "assetId": "repo-dbguaredian-e6257426",
+            "category": "RESOURCE_LEAK",
+            "baseCvss": 6.2,
+            "cveId": null,
+            "tags": [
+              "appsec",
+              "resource_leak",
+              "taint",
+              "heuristic"
+            ],
+            "fingerprint": "6c4e0c907835f03fccbf74d741e8112b0a80ce77d9b629f693a5dd7469714f5e",
+            "cweIds": [
+              "CWE-772",
+              "CWE-404"
+            ],
+            "owaspCategory": "A04:2021 Insecure Design",
+            "remediationHint": "改用 with/async with 管理资源，或在所有路径显式 close/release",
+            "approvalDigest": "215d6eea5374a7d464aec30e0fb711c71aa95085cd44aaef073e0abd5da51ccd",
+            "rollbackArmed": true,
+            "selfCorrectionRound": 1,
+            "crossStack": [
+              {
+                "kind": "code",
+                "location": "file://workers/runner.py#L315",
+                "path": "workers/runner.py",
+                "rule_id": "APP-RES-01"
+              }
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "workflowRunId": "gate-5ffca921ffd5",
+        "repoRoot": "D:\\DBGuaredian",
+        "failOn": "none",
+        "verdict": "PASS",
+        "highestPriority": "P0",
+        "maskedEvidenceCount": 84,
+        "baselineFilteredCount": 0,
+        "newFindingCount": 84,
+        "sandboxFailures": [],
+        "fullstackVerdict": "",
+        "reviewCompleteness": ""
+      }
+    }
+  ]
+}

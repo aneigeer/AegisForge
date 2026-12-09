@@ -611,26 +611,73 @@ def _expr_taint_kind(expr: ast.AST, taint: Mapping[str, str]) -> str | None:
     return None
 
 
-def _sql_is_parameterized(call: ast.Call) -> bool:
-    """``execute(sql, params)`` 且 sql 为常量（或常量拼接）→ 参数化安全。"""
+def _sql_is_parameterized(
+    call: ast.Call, const_names: frozenset[str] = frozenset()
+) -> bool:
+    """``execute(sql, params)`` 且 sql 只由常量构成 → 参数化安全。
+
+    ``const_names`` 是该文件模块级的字符串常量名集合。SQL 里出现这些名字
+    （如 ``f"SELECT * FROM {TASKS} WHERE id = %s"``，``TASKS`` 为模块常量）时，
+    拼接内容不来自外部输入，属安全构造；导入名/局部变量/函数返回值一律不在此列，
+    因此不会放过真正的注入面（宁可保留误报，也不放宽判定）。
+    """
     if len(call.args) < 2:
         return False
     sql_expr = call.args[0]
     if isinstance(sql_expr, ast.Constant) and isinstance(sql_expr.value, str):
         return True
-    if isinstance(sql_expr, ast.BinOp) and isinstance(sql_expr.op, (ast.Add, ast.Mod)):
-        # 仅当拼接两侧都为常量时安全
-        return _expr_has_constant_string(sql_expr) and not _contains_name(sql_expr)
+    if isinstance(sql_expr, (ast.JoinedStr, ast.BinOp)):
+        return _sql_expr_only_constants(sql_expr, const_names)
     return False
+
+
+def _sql_expr_only_constants(expr: ast.AST, const_names: frozenset[str]) -> bool:
+    """拼接表达式是否只由字面量与已登记常量构成（否则视为含外部输入）。"""
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Name):
+            if node.id not in const_names:
+                return False
+            continue
+        if isinstance(node, ast.Constant):
+            if not isinstance(node.value, str):
+                return False
+            continue
+        if isinstance(node, (ast.JoinedStr, ast.FormattedValue, ast.BinOp)):
+            continue
+        if isinstance(node, (ast.Add, ast.Mod, ast.Load)):
+            continue
+        # 下标 / 属性 / 函数调用等：无法证明是常量。
+        return False
+    return True
+
+
+def _module_string_constants(tree: ast.Module) -> frozenset[str]:
+    """收集模块级 ``NAME = "literal"`` 的常量名（不含导入名与类体内定义）。"""
+    names: set[str] = set()
+    for node in tree.body:
+        targets: tuple[ast.expr, ...] = ()
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = tuple(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = (node.target,), node.value
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                names.add(target.id)
+    return frozenset(names)
 
 
 def _contains_name(expr: ast.AST) -> bool:
     return any(isinstance(node, ast.Name) for node in ast.walk(expr))
 
 
-def _sink_is_sanitized(call: ast.Call, sink_kind: str) -> bool:
+def _sink_is_sanitized(
+    call: ast.Call, sink_kind: str, const_names: frozenset[str] = frozenset()
+) -> bool:
     if sink_kind == "sql_execute":
-        return _sql_is_parameterized(call)
+        return _sql_is_parameterized(call, const_names)
     if sink_kind == "deserialize":
         name = _call_name(call)
         if name == "yaml.safe_load":
@@ -655,6 +702,7 @@ def analyze_taint(
     auth = dict(auth_context or collect_auth_context(sources))
     states: dict[str, _FunctionState] = {}
     functions_by_name: dict[str, _FunctionState] = {}
+    constants_by_path: dict[str, frozenset[str]] = {}
     for path, source in sorted(sources.items()):
         if not path.endswith(".py"):
             continue
@@ -662,6 +710,7 @@ def analyze_taint(
             tree = ast.parse(source)
         except (SyntaxError, ValueError):
             continue
+        constants_by_path[path] = _module_string_constants(tree)
         for function in _iter_functions(tree):
             state = _FunctionState(path, function)
             states[f"{path}:{function.name}:{getattr(function, 'lineno', 0)}"] = state
@@ -719,7 +768,9 @@ def analyze_taint(
             sink_kind = _sink_kind(child)
             if sink_kind is None:
                 continue
-            if _sink_is_sanitized(child, sink_kind):
+            if _sink_is_sanitized(
+                child, sink_kind, constants_by_path.get(state.path, frozenset())
+            ):
                 continue
             argument = _sink_argument(child)
             if argument is None:
@@ -825,12 +876,345 @@ def detect_control_flow_issues(
     return findings
 
 
+# --------------------------------------------------------------------------- #
+# V8-02B：异步阻塞 / 未 await 协程 / 资源泄漏（纯标准库 AST）
+# --------------------------------------------------------------------------- #
+
+_BLOCKING_CALLS: frozenset[str] = frozenset(
+    {
+        "requests.get", "requests.post", "requests.put", "requests.delete", "requests.request",
+        "time.sleep", "urllib.request.urlopen", "subprocess.run", "subprocess.call",
+        "subprocess.Popen", "os.system", "open", "sqlite3.connect", "pymysql.connect",
+        "psycopg.connect",
+    }
+)
+_RESOURCE_CALLS: frozenset[str] = frozenset(
+    {"open", "socket.socket", "threading.Lock", "threading.RLock"}
+)
+_RESOURCE_METHODS: frozenset[str] = frozenset({"connect", "Session", "Client", "Lock", "RLock"})
+
+
+def _parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+    return parents
+
+
+_LOCK_NAME_HINTS: tuple[str, ...] = ("lock", "mutex", "semaphore", "guard")
+
+
+def _looks_like_lock(node: ast.AST, known: frozenset[str] = frozenset()) -> bool:
+    """按命名/调用形态判定“这是一个锁对象”（保守：只认常见命名与已登记锁变量）。"""
+    if isinstance(node, ast.Call):
+        return _dotted_name(node.func).split(".")[-1] in {
+            "Lock", "RLock", "Semaphore", "BoundedSemaphore",
+        }
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        dotted = _dotted_name(node)
+        if dotted in known:
+            return True
+        return dotted.split(".")[-1].lower().endswith(_LOCK_NAME_HINTS)
+    return False
+
+
+def _has_lock_guard(body_text: str) -> bool:
+    """函数体内是否出现锁保护（with lock / acquire() / 显式 Lock 使用）。"""
+    if re.search(r"\b(?:acquire|__enter__)\s*\(", body_text):
+        return True
+    return bool(re.search(r"\bwith\s+(?:self\.)?[A-Za-z_]\w*(?:lock|mutex|semaphore|guard)\b", body_text, re.IGNORECASE))
+
+
+def _nested_lock_orders(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    known: frozenset[str] = frozenset(),
+) -> list[tuple[str, str, int]]:
+    """提取嵌套锁的获取顺序 ``(外层, 内层, 行号)``；支持 ``with a, b:`` 与多层 with。"""
+    orders: list[tuple[str, str, int]] = []
+
+    def _walk(stmt_list: list[ast.stmt], stack: list[str]) -> None:
+        for stmt in stmt_list:
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                names = [
+                    _dotted_name(item.context_expr)
+                    for item in stmt.items
+                    if _looks_like_lock(item.context_expr, known)
+                ]
+                current = stack + names
+                for outer, inner in zip(current, current[1:]):
+                    orders.append((outer, inner, getattr(stmt, "lineno", 0)))
+                _walk(stmt.body, current)
+            else:
+                for child in ast.iter_child_nodes(stmt):
+                    if isinstance(child, (ast.With, ast.AsyncWith)):
+                        _walk([child], stack)
+
+    _walk(list(function.body), [])
+    return orders
+
+
+def _within_safe_wrapper(call: ast.Call, parents: Mapping[ast.AST, ast.AST]) -> bool:
+    """判断调用是否位于 to_thread / run_in_executor 的回调中。"""
+    current: ast.AST = call
+    for _ in range(12):
+        parent = parents.get(current)
+        if parent is None:
+            return False
+        if isinstance(parent, ast.Call) and _dotted_name(parent.func).split(".")[-1] in {
+            "to_thread", "run_in_executor"
+        }:
+            return True
+        current = parent
+    return False
+
+
+def _is_direct_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+
+
+def analyze_async_resource_issues(
+    sources: Mapping[str, str],
+) -> list[ControlFlowFinding]:
+    """V8-02B：异步阻塞、未 await 协程、资源泄漏与共享状态竞态。"""
+    findings: list[ControlFlowFinding] = []
+    async_names: set[str] = set()
+    lock_orders: list[tuple[str, str, str, int, str]] = []
+    for source in sources.values():
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        async_names.update(
+            node.name for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
+        )
+
+    for path, source in sorted(sources.items()):
+        if not path.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        parents = _parent_map(tree)
+        # V8.1：共享状态必须同时包含「模块级赋值名」与「函数内 global 声明名」。
+        # 旧实现只取模块级 ast.Global（真实代码不存在），规则因此永不命中。
+        shared_names: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.Global):
+                shared_names.update(node.names)
+            elif isinstance(node, ast.Assign):
+                shared_names.update(
+                    target.id for target in node.targets if isinstance(target, ast.Name)
+                )
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(
+                node.target, ast.Name
+            ):
+                shared_names.add(node.target.id)
+        module_globals = shared_names
+        # 已登记的锁变量（模块级或函数内 `x = threading.Lock()`）。
+        known_locks = frozenset(
+            target.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and _dotted_name(node.value.func).split(".")[-1]
+            in {"Lock", "RLock", "Semaphore", "BoundedSemaphore"}
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        )
+        module_text = source
+        concurrency_signal = bool(
+            re.search(
+                r"^\s*(?:import|from)\s+(?:threading|asyncio|concurrent|multiprocessing)\b",
+                module_text,
+                re.MULTILINE,
+            )
+            or re.search(r"\b(?:ThreadPoolExecutor|Lock\s*\(|RLock\s*\(|async\s+def)\b", module_text)
+        )
+
+        for function in _iter_functions(tree):
+            is_async = isinstance(function, ast.AsyncFunctionDef)
+            body_text = "\n".join(ast.unparse(stmt) for stmt in function.body)
+            guarded = "concurrency_guard" in _decorator_auth_context(function)
+
+            # ASYNC_BLOCKING_IO
+            if is_async:
+                for call in ast.walk(function):
+                    if not isinstance(call, ast.Call):
+                        continue
+                    name = _call_name(call)
+                    if name not in _BLOCKING_CALLS:
+                        continue
+                    if _within_safe_wrapper(call, parents):
+                        continue
+                    findings.append(
+                        ControlFlowFinding(
+                            category="ASYNC_BLOCKING_IO",
+                            path=path,
+                            line=getattr(call, "lineno", getattr(function, "lineno", 0)),
+                            function=function.name,
+                            evidence=f"async def 内直接调用同步阻塞操作 {name}",
+                        )
+                    )
+
+            # UNAWAITED_COROUTINE：直接表达式调用，或赋值后从未 await/create_task/gather/return。
+            for index, stmt in enumerate(ast.walk(function)):
+                if not isinstance(stmt, ast.Call):
+                    continue
+                name = _dotted_name(stmt.func).split(".")[-1]
+                if name not in async_names or isinstance(parents.get(stmt), ast.Await):
+                    continue
+                if _is_direct_call(parents.get(stmt, stmt)):
+                    findings.append(
+                        ControlFlowFinding(
+                            category="UNAWAITED_COROUTINE",
+                            path=path,
+                            line=getattr(stmt, "lineno", getattr(function, "lineno", 0)),
+                            function=function.name,
+                            evidence=f"协程 {name}() 调用未 await",
+                        )
+                    )
+                    continue
+                assigned = ""
+                parent = parents.get(stmt)
+                if isinstance(parent, (ast.Assign, ast.AnnAssign)):
+                    targets = _assign_targets(parent)  # type: ignore[arg-type]
+                    assigned = targets[0] if targets else ""
+                if not assigned:
+                    continue
+                consumed = re.search(
+                    rf"(?:await\s+{re.escape(assigned)}|create_task\(\s*{re.escape(assigned)}|"
+                    rf"gather\([^)]*{re.escape(assigned)}|return\s+{re.escape(assigned)})",
+                    body_text,
+                )
+                if consumed is None:
+                    findings.append(
+                        ControlFlowFinding(
+                            category="UNAWAITED_COROUTINE",
+                            path=path,
+                            line=getattr(stmt, "lineno", getattr(function, "lineno", 0)),
+                            function=function.name,
+                            evidence=f"协程 {name}() 结果 {assigned} 未被 await/调度/返回",
+                        )
+                    )
+                del index
+
+            # RESOURCE_LEAK
+            closed_vars: set[str] = set()
+            returned_vars: set[str] = set()
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call):
+                    method = _call_name(node).split(".")[-1]
+                    if method in {"close", "release"} and node.func and isinstance(node.func, ast.Attribute):
+                        closed_vars.add(_dotted_name(node.func.value))
+                if isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
+                    returned_vars.add(node.value.id)
+
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = _call_name(node)
+                last = name.split(".")[-1]
+                if name not in _RESOURCE_CALLS and last not in _RESOURCE_METHODS:
+                    continue
+                parent = parents.get(node)
+                in_context = False
+                for _ in range(6):
+                    if isinstance(parent, (ast.With, ast.AsyncWith)):
+                        in_context = True
+                        break
+                    if parent is None:
+                        break
+                    parent = parents.get(parent)
+                if in_context:
+                    continue
+                # V8.1：`return open(...)` 是“把句柄交给调用方管理”的合法形态，
+                # 与 `f = open(); return f` 等价，不得报资源泄漏。
+                if isinstance(parents.get(node), ast.Return):
+                    continue
+                holder = ""
+                if isinstance(parents.get(node), (ast.Assign, ast.AnnAssign)):
+                    targets = _assign_targets(parents[node])  # type: ignore[arg-type]
+                    holder = targets[0] if targets else ""
+                if holder in closed_vars or holder in returned_vars:
+                    continue
+                findings.append(
+                    ControlFlowFinding(
+                        category="RESOURCE_LEAK",
+                        path=path,
+                        line=getattr(node, "lineno", getattr(function, "lineno", 0)),
+                        function=function.name,
+                        evidence=f"资源 {name} 未进入 with/async with 且未见 close()/release()",
+                    )
+                )
+
+            # CONCURRENCY_RACE（增强）：共享全局状态读改写且无锁。
+            if concurrency_signal and not guarded:
+                declared = {
+                    name
+                    for node in ast.walk(function)
+                    if isinstance(node, ast.Global)
+                    for name in node.names
+                }
+                for node in ast.walk(function):
+                    if not isinstance(node, (ast.AugAssign, ast.Assign)):
+                        continue
+                    targets = (
+                        [node.target] if isinstance(node, ast.AugAssign) else node.targets
+                    )
+                    hit = [
+                        target.id
+                        for target in targets
+                        if isinstance(target, ast.Name)
+                        and target.id in declared
+                        and target.id in module_globals
+                    ]
+                    if not hit:
+                        continue
+                    if _has_lock_guard(body_text):
+                        continue
+                    findings.append(
+                        ControlFlowFinding(
+                            category="CONCURRENCY_RACE",
+                            path=path,
+                            line=getattr(node, "lineno", getattr(function, "lineno", 0)),
+                            function=function.name,
+                            evidence=f"共享状态 {hit[0]} 读改写未加锁（global 声明）",
+                        )
+                    )
+
+            # 嵌套锁获取顺序：收集 (外层, 内层) 供跨函数死锁检测。
+            for outer, inner, line in _nested_lock_orders(function, known_locks):
+                lock_orders.append((outer, inner, path, line, function.name))
+
+    # 跨函数/跨文件死锁：同一对锁在不同位置以相反顺序嵌套获取。
+    seen_order: dict[tuple[str, str], tuple[str, str, int, str]] = {}
+    for outer, inner, path, line, func in lock_orders:
+        key = (outer, inner)
+        reverse = (inner, outer)
+        if reverse in seen_order:
+            findings.append(
+                ControlFlowFinding(
+                    category="CONCURRENCY_RACE",
+                    path=path,
+                    line=line,
+                    function=func,
+                    evidence=f"锁获取顺序与 {seen_order[reverse][0]} 相反，存在死锁风险（{outer} -> {inner}）",
+                )
+            )
+            continue
+        seen_order.setdefault(key, (path, inner, line, func))
+    return findings
+
+
 __all__ = [
     "BasicBlock",
     "ControlFlowFinding",
     "FunctionCFG",
     "SINK_TO_CATEGORY",
     "TaintFinding",
+    "analyze_async_resource_issues",
     "analyze_taint",
     "build_function_cfgs",
     "collect_auth_context",

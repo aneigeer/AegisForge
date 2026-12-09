@@ -29,9 +29,15 @@ db = [
     "PyMySQL>=1.0",
     "psycopg[binary]>=3.1",
 ]
-# V7-02B：多语言 SAST 后端预留接口（tree-sitter 等可选实现）。
-# 核心 .py 分析引擎仅依赖标准库；安装本 extra 不引入任何重型依赖。
-sast = []
+# V8-02D：多语言 SAST 可选后端。核心分析器仅依赖标准库并显式标注
+# analyzer_backend='stdlib_fallback'；只有安装本 extra 才启用 tree-sitter AST 增强。
+sast = [
+    "tree-sitter>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-go>=0.23",
+    "tree-sitter-java>=0.23",
+]
 # V7-04：企业级可选能力（实现均为纯标准库 CLI/HTTP；extras 保留给未来 SDK 适配）。
 sandbox = []
 otel = []
@@ -46,7 +52,10 @@ all = [
 ]
 dev = [
     "aegisforge[all]",
-    "pytest>=7.4",
+    "pytest>=9.0.3",
+    # 属性测试（tests/property）。3.14 下需以 -p no:hypothesispytest 关闭其 pytest 插件，
+    # 否则 pytest 的 assert 重写在改写该插件时会触发 stdlib AST 缺陷。
+    "hypothesis>=6.100",
 ]
 
 [project.scripts]
@@ -63,7 +72,7 @@ include = ["apps*", "core*", "database*", "adapters*", "workers*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-q"
+addopts = "-q -p no:hypothesispytest"
 markers = [
     "integration: 需要真实 MySQL 8 实例的集成测试",
 ]

@@ -48,6 +48,7 @@ from core.plugins.contracts import (
     TargetAsset,
     ExecutionReceipt,
     scoring_record,
+    standard_metadata,
 )
 from core.privacy_gateway.multimodal import SqlModalityHandler
 
@@ -112,6 +113,11 @@ _SECURITY_RULES: dict[str, tuple[str, str, float]] = {
     "SCHEMA_STATIC": ("DB-SCHEMA-01", "Schema/迁移脚本存在静态安全缺陷", 7.5),
 }
 _SEVERITY_CVSS: dict[str, float] = {"P0": 9.5, "P1": 8.5, "P2": 6.5, "P3": 4.0}
+
+
+def _standards(category: str) -> dict[str, Any]:
+    cwe_ids, owasp, hint = standard_metadata(category)
+    return {"cwe_ids": cwe_ids, "owasp_category": owasp, "remediation_hint": hint}
 
 
 @dataclass(frozen=True)
@@ -258,6 +264,7 @@ def _security_finding_to_probe(asset: TargetAsset, item: Any) -> ProbeFinding:
         base_cvss=cvss,
         location=f"db://{asset.asset_id}#{item.rule_id}",
         tags=("database", item.category.lower(), item.rule_id.lower()),
+        **_standards(item.category),
     )
 
 
@@ -278,6 +285,7 @@ def _schema_finding_to_probe(asset: TargetAsset, item: SchemaFinding) -> ProbeFi
         base_cvss=cvss,
         location=f"file://{item.path}#L{item.line}",
         tags=("database", "schema_static", item.rule_id.lower()),
+        **_standards("SCHEMA_STATIC"),
     )
 
 

@@ -39,6 +39,7 @@ from core.plugins.contracts import (
     RemediationProposal,
     RollbackPlan,
     TargetAsset,
+    standard_metadata,
 )
 from core.privacy_gateway.multimodal import ModalityStructureError
 
@@ -58,7 +59,17 @@ RULES: dict[str, tuple[str, str, float]] = {
     "AUTH_BYPASS": ("APP-AUTHZ-02", "敏感路由缺少鉴权上下文", 8.0),
     "STATE_MACHINE_BYPASS": ("APP-STATE-01", "状态机跳步（请求参数直接驱动状态）", 7.2),
     "CONCURRENCY_RACE": ("APP-RACE-01", "条件扣减缺少并发锁保护（启发式）", 6.5),
+    # V8-02B：异步阻塞 / 未 await 协程 / 资源泄漏独立维度。
+    "ASYNC_BLOCKING_IO": ("APP-CONC-01", "async def 内同步阻塞 I/O（CWE-833）", 7.1),
+    "UNAWAITED_COROUTINE": ("APP-CONC-02", "协程调用未 await（CWE-252）", 6.8),
+    "RESOURCE_LEAK": ("APP-RES-01", "文件/连接/锁未进入上下文且未显式关闭（CWE-772/404）", 6.2),
 }
+
+
+def _standards(category: str) -> dict[str, Any]:
+    """把 CWE/OWASP/修复指引一次性注入 ProbeFinding（不复制规则文本）。"""
+    cwe_ids, owasp, hint = standard_metadata(category)
+    return {"cwe_ids": cwe_ids, "owasp_category": owasp, "remediation_hint": hint}
 
 _SQL_VERB_RE = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 #: SQL 注入的四种"不安全拼接"形态：f-string 插值 / 字符串 + 变量 / % 运算 / .format。
@@ -86,11 +97,64 @@ def _ast_sql_lines(source: str) -> set[int]:
 
     参数化查询 ``cursor.execute("SELECT ... %s", (x,))`` 的 SQL 字符串是独立常量，
     不存在字符串拼接节点，因此天然零误报。语法不完整片段回退到正则（在调用方）。
+
+    APP-SQLI-01 精度（审计修复）：插值项若全部是**模块级字符串常量**
+    （如 ``TASKS = "dg_system.tasks"`` 与 ``f"SELECT * FROM {TASKS}"``），
+    拼接内容不可由外部控制，不再计为注入；真正的请求参数/局部变量/导入名
+    仍然照常命中。
     """
+    return {lineno for lineno, _built, is_safe in _sql_nodes(source) if not is_safe}
+
+
+def _ast_constant_sql_lines(source: str) -> set[int]:
+    """返回"只由字面量与模块级字符串常量拼接"的 SQL 行号（供行级正则豁免）。"""
+    return {lineno for lineno, _built, is_safe in _sql_nodes(source) if is_safe}
+
+
+def _module_string_constants(tree: ast.Module) -> frozenset[str]:
+    """收集模块级 ``NAME = "literal"`` 常量名（不含导入名与类体）。"""
+    names: set[str] = set()
+    for node in tree.body:
+        targets: tuple[ast.expr, ...] = ()
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = tuple(node.targets), node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = (node.target,), node.value
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                names.add(target.id)
+    return frozenset(names)
+
+
+def _expr_all_constants(expr: ast.AST, constants: frozenset[str]) -> bool:
+    """表达式是否只由字符串字面量与已登记常量构成。"""
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Name):
+            if node.id not in constants:
+                return False
+        elif isinstance(node, ast.Constant):
+            if not isinstance(node.value, str):
+                return False
+        elif isinstance(
+            node,
+            (ast.JoinedStr, ast.FormattedValue, ast.BinOp, ast.Add, ast.Mod, ast.Load),
+        ):
+            continue
+        else:
+            return False
+    return True
+
+
+def _sql_nodes(source: str) -> list[tuple[int, str, bool]]:
+    """遍历源码，返回 ``(行号, 拼接出的 SQL 文本, 是否常量安全)``。"""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, TypeError):
-        return set()
+        return []
+    constants = _module_string_constants(tree)
 
     def sql_text(node: ast.AST) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -104,7 +168,21 @@ def _ast_sql_lines(source: str) -> set[int]:
             return sql_text(node.left) + sql_text(node.right)
         return ""
 
-    hits: set[int] = set()
+    def is_constant_safe(node: ast.AST) -> bool:
+        if isinstance(node, (ast.JoinedStr, ast.BinOp)):
+            for child in ast.walk(node):
+                if isinstance(child, ast.FormattedValue) and (
+                    child.format_spec is not None or child.conversion not in (-1, None)
+                ):
+                    return False
+            return _expr_all_constants(node, constants)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if not isinstance(node.func.value, ast.Constant):
+                return False
+            return all(_expr_all_constants(arg, constants) for arg in node.args) and not node.keywords
+        return False
+
+    rows: list[tuple[int, str, bool]] = []
     for node in ast.walk(tree):
         built = ""
         if isinstance(node, ast.JoinedStr):
@@ -118,8 +196,54 @@ def _ast_sql_lines(source: str) -> set[int]:
         if built and _SQL_VERB_RE.search(built):
             lineno = getattr(node, "lineno", 0)
             if lineno:
-                hits.add(int(lineno))
-    return hits
+                rows.append((int(lineno), built, is_constant_safe(node)))
+    return rows
+
+def _symbolic_constant_lines(source: str) -> set[int]:
+    """识别"符号常量"赋值行，用于豁免 APP-SEC-01 误报。
+
+    两类：
+    - 枚举类体内的成员（``class AuthMethod(str, Enum): TOKEN = "token"``）；
+    - 值与被赋值名同名的全大写常量（``TOKEN = "TOKEN"``）。
+
+    二者都是类别名而非凭据；真实口令（值与名不同、且位于普通作用域）仍会命中。
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError):
+        return set()
+
+    lines: set[int] = set()
+
+    def _assign_pairs(body: list[ast.stmt]):
+        for node in body:
+            targets: tuple[ast.expr, ...] = ()
+            value: ast.expr | None = None
+            if isinstance(node, ast.Assign):
+                targets, value = tuple(node.targets), node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets, value = (node.target,), node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                yield node, targets, value
+
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        is_class = isinstance(node, ast.ClassDef)
+        for stmt, targets, value in _assign_pairs(body):
+            text = str(value.value)
+            for target in targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if is_class and target.id.isupper():
+                    lines.add(stmt.lineno)
+                    break
+                if target.id.isupper() and text.upper() == target.id:
+                    lines.add(stmt.lineno)
+                    break
+    return lines
+
 
 _SECRET_ASSIGN_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*=\s*[\"']"
@@ -163,6 +287,7 @@ class AppSecProbe:
             return ProbeReport(asset.asset_id, DOMAIN_APPSEC, (), budget.snapshot(), "appsec_probe_readonly_throttled")
 
         from core.plugins.appsec.analyzer import (
+            analyze_async_resource_issues,
             analyze_taint,
             collect_auth_context,
             detect_control_flow_issues,
@@ -188,6 +313,24 @@ class AppSecProbe:
             )
         # V7-02C：控制流漏洞轨（认证绕过 / 状态机跳步 / 并发竞态）。
         for issue in detect_control_flow_issues(asset_sources, auth_context=auth_context):
+            key = (issue.path, issue.line, issue.category)
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(
+                self._taint_finding(
+                    asset.asset_id,
+                    issue.path,
+                    issue.line,
+                    issue.category,
+                    issue.evidence,
+                    issue.auth_context,
+                    heuristic=True,
+                )
+            )
+
+        # V8-02B：异步阻塞 / 未 await 协程 / 资源泄漏（按 path/line/category 去重）。
+        for issue in analyze_async_resource_issues(asset_sources):
             key = (issue.path, issue.line, issue.category)
             if key in seen:
                 continue
@@ -232,6 +375,7 @@ class AppSecProbe:
                     cve_id=cve,
                     location=f"pkg://{name}@{version}",
                     tags=tags,
+                    **_standards("SCA_VULN"),
                 )
             )
 
@@ -272,6 +416,7 @@ class AppSecProbe:
             base_cvss=cvss,
             location=f"file://{path}#L{line}",
             tags=tags,
+            **_standards(category),
         )
 
     # -- 内部 ----------------------------------------------------------
@@ -290,6 +435,10 @@ class AppSecProbe:
         # V6.1 OPT-03B：AST 精确分析（覆盖双引号包裹单引号占位的 .format 等
         # 正则盲区）；语法不完整片段回退到逐行正则，二者取并集。
         ast_sql_lines = _ast_sql_lines(source)
+        # APP-SQLI-01 精度：常量拼接行豁免行级正则（否则 AST 判定被 OR 分支绕过）。
+        const_safe_lines = _ast_constant_sql_lines(source) - ast_sql_lines
+        # APP-SEC-01 精度：枚举成员与同名符号常量不是凭据。
+        symbolic_lines = _symbolic_constant_lines(source)
         loop_stack: list[int] = []
 
         for index, line in enumerate(lines, start=1):
@@ -299,13 +448,16 @@ class AppSecProbe:
             indent = len(line) - len(line.lstrip(" "))
             loop_stack = [depth for depth in loop_stack if indent > depth]
 
-            if _SECRET_ASSIGN_RE.search(line):
+            if _SECRET_ASSIGN_RE.search(line) and index not in symbolic_lines:
                 findings.append(
                     self._make(asset_id, path, index, "HARDCODED_SECRET", line, "源码硬编码凭据")
                 )
                 continue
 
-            if (_SQL_VERB_RE.search(line) and _is_sqli(line)) or index in ast_sql_lines:
+            if index in const_safe_lines:
+                # 该行 SQL 只由字面量与模块级常量拼接，不含外部输入。
+                pass
+            elif (_SQL_VERB_RE.search(line) and _is_sqli(line)) or index in ast_sql_lines:
                 findings.append(
                     self._make(asset_id, path, index, "SQL_INJECTION", line, "SQL 拼接外部输入")
                 )
@@ -339,6 +491,7 @@ class AppSecProbe:
             base_cvss=cvss,
             location=f"file://{path}#L{line_no}",
             tags=("appsec", category.lower(), "source"),
+            **_standards(category),
         )
 
 

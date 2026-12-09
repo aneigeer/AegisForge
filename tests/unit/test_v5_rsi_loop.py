@@ -462,20 +462,21 @@ def _write_suite(path: Path, cases: list[dict]) -> Path:
     return path
 
 
-def test_evaluator_suites_are_disjoint_and_sized() -> None:
+def test_evaluator_suites_are_disjoint_and_sized(tmp_path: Path) -> None:
     evaluator = _evaluator()
     train, holdout = evaluator.load_suites()
     assert len(train) >= 8 and len(holdout) >= 8
     assert {case.workload_group for case in train} & {case.workload_group for case in holdout} == set()
     assert evaluator.describe()["workload_overlap"] == []
 
-    # 重叠的套件必须在构造期被拒绝
+    # 重叠的套件必须在构造期被拒绝。
+    # 夹具一律写进 tmp_path（不写 benchmarks/rsi/），否则并发/顺序执行时会互相污染。
     bad_train = _write_suite(
-        Path(tmp_path_suite := _TRAIN_SUITE.parent / "_tmp_overlap_train.json"),
+        tmp_path / "_tmp_overlap_train.json",
         [{"case_id": "x", "category": "c", "input_payload": "p", "expected_findings": [], "workload_group": "wg_dup"}],
     )
     bad_holdout = _write_suite(
-        _TRAIN_SUITE.parent / "_tmp_overlap_holdout.json",
+        tmp_path / "_tmp_overlap_holdout.json",
         [{"case_id": "y", "category": "c", "input_payload": "p", "expected_findings": [], "workload_group": "wg_dup"}],
     )
     try:

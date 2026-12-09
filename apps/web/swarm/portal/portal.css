@@ -1,0 +1,16 @@
+.portal {
+  display: grid;
+  gap: 16px;
+  padding: 16px 20px 40px;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+}
+.cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.card dt { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.card dd { margin: 0; font-size: 18px; font-variant-numeric: tabular-nums; }
+.card.warn dd { color: var(--amber); }
+.card.good dd { color: var(--green); }
+.billing { overflow: auto; max-height: 420px; }
+.billing table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.billing th, .billing td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.billing th { color: var(--muted); font-weight: 500; }

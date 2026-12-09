@@ -343,6 +343,7 @@ def test_security_headers_are_attached(monkeypatch: pytest.MonkeyPatch) -> None:
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert "default-src 'none'" in response.headers["Content-Security-Policy"]
     assert "Strict-Transport-Security" not in response.headers
 
 
@@ -406,6 +407,8 @@ def test_metrics_requires_auth_in_prod(monkeypatch: pytest.MonkeyPatch) -> None:
             env="prod",
             auth_mode="token",
             gateway_signing_key=SecretStr("x" * 32),
+            rate_limit_per_minute=120,
+            hsts_max_age_s=31_536_000,
             metrics_token=SecretStr("metrics-secret-token"),
         )
     )
@@ -431,6 +434,8 @@ def test_metrics_auth_can_be_disabled_explicitly_in_prod(
             env="prod",
             auth_mode="token",
             gateway_signing_key=SecretStr("x" * 32),
+            rate_limit_per_minute=120,
+            hsts_max_age_s=31_536_000,
             metrics_auth_required=False,
         )
     )
@@ -612,3 +617,25 @@ def test_openai_scorer_on_error_action_raise(
         make_openai_compat_scorer(
             base_url="http://127.0.0.1:9", model="m", on_error_action="bad"
         )
+
+def test_openapi_is_disabled_in_prod(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(
+        _app_with(
+            monkeypatch,
+            env="prod",
+            auth_mode="token",
+            gateway_signing_key=SecretStr("x" * 32),
+            rate_limit_per_minute=120,
+            hsts_max_age_s=31_536_000,
+        )
+    )
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+
+def test_auth_responses_are_not_cacheable(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = TestClient(_app_with(monkeypatch))
+    response = client.post("/v1/auth/login", json={"username": "nobody", "password": "x"})
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Pragma"] == "no-cache"

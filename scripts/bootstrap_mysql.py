@@ -46,10 +46,9 @@ CONTROL_BASE_GRANTS = [
     "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'dg_ctl'@'%'",
     # 基础读 + 追加写；不授予事件/证据的 UPDATE/DELETE。
     "GRANT SELECT, INSERT ON dg_system.* TO 'dg_ctl'@'%'",
-    # 正向迁移只需 CREATE/ALTER/INDEX；REFERENCES 用于复合外键。
-    # W06：**不含 DROP**——需要 DROP/RENAME 的迁移与全部回滚脚本只能由
-    # DG_ADMIN_DSN（人工运维路径）执行，见 docs/migrations.md。
-    "GRANT CREATE, ALTER, INDEX, REFERENCES ON dg_system.* TO 'dg_ctl'@'%'",
+    # M-10：运行时账号**不再拥有任何 DDL**（CREATE/ALTER/INDEX/REFERENCES）。
+    # 迁移由独立迁移账号（DG_MIGRATE_DSN/DG_ADMIN_DSN）在 `scripts/migrate.py`
+    # 或 `scripts/bootstrap_mysql.py` 中执行。
 ]
 CONTROL_WRITE_GRANTS = [
     # 仅可变表授予 UPDATE/DELETE；task_events/evidence 保持只追加。
@@ -63,6 +62,8 @@ CONTROL_WRITE_GRANTS = [
     "GRANT UPDATE, DELETE ON dg_system.environments TO 'dg_ctl'@'%'",
     # W05：会话撤销/轮换与租约心跳需要 UPDATE；执行信封保持只追加。
     "GRANT UPDATE ON dg_system.auth_sessions TO 'dg_ctl'@'%'",
+    # M-12：账号彻底删除需要清理会话外键；仅 DELETE，不授予历史事件表。
+    "GRANT DELETE ON dg_system.auth_sessions TO 'dg_ctl'@'%'",
     "GRANT UPDATE ON dg_system.worker_leases TO 'dg_ctl'@'%'",
     # W06：审批是状态表，需要条件 UPDATE（无 DELETE，历史由 task_events 承担）。
     # approval_consumptions/step_prepared/step_observed 是只追加证据，
@@ -71,6 +72,28 @@ CONTROL_WRITE_GRANTS = [
     # P1-BYOK：供应商配置是**可变配置表**（非只追加证据），改/删/切换 active 需要
     # UPDATE/DELETE；密钥仍以密文存储，删除仅移除配置，不触碰历史事件。
     "GRANT UPDATE, DELETE ON dg_system.tenant_model_providers TO 'dg_ctl'@'%'",
+    # 020 蜂群：只追加表（events/interventions）不额外授权；事件表链不可改写。
+    # 可变状态表只给 UPDATE，不给 DELETE（清理由管理员归档/分区维护）。
+    "GRANT UPDATE ON dg_system.swarm_missions TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_runs TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_tasks TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_agents TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_leases TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_edges TO 'dg_ctl'@'%'",
+    # 只允许回执字段，不允许改写消息正文。
+    "GRANT UPDATE (delivered_at, ack_at) ON dg_system.swarm_messages TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_blackboard TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_resident_status TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_scheduler_leases TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_metrics_daily TO 'dg_ctl'@'%'",
+    "GRANT UPDATE ON dg_system.swarm_tenant_quotas TO 'dg_ctl'@'%'",
+]
+
+# M-10：独立迁移账号。仅在提供 DG_MIGRATE_PASSWORD 时创建；运行时账号不再持有 DDL。
+MIGRATOR_GRANTS = [
+    "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'dg_migrator'@'%'",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON dg_system.* TO 'dg_migrator'@'%'",
+    "GRANT CREATE, DROP, ALTER, INDEX, REFERENCES ON dg_system.* TO 'dg_migrator'@'%'",
 ]
 
 
@@ -95,6 +118,7 @@ def bootstrap() -> None:
     ro_password = _require_env("DG_RO_PASSWORD")
     rw_password = _require_env("DG_RW_PASSWORD")
     control_password = _require_env("DG_CONTROL_PASSWORD")
+    migrate_password = os.environ.get("DG_MIGRATE_PASSWORD", "").strip()
 
     conn = pymysql.connect(
         host=admin.host,
@@ -130,6 +154,17 @@ def bootstrap() -> None:
             cur.execute(
                 "ALTER USER 'dg_ctl'@'%%' IDENTIFIED BY %s", (control_password,)
             )
+            if migrate_password:
+                cur.execute(
+                    "CREATE USER IF NOT EXISTS 'dg_migrator'@'%%' IDENTIFIED BY %s",
+                    (migrate_password,),
+                )
+                cur.execute(
+                    "ALTER USER 'dg_migrator'@'%%' IDENTIFIED BY %s",
+                    (migrate_password,),
+                )
+                for statement in MIGRATOR_GRANTS:
+                    cur.execute(statement)
 
             for statement in RO_GRANTS + RW_GRANTS + CONTROL_BASE_GRANTS:
                 cur.execute(statement)
@@ -153,8 +188,8 @@ def bootstrap() -> None:
         MysqlDsn(
             host=admin.host,
             port=admin.port,
-            user=admin.user,
-            password=admin.password,
+            user="dg_migrator" if migrate_password else admin.user,
+            password=migrate_password or admin.password,
             database="dg_system",
         ),
         database_id="dg_system",

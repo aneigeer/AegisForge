@@ -59,10 +59,27 @@ def _clients(engine: Engine) -> tuple[Any, Any]:
     return PostgresMcpAdapter(mcp_client), pg_client
 
 
-def _close(adapter: Any) -> None:
-    client = getattr(adapter, "_client", None)
-    if hasattr(client, "close"):
-        client.close()
+def _close(*resources: Any) -> None:
+    """关闭所有具备 ``close()`` 的资源（SEC-04：适配器内部客户端 + 上下文客户端）。
+
+    postgres 分支会同时持有一个 MCP 子进程客户端和一个 ``PgClient`` 连接池；
+    旧实现只关前者，后者每个请求泄漏一个池。
+    """
+    seen: set[int] = set()
+    for resource in resources:
+        if resource is None:
+            continue
+        inner = getattr(resource, "_client", None)
+        for candidate in (resource, inner):
+            if candidate is None or id(candidate) in seen:
+                continue
+            seen.add(id(candidate))
+            close = getattr(candidate, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - 关闭失败不得影响响应
+                    continue
 
 
 @router.get("/{engine}/tools")
@@ -71,7 +88,7 @@ def list_tools(
     principal: Principal = Depends(get_principal),
 ) -> list[dict[str, Any]]:
     ensure_permission(principal, Permission.ADAPTER_READ)
-    adapter, _ = _clients(engine)
+    adapter, context_client = _clients(engine)
     try:
         specs = adapter.tool_specs()
         return [
@@ -86,7 +103,7 @@ def list_tools(
             for spec in specs
         ]
     finally:
-        _close(adapter)
+        _close(adapter, context_client)
 
 
 @router.post("/{engine}/tools/{tool_name}")
@@ -141,4 +158,4 @@ def call_tool(
         )
         return result.model_dump(mode="json")
     finally:
-        _close(adapter)
+        _close(adapter, context_client)

@@ -1,0 +1,13 @@
+# 本地开发覆盖层：仅用于开发者本机 / 演示环境。
+#
+# 用法：
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+#
+# 风险：本文件开启 `dev_local` 免登录主体，并允许容器网桥来源访问。
+# 任何能访问 127.0.0.1:${DG_API_PORT} 的本机进程/容器都等于 Administrator。
+# 严禁在生产、CI 共享 Runner、多租户宿主或对外暴露的端口上使用本文件。
+services:
+  api:
+    environment:
+      DG_AUTH_MODE: dev_local
+      DG_DEV_LOCAL_ALLOW_REMOTE: "1"

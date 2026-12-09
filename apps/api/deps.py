@@ -86,10 +86,15 @@ def get_evidence_repository(
 
 
 def get_auth_service(
+    request: Request,
     client: MysqlClient = Depends(get_control_client),
     settings: Settings = Depends(get_settings),
 ) -> AuthService:
-    return AuthService(client, settings)
+    return AuthService(
+        client,
+        settings,
+        throttle=getattr(request.app.state, "login_throttle", None),
+    )
 
 
 def get_task_service(

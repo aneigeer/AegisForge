@@ -229,10 +229,23 @@ class Settings(BaseSettings):
     recover_max_tasks: int = Field(default=100, ge=1, le=10_000)
     recover_budget_s: float = Field(default=10.0, gt=0, le=300)
 
+    # ---- 蜂群 SLA / 自动授信（Wave 4）--------------------------------
+    # SLA 目标只用于月报的"是否达标"判定，不改变任何运行时行为。
+    swarm_sla_target: float = Field(default=0.99, gt=0, le=1)
+    # L3/L4 自动授信默认**关闭**：即使 Mission 策略里写了 auto_approve，
+    # 没有这个总开关也只记录请求并拒绝，绝不自动批准写操作。
+    swarm_auto_approve_enabled: bool = False
+
     # ---- W05 身份认证与策略底座 -------------------------------------
-    # dev_local：仅开发/测试，服务端固定本地主体；生产环境禁止。
+    # SEC-01：默认改为 token（fail closed）。dev_local 仅开发/测试显式开启，
+    # 且默认只允许回环来源（见 dev_local_allow_remote）。历史默认 dev_local 会让
+    # "忘记配置"直接等于匿名 Administrator。
     # token：Bearer Token（本地账户登录签发），生产环境必须使用。
-    auth_mode: Literal["dev_local", "token", "oidc"] = "dev_local"
+    auth_mode: Literal["dev_local", "token", "oidc"] = "token"
+    # SEC-01：dev_local 默认只允许回环来源（127.0.0.1/::1/localhost/TestClient）。
+    # 非回环请求一律拒绝，避免"忘配 DG_ENV=prod"时把 Administrator 暴露到网络。
+    # 仅在明确知情的情况下置 true（如容器内反向代理调试），启动会打安全告警。
+    dev_local_allow_remote: bool = False
     # ---- P4-T1：OIDC / SSO --------------------------------------
     # 授权仍只来自 DB（memberships）；以下仅决定"令牌怎么验"。
     oidc_issuer: str | None = None
@@ -242,6 +255,17 @@ class Settings(BaseSettings):
     oidc_jwks_ttl_s: int = Field(default=300, ge=30, le=3600)
     auth_token_ttl_s: float = Field(default=3600.0, gt=0, le=604_800)
     auth_token_max_ttl_s: float = Field(default=86_400.0, gt=0, le=604_800)
+    # 安全审计（认证/账号/权限/配置）写失败时的策略：
+    # None = 按环境（prod fail-closed，dev/test 仅告警）；显式 true/false 可覆盖。
+    security_audit_fail_closed: bool | None = None
+    # M-5：登录失败节流（进程内；多副本需 Redis 实现同一接口）。
+    login_max_failures_per_identity: int = Field(default=5, ge=1, le=100)
+    login_max_failures_per_ip: int = Field(default=20, ge=1, le=1000)
+    login_failure_window_s: float = Field(default=300.0, gt=0, le=86_400)
+    login_lockout_s: float = Field(default=900.0, gt=0, le=86_400)
+    # M-1：是否强制 Administrator 启用 MFA。默认 false，避免升级即锁死现有管理员；
+    # 生产建议在完成注册后置 true（启动配置审计会记录该值）。
+    mfa_required_for_admin: bool = False
     # Gateway 执行信封 HMAC 密钥；生产环境必填，开发环境可临时生成进程内密钥。
     gateway_signing_key: SecretStr | None = None
     gateway_envelope_ttl_s: float = Field(default=60.0, gt=0, le=600)
@@ -331,6 +355,14 @@ class Settings(BaseSettings):
             raise ValueError("auth_token_ttl_s 不能超过 auth_token_max_ttl_s")
         if self.approval_ttl_s > self.approval_max_ttl_s:
             raise ValueError("approval_ttl_s 不能超过 approval_max_ttl_s")
+        # SEC-01：`dev_local_allow_remote` 只在 dev_local 下有语义。
+        # 遗留开关若在 token/oidc 下仍为 true，说明部署配置未清理干净，直接拒绝启动，
+        # 避免"以为已经切到 token、实际仍保留远程放行开关"的配置漂移。
+        if self.auth_mode != "dev_local" and self.dev_local_allow_remote:
+            raise ValueError(
+                "dev_local_allow_remote 仅在 auth_mode=dev_local 时允许；"
+                "请删除该开关或改回回环访问"
+            )
         if self.auth_mode == "oidc":
             missing = [
                 name
@@ -348,6 +380,18 @@ class Settings(BaseSettings):
                 raise ValueError("生产环境禁止 dev_local 认证绕过")
             if self.gateway_signing_key is None or not self.gateway_signing_key.get_secret_value().strip():
                 raise ValueError("生产环境必须配置 gateway_signing_key")
+            # SEC-08：生产必须开启限流，否则登录/审批等敏感端点无暴力破解阈值。
+            if self.rate_limit_per_minute <= 0:
+                raise ValueError(
+                    "生产环境必须开启限流：rate_limit_per_minute 需 > 0"
+                    "（例如 DG_RATE_LIMIT_PER_MINUTE=120）"
+                )
+            # M-24：生产必须下发 HSTS；仅靠反代配置容易漏。
+            if self.hsts_max_age_s <= 0:
+                raise ValueError(
+                    "生产环境必须配置 HSTS：DG_HSTS_MAX_AGE_S 需 > 0"
+                    "（例如 31536000）"
+                )
         self._validate_v704_options()
         return self
 
@@ -389,6 +433,13 @@ class Settings(BaseSettings):
             ]
             if missing_kms:
                 raise ValueError(f"kms_provider=http_vault 需要配置：{', '.join(missing_kms)}")
+
+    @property
+    def security_audit_required(self) -> bool:
+        """安全审计是否 fail-closed：生产默认是，dev/test 默认仅告警。"""
+        if self.security_audit_fail_closed is None:
+            return self.env == "prod"
+        return bool(self.security_audit_fail_closed)
 
     def gateway_key(self) -> bytes:
         """返回 Gateway 信封签名密钥；开发环境未配置时使用进程内临时密钥。"""

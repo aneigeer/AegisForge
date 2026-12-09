@@ -48,6 +48,7 @@ jobs:
           python -m apps.cli.secops_gate \
             --repo . \
             --fail-on P0 \
+            --baseline-sarif deploy/security/sast-baseline.sarif \
             --sarif-out runs/ci-gate.sarif \
             --markdown-summary runs/ci-gate.md
         continue-on-error: true

@@ -39,8 +39,8 @@ METRIC_DEFINITION_VERSION = "metrics-v1"
 UNKNOWN = "UNKNOWN"
 NOT_VERIFIED = "NOT_VERIFIED"
 
-#: 迁移文件应枚举到的条数（001–017 共 17 支正向迁移）。
-EXPECTED_MIGRATION_COUNT = 17
+#: 迁移文件应枚举到的条数（001–021 共 21 支正向迁移）。
+EXPECTED_MIGRATION_COUNT = 21
 
 #: 版本字段的权威来源（与 ``benchmarks/baseline_v0/baseline_manifest.json`` 一致）。
 BASELINE_MANIFEST_PATH = ("benchmarks", "baseline_v0", "baseline_manifest.json")

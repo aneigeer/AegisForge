@@ -218,7 +218,13 @@ class CrossStackSarifReporter:
                     "id": finding.rule_id,
                     "name": finding.category,
                     "shortDescription": {"text": finding.title},
-                    "properties": {"domain": finding.domain, "baseCvss": finding.base_cvss},
+                    "properties": {
+                        "domain": finding.domain,
+                        "baseCvss": finding.base_cvss,
+                        "cweIds": list(finding.cwe_ids),
+                        "owaspCategory": finding.owasp_category,
+                        "remediationHint": finding.remediation_hint,
+                    },
                 },
             )
             rule.setdefault("properties", {})
@@ -237,6 +243,9 @@ class CrossStackSarifReporter:
                 "cveId": finding.cve_id,
                 "tags": list(finding.tags),
                 "fingerprint": fingerprint,
+                "cweIds": list(finding.cwe_ids),
+                "owaspCategory": finding.owasp_category,
+                "remediationHint": finding.remediation_hint,
             }
             if proposal is not None:
                 properties.update(

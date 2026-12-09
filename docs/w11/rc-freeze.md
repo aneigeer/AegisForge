@@ -2,7 +2,7 @@
 
 - 生成方式：`core.assurance.rc.build_rc_freeze()`（**纯字符串拼装**）+ `collect_rc_manifest()`；
   正文里的限制清单 JSON 与 `docs/w11/limitations.json` **同源**（同一 `build_limitations()` 输出）。
-- 时点锚：`commit = 1be436942bb7e74f328fc124fc905c4191572c0f`（由 `git rev-parse HEAD` 取得，**未写死**）
+- 时点锚：`commit = b22b96152dcd25a41c78a1fdc7b78a43eb767e67`（由 `git rev-parse HEAD` 取得，**未写死**）
 - 上游门禁口径：W07「有条件放行；门禁通过：否」、W08「有条件放行」、W09「门禁未评」、W10「门禁未评」。
   **本文件不构成门禁结论，也不预写 Alpha 结论**（W12-Q1/Q4）。
 
@@ -11,7 +11,7 @@
 | 字段 | 取值 |
 |---|---|
 | `manifest_version` | `w11-rc-v1` |
-| `commit` | `1be436942bb7e74f328fc124fc905c4191572c0f` |
+| `commit` | `b22b96152dcd25a41c78a1fdc7b78a43eb767e67` |
 | `db_image_digest` | `UNKNOWN`（W11-Q7：未验证，登记为问题） |
 | `adapter_version` | `mysql:1.0;postgres_mcp:1.0` |
 | `tool_schema_version` | `tool-schema-v0` |
@@ -24,7 +24,7 @@
 | `metric_definition_version` | `metrics-v1`（仅字面引用） |
 | `frozen_evidence_available` | `True`（AC-21 按实测） |
 
-### 1.1 迁移版本（枚举 `database/migrations/*.sql`，共 17 项）
+### 1.1 迁移版本（枚举 `database/migrations/*.sql`，共 21 项）
 
 | # | 迁移 |
 |---|---|
@@ -45,6 +45,10 @@
 | 15 | `015_p5_eval_platform` |
 | 16 | `016_p4_oidc_subject_mapping` |
 | 17 | `017_p6_readonly_tool_dispatch` |
+| 18 | `018_security_audit` |
+| 19 | `019_mfa_totp` |
+| 20 | `020_swarm_runtime` |
+| 21 | `021_swarm_hardening` |
 
 ### 1.2 登记问题（缺项一律 `UNKNOWN` + 登记，不得静默）
 

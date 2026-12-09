@@ -12,7 +12,9 @@ from core.models.gateway import ModelGateway
 from core.models.router import ModelRoleRouter, coerce_role
 
 
-def build_model_gateway(settings: Settings) -> ModelGateway | DisabledModelGateway:
+def build_model_gateway(
+    settings: Settings, *, quota: object | None = None
+) -> ModelGateway | DisabledModelGateway:
     provider = settings.model_provider
     role_models = dict(getattr(settings, "model_role_models", None) or {})
     role_models = dict(getattr(settings, "model_role_models", None) or {})
@@ -72,6 +74,7 @@ def build_model_gateway(settings: Settings) -> ModelGateway | DisabledModelGatew
         input_price_per_1k=getattr(settings, "model_input_price_per_1k", None),
         output_price_per_1k=getattr(settings, "model_output_price_per_1k", None),
         use_json_schema=bool(getattr(settings, "model_use_json_schema", True)),
+        quota=quota,
     )
 
 

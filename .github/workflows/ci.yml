@@ -35,6 +35,20 @@ jobs:
         run: python -m pytest tests/unit -q
 
       - name: Compose config validation
+        env:
+          DG_CONTROL_ROOT_PASSWORD: ci_control_root
+          DG_CONTROL_PASSWORD: ci_control
+          DG_MYSQL_ROOT_PASSWORD: ci_root
+          DG_RO_PASSWORD: ci_ro
+          DG_RW_PASSWORD: ci_rw
+          DG_PG_RO_PASSWORD: ci_pg_ro
+          DG_PG_RW_PASSWORD: ci_pg_rw
+          DG_GATEWAY_SIGNING_KEY: ci_signing_key_0123456789
+          DG_WORM_ROOT_USER: ci_minio_root
+          DG_WORM_ROOT_PASSWORD: ci_minio_root_password
+          DG_WORM_APP_ACCESS_KEY: ci_minio_app
+          DG_WORM_APP_SECRET_KEY: ci_minio_app_password
+          DG_REDIS_PASSWORD: ci_redis_password
         run: docker compose config > /dev/null
 
       - name: Secret scan
@@ -150,6 +164,20 @@ jobs:
         run: python -m pytest tests/unit -q
 
       - name: Compose config validation
+        env:
+          DG_CONTROL_ROOT_PASSWORD: ci_control_root
+          DG_CONTROL_PASSWORD: ci_control
+          DG_MYSQL_ROOT_PASSWORD: ci_root
+          DG_RO_PASSWORD: ci_ro
+          DG_RW_PASSWORD: ci_rw
+          DG_PG_RO_PASSWORD: ci_pg_ro
+          DG_PG_RW_PASSWORD: ci_pg_rw
+          DG_GATEWAY_SIGNING_KEY: ci_signing_key_0123456789
+          DG_WORM_ROOT_USER: ci_minio_root
+          DG_WORM_ROOT_PASSWORD: ci_minio_root_password
+          DG_WORM_APP_ACCESS_KEY: ci_minio_app
+          DG_WORM_APP_SECRET_KEY: ci_minio_app_password
+          DG_REDIS_PASSWORD: ci_redis_password
         run: docker compose config > /dev/null
 
   core-minimal-smoke:
@@ -178,3 +206,27 @@ jobs:
         run: |
           aegisforge demo --json > /dev/null
           python scripts/verify_invariants.py --self-test --json > /dev/null
+
+  sca-and-sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install SCA tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install pip-audit
+      - name: Dependency CVE scan (blocking)
+        run: pip-audit -r requirements.lock.txt --strict --desc on
+      - name: Generate CycloneDX SBOM
+        run: python scripts/generate_sbom.py --output sbom.cdx.json
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+          if-no-files-found: error

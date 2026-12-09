@@ -1,0 +1,466 @@
+{
+  "文档信息": {
+    "spec_id": "dbguardian.swarm.remediation_plan",
+    "名称": "DBGuaredian 蜂群未完成项（G01-G26）与代码隐患完整解决方法",
+    "版本": "1.2.0",
+    "日期": "2026-12-08",
+    "输入依据": [
+      "蜂群完成度状态_2026-12-08.json (G01-G26)",
+      "specs/蜂群架构完整规格_v1.1.json",
+      "当前代码实查：core/swarm/*, workers/swarmd.py, apps/api/routes/swarm.py, apps/web/swarm/*, apps/api/main.py, database/migrations/020_swarm_runtime.sql"
+    ],
+    "适用读者": "负责落地补全的后端 AI、前端 AI、安全 AI、测试 AI",
+    "核心原则": [
+      "不回退、不破坏已完成的 16 项能力（C01-C16）与 2442 条既有测试。",
+      "严守不变量：model_net/lab_net 双网隔离、ToolGateway 唯一写入口、AC-11 无自动回滚(仅独立补偿)、INV-06 不估算成本、dg_ctl 零 DELETE/DDL、SoD 职责分离、/swarm 严格 CSP。",
+      "先纯代码可落地的阻断项（Wave 1-2），再安全与前端（Wave 3），商业化与外部环境门禁（Wave 4-5）严格隔离，绝不擅自放开 L3/L4 自动写生产。"
+    ]
+  },
+  "执行总览与优先级波次": [
+    {
+      "波次": "Wave 1 · P0 阻断收敛（立即执行，纯代码，零外部阻塞）",
+      "目标": "让 Run 真正能收敛到终态、预算能硬阻断、Pause/Kill 实时作用于运行中任务、Token/成本真实回写、多租户推理不被单租户卡死，并修复实查代码中的 5 个隐藏 Bug。",
+      "包含项": ["HB-01", "HB-02", "HB-03", "HB-04", "HB-05", "G01", "G02", "G03", "G07", "G08", "G22"]
+    },
+    {
+      "波次": "Wave 2 · P0-P2 自治与容错闭环（核心能力补齐）",
+      "目标": "让常驻角色（SENTINEL/TRIAGE/CRITIC/REPORTER/LIBRARIAN）真实跑通协作闭环，补齐重试/DLQ/独立补偿、L0 规则阈值检测、诊断转提案与 R2 门禁。",
+      "包含项": ["G04", "G05", "G13", "G14", "G15", "G06"]
+    },
+    {
+      "波次": "Wave 3 · P1/P3 交互画布、配额闭环与安全加固",
+      "目标": "配额全维度限流生效、完整披露审批抽屉、Mission CRUD、深度回放与 React Flow 交互升级、认证从 localStorage 演进到 Cookie/OIDC。",
+      "包含项": ["G20", "G11", "G12", "G10", "G09", "G21"]
+    },
+    {
+      "波次": "Wave 4 · P2 策略门禁与 P3 商业化（需产品/安全决策拍板后实施）",
+      "目标": "在获得明确安全授权的前提下按开关实现 L3 PolicyAutoGrant，以及商业化计费、客户门户、SLA 月报。",
+      "包含项": ["G16", "G17", "G18", "G19"]
+    },
+    {
+      "波次": "Wave 5 · 环境联调、压测与工程收口",
+      "目标": "统一使用项目 .venv（Python 3.14.7，同时保持代码语法兼容 >=3.12 下界），拉起 Docker/模型服务完成全链路 E2E、集成复跑与 24h soak/故障注入验收。",
+      "包含项": ["G26", "G25", "G23", "G24"]
+    }
+  ],
+  "代码实查额外发现的隐藏缺陷_必须先修": [
+    {
+      "id": "HB-01",
+      "严重度": "P0",
+      "位置": "core/swarm/orchestrator.py (_build_dag L345-383)",
+      "现象": "当前 _build_dag 把 verifier:root 放在 critic:root 之后、fixer:root 之前，且 reporter:root 也直接依赖 verifier:root；导致存在变更时 REPORTER 与 VERIFIER 在 FIXER 执行之前就提前运行，彻底违背『诊断 -> Critic -> Fixer -> Verifier -> Reporter』闭环。",
+      "解决方法": [
+        "区分只读巡检 DAG 与含变更提案 DAG：",
+        "1) 无 change 时：orchestrator -> specialist_* -> critic:root -> reporter:root（可选挂载只读 verifier）。",
+        "2) 含 change（或后续动态生成提案）时：orchestrator -> specialist_* -> critic:root -> fixer:root -> verifier:root -> reporter:root。",
+        "3) 同步更新 tests/unit/test_swarm_p0.py 中相关依赖边断言。"
+      ]
+    },
+    {
+      "id": "HB-02",
+      "严重度": "P0",
+      "位置": "workers/swarmd.py (ReasoningWorkerLoop L112-169) 与 core/swarm/orchestrator.py (_spawn L545-637)",
+      "现象": "(1) _spawn 在调度侧写死 worker_id='worker:role'，ReasoningWorkerLoop 领取后未更新真实 worker_id 且在 run_task 期间完全没有续租心跳线程；AgentLoop 默认最长 300s 必然触发 lease_ttl=30s 过期被 Scheduler 重派造成脑裂。(2) run_task 抛异常时 finally 只 release(lease)，没调用 finish_task(FAILED)，任务永久停在 RUNNING 成孤儿任务。",
+      "解决方法": [
+        "1) 拆分『调度侧入队(READY)』与『Worker 侧原子领跑(claim_ready_task)』，或在 ReasoningWorkerLoop 执行期间启动后台续租线程（参考 workers/heartbeat.py 的 LeaseHeartbeat，每 10s 续约 lease_ttl=30s，续约失败立即置 stop_requested=True 退出）。",
+        "2) try/except 捕获 run_task 异常时必须调用 orchestrator.finish_task(..., status='FAILED', error_code='SWARM_RUNTIME_ERROR') 并释放租约（走重试或 DLQ 逻辑），严禁只 release 租约而把任务留在 RUNNING。"
+      ]
+    },
+    {
+      "id": "HB-03",
+      "严重度": "P1",
+      "位置": "core/swarm/projector.py (resident_status L425)",
+      "现象": "summary=row.get('summary_json') or {} 未解析 JSON 字符串；PyMySQL 查真实 MySQL 返回 str 时，ResidentRoleStatus(summary=...) 必抛 Pydantic ValidationError。",
+      "解决方法": "使用与 orchestrator.py 相同的 _loads(row.get('summary_json'), {}) 解码，兼容 str/bytes/dict。"
+    },
+    {
+      "id": "HB-04",
+      "严重度": "P1",
+      "位置": "apps/api/main.py (L56-63) 与 apps/api/routes/swarm.py (L204-208, L415)",
+      "现象": "(1) _RATE_LIMIT_PROTECTED_PREFIXES 漏掉 '/v1/swarm'，所有蜂群创建/控制/Kill 接口无限流保护。(2) stream_run 用内存 dict 计 SSE 并发且未加锁、未读配额。(3) daily_report 用本地 date.today() 而非 UTC db_now().date()，跨零点统计错位。",
+      "解决方法": [
+        "1) 在 apps/api/main.py 的 _RATE_LIMIT_PROTECTED_PREFIXES 加入 '/v1/swarm'（对 GET /stream 与 POST 控制写路由做合理限流/豁免区分，避免正常轮询误伤）。",
+        "2) 在 create_app() 初始化 threading.Lock + app.state.swarm_sse_counts 并在 stream_run 中加锁检查，同时改读 swarm_tenant_quotas.max_sse_connections（修复 G20）。",
+        "3) daily_report 默认 day 改为 db_now().date().isoformat()（UTC）。"
+      ]
+    },
+    {
+      "id": "HB-05",
+      "严重度": "P0",
+      "位置": "core/swarm/runtime.py (L152) 与 core/agent/loop.py (L196, L771-774)",
+      "现象": "AgentLoop 的 stop_requested 只通往 _StopLoop('cancelled') 并将底层 task 标为 CANCELLED；无法区分 PAUSE（可恢复挂起）和 KILL（不可逆终止）。一旦把 PAUSE 接入 stop_requested，任务会被误标为 CANCELLED 而无法 resume。",
+      "解决方法": "在 AgentLoop 注入独立的 pause_check: Callable[[], bool] | None（或状态轮询返回 'NONE'|'PAUSE'|'KILL'）：收到 PAUSE 时调用现有 pause_requested 分支写 checkpoint + AGENT_PAUSED + 保持任务 PAUSED（可恢复）；仅收到 KILL 时才走 _cancel() -> CANCELLED。"
+    }
+  ],
+  "逐项详细解决方法_G01至G26": [
+    {
+      "id": "G01",
+      "优先级": "阻断",
+      "波次": "Wave 1",
+      "项目": "Run 成功收敛",
+      "涉及文件": ["core/swarm/orchestrator.py", "core/swarm/models.py"],
+      "具体方案": [
+        "1) 在 SwarmOrchestrator 新增 _maybe_finish_run(tenant_id, run_id)，在 finish_task() 和 override_task() 末尾（事务/状态锁内）调用。",
+        "2) 查询该 run 下全部 swarm_tasks 状态：若仍存在 PENDING/READY/ASSIGNED/RUNNING/WAITING/NEEDS_RECONCILIATION，则不收敛（但若存在 NEEDS_RECONCILIATION 且无活跃任务，把 Run 迁到 NEEDS_RECONCILIATION）。",
+        "3) 若全部任务均已处于终态（SUCCEEDED/FAILED/BLOCKED/CANCELLED）：汇总各任务 output_json、tokens_used、cost_used、耗时；若关键节点（或全部非可选节点）SUCCEEDED 且无未解决 FAILED，则 Run -> SUCCEEDED；若存在 FAILED/BLOCKED 关键任务，则 Run -> FAILED。",
+        "4) 写入 swarm_runs.summary_json、metrics_json、ended_at=db_now()，发出 run.finished（含 status/summary/metrics）。"
+      ],
+      "验收标准": "集成测试跑完 root->specialist->critic->verifier->reporter 全链后，swarm_runs.status 自动变成 SUCCEEDED，ended_at 非空，swarm_events 含 run.finished。"
+    },
+    {
+      "id": "G02",
+      "优先级": "阻断",
+      "波次": "Wave 1",
+      "项目": "预算强制执行",
+      "涉及文件": ["core/swarm/orchestrator.py", "core/swarm/runtime.py", "core/swarm/models.py", "database/migrations/021_swarm_hardening.sql"],
+      "具体方案": [
+        "1) 021 迁移为 swarm_runs 和 swarm_agents 增加 tool_calls_used INT NOT NULL DEFAULT 0（或统一纳入预算结构），并确保 AgentOutcome 携带 tool_calls_used。",
+        "2) 前置拦截（Pre-Spawn Gate）：在 SwarmOrchestrator.tick() 准备 _spawn() 前，校验：",
+        "   - 已 spawn Agent 总数 < budget.max_agents；",
+        "   - elapsed_seconds < budget.max_seconds；",
+        "   - run.tokens_used < budget.max_tokens（当 max_tokens > 0）；",
+        "   - run.tool_calls_used < budget.max_tool_calls；",
+        "   - 若配置了 budget.max_cost_usd 且 run.cost_available == 1，校验 run.cost_used < budget.max_cost_usd。",
+        "3) 运行中拦截（In-Loop Gate）：AgentRuntime 根据 Run 剩余预算裁剪本次 AgentBudget（min(settings_budget, remaining_run_budget)）。",
+        "4) 超限处置：一旦触发任一硬预算上限，立即写入事件 budget.exceeded / run.killed（reason='BUDGET_EXCEEDED'），将 Run 设为 FAILED（error_code='BUDGET_EXCEEDED'）并置 kill_requested=1，禁止继续 spawn。"
+      ],
+      "约束": "严格遵守 INV-06：未配置模型单价时不估算 cost，仅按 tokens/calls/seconds 熔断。",
+      "验收标准": "单测构造 max_tokens=10 或 max_agents=2 的 Run，验证第 3 个专家拒绝 spawn 且 Run 终止并带 error_code='BUDGET_EXCEEDED'。"
+    },
+    {
+      "id": "G03",
+      "优先级": "阻断",
+      "波次": "Wave 1",
+      "项目": "Pause/Kill 在途语义",
+      "涉及文件": ["core/swarm/orchestrator.py", "core/swarm/lease.py", "core/swarm/runtime.py", "core/agent/loop.py", "workers/swarmd.py"],
+      "具体方案": [
+        "1) 修复 HB-05：AgentLoop 支持 pause_requested 与 kill_requested 独立判定。Run.status == PAUSED 时：spawn 立即暂停；运行中的 AgentLoop 在步边界优雅挂起（任务置 WAITING，Agent 置 WAITING），保存 checkpoint，不释放或延长挂起态，resume 后由 WAITING 恢复 READY/RUNNING。",
+        "2) Kill 在途语义：_intervene(kind='KILL') 除设置 kill_requested=1 与 Run=KILLED 外，必须立即：",
+        "   - 批量将当前 Run 下所有 PENDING/READY/ASSIGNED/WAITING 任务迁为 CANCELLED（保留 RUNNING 在途任务由 Worker 收到信号或 5s 内收敛，若无活跃租约则一并 CANCELLED）；",
+        "   - 将所有非终态 swarm_agents 置为 KILLED（ended_at=now）并写入 agent.status(KILLED) 事件；",
+        "   - 吊销（REVOKED/EXPIRED）该 Run 下所有 ACTIVE 的 swarm_leases，使旧 fencing_token 立刻失效（后续 Blackboard/Message 写入直接被拒）；",
+        "   - 对关联的 dg_system.tasks 写入 cancel_requested=1（若存在 in-flight R2 写任务则不强杀目标库事务，交由 Reconciler 收敛至 NEEDS_RECONCILIATION）。",
+        "3) 缩短轮询延迟达到 <=5s Kill SLA：ReasoningWorkerLoop 将等待与内部 stop 轮询间隔降至 <= 1s，且 AgentLoop 开启 model_stream=True（如果适配器支持）以便超时/取消中断 HTTP 连接。"
+      ],
+      "验收标准": "Kill 正在运行的 Run 后：5 秒内新 spawn 停止、活跃租约失效、任务迁至 CANCELLED、旧 fencing_token 写入黑板报错、Pause 后可 Resume 继续。"
+    },
+    {
+      "id": "G04",
+      "优先级": "阻断",
+      "波次": "Wave 2",
+      "项目": "失败重试与补偿",
+      "涉及文件": ["core/swarm/models.py", "core/swarm/orchestrator.py", "core/swarm/change.py", "core/verification/compensation.py", "database/migrations/021_swarm_hardening.sql"],
+      "具体方案": [
+        "1) 在 021 迁移为 swarm_tasks 增加 retry_after DATETIME(6) NULL、dlq_reason VARCHAR(128) NULL、compensation_approval_id VARCHAR(64) NULL。",
+        "2) 区分可重试错误与不可重试错误：",
+        "   - 只读任务遇到瞬态错（MODEL_TIMEOUT / DB_UNAVAILABLE / WORKER_DISPATCH_TIMEOUT）且 attempt < max_attempts 时：指数退避 retry_after = now + 2^attempt * 5s，task.attempt += 1，status 回到 READY（由 orchestrator.tick 过滤 retry_after <= now 才重派）。",
+        "   - 达到 max_attempts 或遇到不可重试错（POLICY_DENIED / SWARM_KILLED / BUDGET_EXCEEDED）：标为 FAILED 并写 task.dlq 事件与 dlq_reason。",
+        "   - **写任务（FIXER）严禁自动重试**：一旦返回 UNKNOWN_OUTCOME，强制进入 NEEDS_RECONCILIATION；若已确认失败需要回退，由 SwarmChangeService.request_compensation() 调用既有 CompensationService.request() 生成**独立审批单（新 approval_id）**，Run 进入 COMPENSATING -> WAITING_APPROVAL，人工 Approver 批准后交由 ExecutionWorker 执行补偿。绝不做自动回滚。"
+      ],
+      "验收标准": "单测覆盖瞬态超时自动重试成功、超限进 DLQ、写任务 UNKNOWN_OUTCOME 拒绝自动重试并转入 NEEDS_RECONCILIATION、补偿创建独立 approval_id。"
+    },
+    {
+      "id": "G05",
+      "优先级": "阻断",
+      "波次": "Wave 2",
+      "项目": "常驻角色实际执行",
+      "涉及文件": ["core/swarm/resident_agents.py (新增)", "core/swarm/orchestrator.py", "core/swarm/scheduler.py", "workers/swarmd.py"],
+      "具体方案": [
+        "当前 ReasoningWorkerLoop 会把 ORCHESTRATOR / CRITIC / VERIFIER / REPORTER 等非 FIXER 角色全部丢进同一套 AgentLoop（只读 MySQL 诊断），导致这些角色根本没有履行各自职责！必须按 role 分发执行处理器：",
+        "1) TRIAGE：读取目标资产清单与事件负载，调用现有 core/agents/triage.py (TriageAgent / ContextualRiskScorer) 输出标准 P0~P3 定级工单，写入黑板 triage.tickets，P0-P2 联动 HypothesisVerifier 做三视角收敛。",
+        "2) CRITIC：读取黑板 diagnosis.* / proposal.*，调用沙箱预检与红队规则检查（缺少回滚/补偿说明、锁影响超 30s、缺变更窗口），若不通过则：写黑板 verdict.reject + 发 MessageBus(kind=CHALLENGE) + 写 swarm_edges(type='challenge') + 触发自愈重做（<= 3 轮，超限升级人工 WAITING_APPROVAL）；通过则写 verdict.pass。",
+        "3) VERIFIER：当存在 FIXER 变更时，调用 core/verification/verifier.py (VerificationResultRepository + ReadbackPort) 对比变更前后指标与目标库回读，严格按最差法输出 PASS/FAIL/UNKNOWN 到黑板 verify.result（绝不由模型文本自证通过）。",
+        "4) REPORTER：聚合黑板 diagnosis.*、verdict.*、verify.*，生成脱敏结构化事件报告落库 report_snapshots（core/report/），写黑板 report.summary。",
+        "5) LIBRARIAN：对接 core/agents/evolution.py (EvolutionAgent) + ShadowEvaluator（shadow_score >= 0.95 门禁），仅生成 PROPOSED 状态草稿进 knowledge_entries（仍需人工确认方可检索，防内存投毒）。"
+      ],
+      "验收标准": "端到端运行一个带 Critic 驳回1次的用例，可在 swarm_edges 看到红色 challenge 边，CRITIC/VERIFIER/REPORTER/LIBRARIAN 各产出对应黑板键与结构化产物。"
+    },
+    {
+      "id": "G06",
+      "优先级": "高",
+      "波次": "Wave 2",
+      "项目": "非 MySQL 专家工具",
+      "涉及文件": ["core/execution/dispatch_queue.py", "core/plugins/k8s/plugin.py", "core/plugins/host/plugin.py", "core/plugins/appsec/plugin.py", "workers/stack.py", "core/swarm/runtime.py"],
+      "具体方案": [
+        "1) 先确认现有适配器边界：Postgres MCP 已在 adapters/postgres_mcp/；k8s / host / appsec 已有插件骨架在 core/plugins/{k8s,host,appsec}/plugin.py。",
+        "2) 在 ExecutionWorker 侧扩展 WorkerReadonlyDispatcher 按 engine/domain 路由（mysql / postgresql / k8s / host / appsec），把各域只读探针工具封装为 ToolDefinition(side_effect='read') 并强制过 RedactionGate。",
+        "3) AgentRuntime 根据 task['domain'] 动态装配对应域的远程只读 ToolRegistry，而不是写死 build_observer_registry()（目前只有 MySQL）。",
+        "4) K8s/Host 只读接口如运行在容器中，仅在 execution_worker 允许挂载只读 kubeconfig/metrics 端点，reasoning_worker 依然严禁触碰目标凭据。"
+      ],
+      "验收标准": "构造 domains=['database','k8s','host','appsec'] 的 Mission，4 类专家均能经 017 只读派发队列拿回脱敏观测数据且不依赖 model_net。"
+    },
+    {
+      "id": "G07",
+      "优先级": "阻断",
+      "波次": "Wave 1",
+      "项目": "Token / 成本回写",
+      "涉及文件": ["core/swarm/runtime.py", "core/swarm/orchestrator.py", "core/swarm/scheduler.py", "core/models/gateway.py"],
+      "具体方案": [
+        "1) 在 AgentRuntime.run_task() 中读取 AgentRunResult.usage（含 prompt_tokens、completion_tokens、total_tokens）以及 Settings / tenant_model_providers 配置的真实单价（model_input_price_per_1k / model_output_price_per_1k）。",
+        "2) 严格遵循 INV-06：仅当输入和输出单价均非 None 时才计算 cost_used = prompt/1000*in_price + completion/1000*out_price；未配置单价时 cost_used 必须保持 None（数据库 NULL）。",
+        "3) 在 SwarmOrchestrator.finish_task() 中原子累加回写：更新 swarm_agents.tokens_used / cost_used，并累加更新 swarm_runs.tokens_used / tool_calls_used，若本次存在有效 cost 则置 swarm_runs.cost_available = 1 并累加 swarm_runs.cost_used。",
+        "4) 修复 MetricsAggregator.tick()（scheduler.py L169）：原代码写 `SUM(cost_sum) / COUNT(cost_rows)` 算成了**平均每 Run 成本**而非**当日总成本**！应直接写 `cost_usd = SUM(cost_used)`（当 cost_rows > 0）。"
+      ],
+      "验收标准": "fake/实测模型返回 usage 后，swarm_agents 与 swarm_runs 的 tokens_used 精确累加；配置单价时 cost_used 有值且 cost_available=1；未配置单价时恒为 NULL 且日报显示总成本而非误算平均值。"
+    },
+    {
+      "id": "G08",
+      "优先级": "高",
+      "波次": "Wave 1",
+      "项目": "多租户 Reasoning",
+      "涉及文件": ["workers/swarmd.py", "core/swarm/lease.py"],
+      "具体方案": [
+        "1) 移除 ReasoningWorkerLoop.run_once() 中写死的 `AND t.tenant_id = %s (self._settings.default_tenant_id)`。",
+        "2) 改为跨租户公平扫描（支持配置白名单 tenants，默认消费所有 ACTIVE 租户）：按租户轮询或 `ORDER BY t.created_at ASC` 拉取待运行任务，结合 LeaseManager 租约行锁原子抢占。",
+        "3) 注意：每处理一条任务时，所有下游写库/模型解析（BYOK `resolve_tenant_gateway`）和 `ReadonlyDispatchQueue` 必须严格使用该行记录的 `row['tenant_id']`，严禁混用配置默认值或跨租户共享模型密钥。"
+      ],
+      "验收标准": "集成测试创建 tenant_a 与 tenant_b 两个租户各发 1 个 Run，单实例 ReasoningWorkerLoop 在不改配置的前提下均能消费并隔离各自结果与 BYOK 密钥。"
+    },
+    {
+      "id": "G09",
+      "优先级": "高",
+      "波次": "Wave 3",
+      "项目": "完整 React Flow 画布",
+      "涉及文件": ["apps/web/swarm/frontend/ (新增 Vite+React+ReactFlow 工程)", "apps/api/main.py", "deploy/Dockerfile.api"],
+      "具体方案": [
+        "1) 建立前端构建工程（React + React Flow + dagre 自动布局 + Zustand 状态管理），输出打包产物到 apps/web/swarm/。",
+        "2) 严格满足 CSP（apps/api/main.py L360-367）：Vite 构建禁止生成内联 script/style（`style-src 'self'` 也不允许内联样式，React Flow 节点样式全部走外部 CSS class，不写 inline `<style>` 注入），否则会被现有 CSP 拦截！",
+        "3) 实现 200 节点/500 边流畅渲染：开启 React Flow `onlyRenderVisibleElements`，聚合边标签，节点按域聚簇并支持位置持久化（存入 localStorage 或用户偏好接口），边按 command/report/challenge/handoff/peer_query 区分线型与非颜色图标。",
+        "4) 右键菜单支持 Pause/Resume/Takeover/Kill（二次确认），并保留无构建依赖降级烟测。"
+      ],
+      "验收标准": "Dockerfile.api 构建包含静态产物，测试访问 /swarm/ 200 且满足零 unsafe-inline 严格 CSP；200 节点模拟数据渲染帧率与交互正常。"
+    },
+    {
+      "id": "G10",
+      "优先级": "中",
+      "波次": "Wave 3",
+      "项目": "回放深度",
+      "涉及文件": ["database/migrations/021_swarm_hardening.sql", "core/swarm/projector.py", "apps/api/routes/swarm.py", "apps/web/swarm/"],
+      "具体方案": [
+        "1) 021 迁移将 `swarm_events.seq` 由 `INT` 扩为 `BIGINT NOT NULL`。",
+        "2) 在 SwarmProjector.snapshot_at(run_id, seq) 中改为按页分批读取（每次 1000 条游标循环直到目标 seq），同时可在 `seq % 500 == 0` 时可选缓存中间投影检查点避免超长 Run 重建 O(N) 过慢。",
+        "3) 前端回放控件增加：播放/暂停按钮、倍速选择（1x / 2x / 5x）、跳转指定事件序号、恢复实时流式同步。"
+      ],
+      "验收标准": "构造 3500 条事件的长 Run，snapshot_at(seq=3200) 正确重建完整节点与状态，不被 2000 条上限截断。"
+    },
+    {
+      "id": "G11",
+      "优先级": "中",
+      "波次": "Wave 3",
+      "项目": "审批披露抽屉",
+      "涉及文件": ["apps/web/swarm/app.js", "apps/web/swarm/index.html"],
+      "具体方案": [
+        "1) 复用 GET /v1/approvals/{approval_id} 返回的完整 `disclosure` 块（操作、目标对象、影响面、风险等级、前置条件、补偿方案、验证计划、有效期、绑定信息 action_digest）。",
+        "2) 点击待审批项弹出侧边抽屉完整渲染以上三节，显式标出 `missing_required_fields` 和 `state_semantics`；若缺少披露字段则前端禁用『批准』按钮（服务端也会拦）。",
+        "3) 对接已有 `/v1/approvals/{id}/approve|reject|revoke`（由 Approver 角色操作，绝不在前端绕过拒绝原因必填校验）。"
+      ],
+      "验收标准": "待审批抽屉完整展示目标对象、补偿方案与验证断言，批准/拒绝后同步刷新审批状态与画布时间线。"
+    },
+    {
+      "id": "G12",
+      "优先级": "中",
+      "波次": "Wave 3",
+      "项目": "Mission 管理",
+      "涉及文件": ["core/swarm/orchestrator.py", "apps/api/routes/swarm.py", "apps/web/swarm/"],
+      "具体方案": [
+        "1) API 新增：GET /v1/swarm/missions/{mission_id}、PATCH /v1/swarm/missions/{mission_id}（编辑触发周期/scope/policy，更新 next_run_at）、POST /missions/{id}/pause（置 PAUSED）、POST /missions/{id}/resume（置 ACTIVE 并重算 next_run_at）、DELETE /missions/{id}（仅软归档 status='ARCHIVED'，遵守历史关联完整性不物理删除）。",
+        "2) 权限：GET 需 SWARM_READ，写操作需 SWARM_ADMIN。",
+        "3) 画布左侧栏增加 Mission 管理面板（查看详情、启停 cron、修改间隔、归档）。"
+      ],
+      "验收标准": "PAUSED 的 Mission 不再被 MissionScheduler 触发，ARCHIVED 的 Mission 不出现在默认活跃列表且保留历史 Run 关联。"
+    },
+    {
+      "id": "G13",
+      "优先级": "阻断",
+      "波次": "Wave 2",
+      "项目": "真实 L0 检测",
+      "涉及文件": ["core/swarm/scheduler.py", "core/swarm/sentinel.py (新增)", "workers/swarmd.py", "database/migrations/021_swarm_hardening.sql"],
+      "具体方案": [
+        "1) SentinelProbe 不再只数活跃 Run 数量，而是执行轻量确定性规则探针（通过只读派发队列或已注册轻量指标收集）：连接池使用率、InnoDB 锁等待 >10s 数量、主从延迟、慢查询突增、Pod CrashLoop、磁盘水位。",
+        "2) 维护滑动窗口与去重键 `dedup_key = sha256(tenant_id + asset_id + symptom_code)`：同一症状在 10 分钟窗口内（查询 swarm_runs.dedup_key + started_at）只合并进现有活跃 Run 或静默抑制，不重复创建 Run。",
+        "3) 风暴熔断：单租户 1 分钟越限事件 > 20 时暂停单点发散，合并为一条批处理分诊 Run 并记录告警。",
+        "4) 确认连续 2 个采样周期越限（或 P0 严重越限）后，调用 Orchestrator 自动创建 `trigger_type='slo'|'event'` 的 Run，并附上脱敏指标证据引用；日常健康周期零 Run、零 LLM 消耗。"
+      ],
+      "验收标准": "健康基线巡检 10 轮产生 0 个 swarm_runs 和 0 token；注入锁等待阈值越限连续 2 次后自动生成 1 个 Run，10 分钟内重复故障被 dedup_key 抑制。"
+    },
+    {
+      "id": "G14",
+      "优先级": "高",
+      "波次": "Wave 2",
+      "项目": "诊断驱动自动提案",
+      "涉及文件": ["core/swarm/orchestrator.py", "core/swarm/change.py", "core/swarm/resident_agents.py"],
+      "具体方案": [
+        "1) 纠正时机：去掉把提案放在 Run 启动瞬间（auto_propose）的临时逻辑作为唯一方式；改为当专家在黑板写入 `diagnosis.<domain>.proposal` 并通过 `CRITIC` 审查（`verdict.pass`）后，再由 Orchestrator 解锁（或动态挂载）`fixer:root`。",
+        "2) 当自治等级 >= L2 且存在经 Critic 通过的 `proposal` 时，SwarmChangeService 从黑板读取受白名单约束的 `tool_name` 与规范化 `params`，校验环境为允许变更的 Tier 后，调用 ApprovalService.create() 生成 PENDING 审批单并将 Run 迁入 `WAITING_APPROVAL`。",
+        "3) 人工审批批准后，ExecutionWorker（现有 WorkerRunner + ToolGateway）执行写入，完成后更新关联 `fixer:root` 为 SUCCEEDED，随后解锁 `verifier:root` 独立验证。"
+      ],
+      "验收标准": "无需提前在 scope.change 写死参数，专家诊断出问题并经 Critic 通过后自动进入 WAITING_APPROVAL，批准后由 ExecutionWorker 完成执行并经 Verifier 闭环。"
+    },
+    {
+      "id": "G15",
+      "优先级": "高",
+      "波次": "Wave 2",
+      "项目": "爆炸半径/补偿/变更窗口校验",
+      "涉及文件": ["core/swarm/change.py", "core/security/policy.py"],
+      "具体方案": [
+        "在 SwarmChangeService.propose() 调用 ApprovalService.create() 之前，新增硬门禁检查（fail closed）：",
+        "1) 变更窗口校验：读取 mission.policy['change_window']（days/start/end/timezone），使用 zoneinfo 按指定时区判定当前 UTC 时间是否在窗口内；窗口外默认拒绝或标记强制升级双人复核。",
+        "2) 爆炸半径校验：读取 mission.policy['blast_radius']，校验预估影响实例数 <= max_instances、行数 <= max_rows、预估锁等待 <= max_estimated_lock_wait_ms (5000ms)；超限拒绝建立低风险通道并升级为双人复核。",
+        "3) 补偿契约校验：检查工具 ToolDefinition 是否声明了合法的 `CompensationSpec` 与 `VerificationPlan`（必须含 step_observed + target_readback），缺失直接拒绝。",
+        "4) 错误预算降级：若该租户/资产 24h 内发生 >=2 次 VERIFY FAIL 或 NEEDS_RECONCILIATION，自动阻断 L2/L3 提案并把 Mission 降级为 L1 观察模式。"
+      ],
+      "验收标准": "窗口外/超影响行数/缺补偿声明的提案被明确拒绝并记录审计事件，错误预算耗尽后自动降级 L1。"
+    },
+    {
+      "id": "G16",
+      "优先级": "阻断（需产品与安全策略授权）",
+      "波次": "Wave 4",
+      "项目": "L3/L4 自动授信",
+      "涉及文件": ["core/security/policy.py", "core/approval/service.py", "core/gateway/tool_gateway.py", "database/migrations/021_swarm_hardening.sql (或 022)"],
+      "具体方案": [
+        "【前提门禁：未获产品/安全负责人明确放行前，配置开关 `DG_SWARM_AUTOPILOT_ENABLED` 必须默认 False，保持 L0-L2 基线！】",
+        "授权后实施路线：",
+        "1) 数据库新增 `policy_auto_grants` 或在 `approvals` 扩展 `grant_source` ('HUMAN'|'POLICY_AUTO')，保持所有写操作都在 `approval_consumptions` 留下不可篡改消费台账。",
+        "2) 在 PolicyEngine 新增受控策略评估：仅当 `environment.tier == 'LAB'`（L4）或 `L3` 且工具在显式低风险白名单 + 幂等 + 单实例 + 影响行数有界 + 在变更窗口内 + 含完整 `CompensationSpec` 时，签发 `PolicyAutoGrant`。",
+        "3) `ToolGateway` 第 8b 步消费 `PolicyAutoGrant` 同样必须经过 9 项摘要重算与原子消费，绝不允许绕过 `ToolGateway`。"
+      ],
+      "验收标准": "开关关闭时 PROD 与 R2 一律 100% 人工审批；开启后仅白名单低风险动作在边界内自动落消费台账执行，越界/高风险依然强制阻断转人工。"
+    },
+    {
+      "id": "G17",
+      "优先级": "高（需产品定价模型确定）",
+      "波次": "Wave 4",
+      "项目": "计费与账单",
+      "涉及文件": ["database/migrations/022_swarm_commercial.sql", "core/swarm/billing.py (新增)", "apps/api/routes/swarm.py"],
+      "具体方案": [
+        "1) 新增 `swarm_pricing_plans` 与 `swarm_billing_invoices` 表，按套餐（Observe/Assist/Autopilot/Sandbox）定义托管资产单价、token 单价（仅显式配置时生效）、超额费率。",
+        "2) 按日/按月从 `swarm_metrics_daily` 与真实 `tokens_total` / `managed_assets` 生成不可篡改账单快照，严格遵守 INV-06：未配置价格时只输出用量明细（tokens/runs/assets），费用字段置 NULL。"
+      ],
+      "验收标准": "账单聚合与用量明细对齐，超额配额告警触发准确。"
+    },
+    {
+      "id": "G18",
+      "优先级": "高",
+      "波次": "Wave 4",
+      "项目": "客户门户",
+      "涉及文件": ["apps/web/portal/", "apps/api/routes/portal.py"],
+      "具体方案": [
+        "独立只读/自助子路由（与内部运维画布分离）：支持 Viewer/Approver 角色登录查看本租户健康态、下载日报/周报/审计包、处理审批收件箱，以及 Administrator 管理本租户成员/MFA/配额查看。"
+      ],
+      "验收标准": "客户门户无权访问跨租户数据及系统级运维开关。"
+    },
+    {
+      "id": "G19",
+      "优先级": "中",
+      "波次": "Wave 4",
+      "项目": "SLA 报告",
+      "涉及文件": ["core/swarm/scheduler.py", "core/report/builder.py", "apps/api/routes/swarm.py"],
+      "具体方案": [
+        "1) 定义标准 SLI/SLO 计算器：巡检覆盖率、可用性%、MTTR P50/P95、自动化修复成功率、误报率、人工审批 P95 等待时长。",
+        "2) 新增 `/v1/swarm/reports/weekly` 与 `/v1/swarm/reports/monthly`（JSON/CSV/Markdown），支持按租户导出 SLA 达标证明。"
+      ],
+      "验收标准": "月报包含 P50/P95 MTTR 与 SLO 达标结论，与 `swarm_metrics_daily` 原始数据可复算对齐。"
+    },
+    {
+      "id": "G20",
+      "优先级": "高",
+      "波次": "Wave 3",
+      "项目": "配额完整限流",
+      "涉及文件": ["core/swarm/orchestrator.py", "core/swarm/runtime.py", "apps/api/routes/swarm.py", "core/models/quota.py"],
+      "具体方案": [
+        "统一从 `swarm_tenant_quotas` 读取配额并在 4 个入口硬强制：",
+        "1) `create_mission` / 更新资产范围：校验绑定资产总数 <= `max_assets`；",
+        "2) `start_run` 与 `_spawn`：校验并发 Run <= `max_concurrent_runs`、单 Run Agent <= `max_agents_per_run`；",
+        "3) `AgentRuntime` 每次调用模型前：累计当日 `swarm_runs.tokens_used` + `cost_used`，若 >= `max_daily_tokens`（或 `max_daily_cost_usd` 非空且已达上限），立即拒绝并返回 `QUOTA_EXCEEDED`；",
+        "4) `stream_run`（修复 HB-04）：用配额表 `max_sse_connections` 替代写死的 `10`。"
+      ],
+      "验收标准": "修改租户配额（如 max_daily_tokens=100、max_sse_connections=2、max_assets=1）后，第 2 个资产/第 3 条 SSE/超额 Token 调用均被明确拒绝。"
+    },
+    {
+      "id": "G21",
+      "优先级": "高",
+      "波次": "Wave 3",
+      "项目": "前端认证方式",
+      "涉及文件": ["apps/api/routes/auth.py", "apps/api/security.py", "apps/web/swarm/app.js"],
+      "具体方案": [
+        "1) 登录端点支持可选下发 `HttpOnly; Secure; SameSite=Strict` 会话 Cookie（搭配 CSRF Double-Submit Token 或自定义非简单请求头校验），或引导 OIDC PKCE 流程。",
+        "2) apps/api/security.py 的 extract_bearer_token 在保留 Authorization Bearer（供 CLI/API 客户端）的同时，支持校验服务端签名的 HttpOnly 会话 Cookie。",
+        "3) /swarm 前端移除 `localStorage.getItem('dg_swarm_token')` 长期明文存储（保留开发快捷或仅内存态），默认走登录表单 + HttpOnly Cookie。"
+      ],
+      "验收标准": "XSS 模拟脚本无法通过 `document.cookie` 或 `localStorage` 窃取生产认证令牌；无有效 Cookie/CSRF 头的跨域写请求返回 401/403。"
+    },
+    {
+      "id": "G22",
+      "优先级": "高",
+      "波次": "Wave 1",
+      "项目": "Scheduler 系统 Principal",
+      "涉及文件": ["core/security/roles.py", "core/swarm/orchestrator.py", "core/swarm/scheduler.py"],
+      "具体方案": [
+        "1) 在 Permission 或内部服务守卫中明确区分：不把用户的 `SWARM_RUN` 泛授给所有 `ServiceWorker`，而是由 `SwarmOrchestrator.start_run()` 增加 `allow_system_scheduler: bool = False`（或验证 `principal.roles` 含 `Role.SERVICE_WORKER` 且 `principal.user_id == 'system:scheduler'` 仅允许从内部调度路径触发，禁止 HTTP 外部伪造），或者在 `start_run` 层强制检验 `ensure_permission(principal, Permission.SWARM_RUN)` 并引入内部专用 `SystemSchedulerContext`。",
+        "2) 严禁外部 API 路径使用系统 Principal，防止权限提升。"
+      ],
+      "验收标准": "无 `SWARM_RUN` 权限的普通 Viewer 调用 `orchestrator.start_run()` 直接抛 ForbiddenError；合法 `MissionScheduler.tick()` 正常拉起 cron Run 并留存 `actor='system:scheduler'` 审计。"
+    },
+    {
+      "id": "G23",
+      "优先级": "阻断（需 Docker + 模型环境）",
+      "波次": "Wave 5",
+      "项目": "真实模型 E2E",
+      "涉及文件": ["tests/integration/test_swarm_e2e_model_integration.py (新增)", "docker-compose.yml"],
+      "具体方案": [
+        "启动 `control_db` + `mysql_lab` + `model_service`（或兼容 OpenAI 测试端点）+ `api` + `swarmd(scheduler/reasoning/execution)` 三个隔离进程，执行一次注入慢查询/锁等待故障的真实 Mission：",
+        "验证 `reasoning_worker` 通过 `017` 派发只读查数 -> `CRITIC` 审查 -> `SwarmChangeService` 提案 -> Approver 审批 -> `execution_worker` 消费执行 -> `VERIFIER` 回读验证 -> `REPORTER` 落报告 -> `Run` 收敛为 `SUCCEEDED`。"
+      ],
+      "验收标准": "在无 mock 模型条件下跑通完整端到端闭环，并核对 `reasoning_worker` 容器无法解析/直连 `mysql_lab`。"
+    },
+    {
+      "id": "G24",
+      "优先级": "高（需压测环境）",
+      "波次": "Wave 5",
+      "项目": "soak / 故障注入",
+      "涉及文件": ["core/assurance/swarm_soak.py (新增)", "scripts/run_swarm_soak.py"],
+      "具体方案": [
+        "编写并运行四类故障注入与长稳脚本：",
+        "1) 24h 连续调度（或高频加速模拟 1000 个 Run）：检查内存增长、连接池泄漏、无孤儿租约；",
+        "2) Kill Switch 压测：在模型慢响应与只读 SQL 慢查询期间发起 `/kill`，实测 <= 5s 停止新 spawn 且活跃租约失效；",
+        "3) `swarmd` 双活故障切换：强杀 Leader scheduler 进程，验证备用节点 <= 15s 接管且无重复建 Run；",
+        "4) 多副本 API + 并发 SSE 压测 + 200 节点前端渲染 FPS 核验。"
+      ],
+      "验收标准": "形成可核验压测报告写入 `runs/swarm-soak-report.md`，零租约/连接泄漏，Kill 延迟 P95 < 5s。"
+    },
+    {
+      "id": "G25",
+      "优先级": "高（需 Docker 环境）",
+      "波次": "Wave 5",
+      "项目": "集成测试复跑",
+      "涉及文件": ["tests/integration/test_swarm_p0_mysql.py", "tests/integration/test_swarm_api_p0.py"],
+      "具体方案": [
+        "启动 Docker Desktop 后拉起 `control_db` 与 `mysql_lab`，按顺序执行全量 `scripts/migrate.py`（验证 020 与 021 均幂等应用），并复跑新增覆盖后（Run 收敛、预算阻断、Pause/Kill、重试补偿、常驻 Loop、配额、回放深度）的 MySQL 与 API/SSE 集成测试。"
+      ],
+      "验收标准": "全部 `test_swarm_*_integration.py` 与 `test_swarm_*` 全绿且 `verify_chain` 校验全部通过。"
+    },
+    {
+      "id": "G26",
+      "优先级": "中",
+      "波次": "Wave 5",
+      "项目": "Python 3.14 测试收集与跨版本缓存清理",
+      "涉及文件": [".github/workflows/ci.yml", "scripts/ci_check.ps1", "tests/unit/test_w10_group_split.py"],
+      "具体方案": [
+        "1) 主运行时明确使用项目 .venv 与容器基线一致的 Python 3.14（Dockerfile.api / Dockerfile.worker / ci.yml 主作业均为 3.14）；全局 Python 3.12.10 属于其他项目环境且缺少 FastAPI/Pydantic 依赖，禁止误用。",
+        "2) 清理仓库内跨版本残留的 .pytest_cache 与混合版本 __pycache__（cpython-312.pyc 与 cpython-314.pyc 混存），并在 scripts/ci_check.ps1 中确保始终通过 .venv\\Scripts\\python.exe 调用 pytest。",
+        "3) 保持新写代码语法兼容 pyproject.toml 声明的 requires-python >= 3.12，确保 ci.yml 中的 unit-python-floor (3.12) 兼容下界作业一并通过；若在 Windows Python 3.14 全量收集偶发崩溃，定位是否由单进程长测试集内存/GC 触发并补充分组执行或 `--assert=plain` 诊断证据。"
+      ],
+      "验收标准": "使用 `.venv\\Scripts\\python.exe`（Python 3.14.7）全量运行 `pytest tests/unit`（不排除 `test_w10_group_split.py`）稳定通过，且代码满足 CI 的 Python 3.12 下界检查。"
+    }
+  ],
+  "建议的021增量迁移清单_供Wave1与Wave2参考": {
+    "文件": "database/migrations/021_swarm_hardening.sql（配对 rollback/021_rollback.sql）",
+    "DDL变更": [
+      "ALTER TABLE dg_system.swarm_runs ADD COLUMN tool_calls_used INT NOT NULL DEFAULT 0 AFTER tokens_used;",
+      "ALTER TABLE dg_system.swarm_agents ADD COLUMN tool_calls_used INT NOT NULL DEFAULT 0 AFTER tokens_used;",
+      "ALTER TABLE dg_system.swarm_tasks ADD COLUMN retry_after DATETIME(6) NULL, ADD COLUMN dlq_reason VARCHAR(128) NULL, ADD COLUMN compensation_approval_id VARCHAR(64) NULL, ADD KEY idx_swarm_tasks_retry (status, retry_after);",
+      "ALTER TABLE dg_system.swarm_events MODIFY COLUMN seq BIGINT NOT NULL;"
+    ],
+    "权限说明": "本迁移不新增表，dg_ctl 已拥有上述可变表的 UPDATE（不含 swarm_events）；只需用 DG_MIGRATE_DSN 执行 scripts/migrate.py。"
+  }
+}

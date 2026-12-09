@@ -373,6 +373,8 @@ class ReplayManifest:
     rulepack_versions_digest: str
     engine_params_digest: str
     schema_version: str = MANIFEST_SCHEMA_VERSION
+    #: V8-06B：范围路由判定摘要（缺省空串保持 V7 构造与重放契约兼容）。
+    scope_routing_digest: str = ""
 
     @classmethod
     def create(
@@ -382,6 +384,7 @@ class ReplayManifest:
         db_schema: str | bytes | None,
         rulepacks: KnowledgePackRegistry | str | None,
         engine_params: Mapping[str, Any] | None = None,
+        scope_routing_digest: str = "",
     ) -> "ReplayManifest":
         if isinstance(db_schema, bytes):
             db_digest = hashlib.sha256(db_schema).hexdigest()
@@ -400,6 +403,7 @@ class ReplayManifest:
             db_schema_digest=db_digest,
             rulepack_versions_digest=rulepack_digest,
             engine_params_digest=sha256_text(canonical_json(dict(engine_params or {}))),
+            scope_routing_digest=str(scope_routing_digest or ""),
         )
 
     def to_dict(self) -> dict[str, str]:
@@ -409,6 +413,7 @@ class ReplayManifest:
             "db_schema_digest": self.db_schema_digest,
             "rulepack_versions_digest": self.rulepack_versions_digest,
             "engine_params_digest": self.engine_params_digest,
+            "scope_routing_digest": self.scope_routing_digest,
         }
 
     def diff(self, other: "ReplayManifest") -> dict[str, dict[str, str]]:
@@ -419,6 +424,7 @@ class ReplayManifest:
             "db_schema_digest",
             "rulepack_versions_digest",
             "engine_params_digest",
+            "scope_routing_digest",
         )
         changes: dict[str, dict[str, str]] = {}
         for key in keys:

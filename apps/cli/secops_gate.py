@@ -22,7 +22,7 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from core.plugins.appsec.plugin import AppSecPlugin
 from core.plugins.contracts import DOMAIN_APPSEC, DOMAIN_K8S, ProbeFinding, RemediationProposal, TargetAsset
@@ -82,10 +82,19 @@ class GateOutcome:
     sandbox_failures: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     skipped_files: tuple[str, ...] = ()
+    #: SEC-03：扫描因 max_files 截断时为 True；与 `warnings` 一并对外披露。
+    coverage_incomplete: bool = False
     masked_evidence_count: int = 0
     baseline_filtered_count: int = 0
     new_finding_count: int = 0
     scan: dict[str, Any] = field(default_factory=dict)
+    shadow_mode: bool = False
+    shadow_would_block: bool | None = None
+    shadow_findings_count: int = 0
+    #: V8.1：全栈 Harness 裁决（未启用时为空串，保持旧调用方零改动）。
+    fullstack_verdict: str = ""
+    fullstack_completeness: str = ""
+    fullstack_finding_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,8 +113,15 @@ class GateOutcome:
             "masked_evidence_count": self.masked_evidence_count,
             "baseline_filtered_count": self.baseline_filtered_count,
             "new_finding_count": self.new_finding_count,
+            "shadow_mode": self.shadow_mode,
+            "shadow_would_block": self.shadow_would_block,
+            "shadow_findings_count": self.shadow_findings_count,
+            "fullstack_verdict": self.fullstack_verdict,
+            "fullstack_completeness": self.fullstack_completeness,
+            "fullstack_finding_count": self.fullstack_finding_count,
             "warnings": list(self.warnings),
             "skipped_files": list(self.skipped_files),
+            "coverage_incomplete": self.coverage_incomplete,
             "scan": dict(self.scan),
         }
 
@@ -228,6 +244,7 @@ def _markdown_summary(
     sandbox_failures: Sequence[str],
     warnings: Sequence[str],
     run_agents: bool,
+    fullstack_summary: Mapping[str, Any] | None = None,
 ) -> str:
     counts = result.count_by_priority()
     lines = [
@@ -257,6 +274,20 @@ def _markdown_summary(
     if sandbox_failures:
         lines += ["", "## 沙箱验证未通过", ""]
         lines += [f"- {item}" for item in sandbox_failures]
+    if fullstack_summary:
+        completeness = str(fullstack_summary.get("review_completeness") or "")
+        banner = "⚠️ **审查不完整（INCOMPLETE_REVIEW）**" if completeness == "INCOMPLETE_REVIEW" else completeness
+        lines += [
+            "",
+            "## 全栈代码审查（五域 Harness）",
+            "",
+            f"- 裁决：**{fullstack_summary.get('verdict')}**；完整性：{banner}",
+            f"- 激活域：{', '.join(fullstack_summary.get('activated_domains') or []) or '-'}",
+            f"- 失败域：{', '.join(fullstack_summary.get('failed_domains') or []) or '-'}",
+            f"- 发现数：{fullstack_summary.get('finding_count')}"
+            f"；忽略文件：{fullstack_summary.get('ignored_files')}"
+            f"；Trojan Source 文件：{fullstack_summary.get('trojan_files')}",
+        ]
     if warnings:
         lines += ["", "## 扫描告警", ""]
         lines += [f"- {item}" for item in warnings]
@@ -371,6 +402,13 @@ def run_gate(
     run_sandbox_tests: bool = False,
     test_cmd: str | None = None,
     run_agents: bool = False,
+    shadow_mode: bool = False,
+    fullstack: bool | None = None,
+    migration_meta: Path | None = None,
+    bundle_base: Path | None = None,
+    bundle_head: Path | None = None,
+    worm_out: Path | None = None,
+    fail_on_incomplete_coverage: bool = False,
 ) -> GateOutcome:
     """执行一次门禁；返回 :class:`GateOutcome`（含退出码）。"""
     threshold = (fail_on or "P0").strip()
@@ -475,8 +513,89 @@ def run_gate(
     ) <= PRIORITY_RANK.get(threshold, -1)
     if sandbox_failures:
         blocked = True
+
+    # -- V8.1：全栈代码审查 Harness（--fullstack；shadow-mode 默认启用） ------
+    # 说明：旧门禁只做资产扫描；全栈五域（backend/frontend/contract/iac/
+    # db_migration）必须经由 FullStackReviewHarness 才真正跑起来。
+    fullstack_verdict = ""
+    fullstack_completeness = ""
+    fullstack_finding_count = 0
+    fullstack_summary: dict[str, Any] = {}
+    effective_fullstack = shadow_mode if fullstack is None else bool(fullstack)
+    if effective_fullstack:
+        from core.review.orchestrator import FullStackReviewHarness
+        from core.review.reconciler import REVIEW_INCOMPLETE
+
+        changed_files: list[str] | None = None
+        if changed_only:
+            from core.scanners.repo_scanner import git_changed_paths
+
+            changes, _git_warnings = git_changed_paths(root, base_ref)
+            changed_files = changes
+
+        bundle_stats: dict[str, Any] | None = None
+        if bundle_base is not None or bundle_head is not None:
+            bundle_stats = {
+                "base": str(bundle_base) if bundle_base is not None else {},
+                "head": str(bundle_head) if bundle_head is not None else {},
+            }
+
+        archive = None
+        if worm_out is not None:
+            from core.audit.worm import LocalArchiveSink
+
+            archive = LocalArchiveSink(Path(worm_out))
+
+        verdict = FullStackReviewHarness(archive=archive, shadow_mode=shadow_mode).review(
+            root,
+            changed_files=changed_files,
+            migration_meta=migration_meta,
+            bundle_stats=bundle_stats,
+        )
+        fullstack_verdict = verdict.verdict
+        fullstack_completeness = verdict.review_completeness
+        fullstack_finding_count = len(verdict.findings)
+        if verdict.findings:
+            highest = min(
+                (highest, min(
+                    (priority_from_cvss(item.base_cvss) for item in verdict.findings),
+                    key=lambda level: PRIORITY_RANK.get(level, 99),
+                )),
+                key=lambda level: PRIORITY_RANK.get(level, 99),
+            )
+        # 审查不完整等同于失败：绝不允许“某域崩了但整体 PASS”。
+        if threshold != "none" and (
+            verdict.blocking or verdict.review_completeness == REVIEW_INCOMPLETE
+        ):
+            blocked = True
+        fullstack_summary = {
+            "verdict": fullstack_verdict,
+            "review_completeness": fullstack_completeness,
+            "blocking": verdict.blocking,
+            "finding_count": fullstack_finding_count,
+            "failed_domains": list(verdict.failed_domains),
+            "activated_domains": list(verdict.metadata.get("activated_domains") or ()),
+            "ignored_files": len(verdict.metadata.get("ignored_files") or ()),
+            "trojan_files": len(verdict.metadata.get("trojan_files") or ()),
+        }
+
+    shadow_would_block: bool | None = None
+    if shadow_mode:
+        # V8-05B：完整跑审并落基线，但绝不阻断流水线、绝不发对外评论。
+        shadow_would_block = blocked
+        blocked = False
+    # SEC-03：扫描被 max_files 截断时，"无发现"不等于"无漏洞"。
+    # 默认只披露（coverage_incomplete + warning），显式开启时与 P0 等同阻断。
+    coverage_incomplete = bool(getattr(result.inventory, "truncated", False))
+    if coverage_incomplete and fail_on_incomplete_coverage and not shadow_mode:
+        blocked = True
     exit_code = EXIT_BLOCKED if blocked else EXIT_PASS
-    verdict = "BLOCKED" if blocked else "PASS"
+    if coverage_incomplete and blocked and not shadow_mode and not effective_findings:
+        verdict = "INCOMPLETE_COVERAGE"
+    else:
+        verdict = (
+            "SHADOW_MODE_OBSERVED" if shadow_mode else ("BLOCKED" if blocked else "PASS")
+        )
 
     # -- 产物 --------------------------------------------------------------
     sarif_path = str(sarif_out) if sarif_out else ""
@@ -495,6 +614,8 @@ def run_gate(
                 "baselineFilteredCount": baseline_filtered_count,
                 "newFindingCount": len(effective_findings),
                 "sandboxFailures": sandbox_failures,
+                "fullstackVerdict": fullstack_verdict,
+                "reviewCompleteness": fullstack_completeness,
             },
         )
         serialized = json.dumps(payload, ensure_ascii=False, indent=2)
@@ -524,6 +645,7 @@ def run_gate(
             sandbox_failures=sandbox_failures,
             warnings=list(result.warnings) + mask_warnings,
             run_agents=run_agents,
+            fullstack_summary=fullstack_summary or None,
         )
         _assert_no_plaintext(text, result.findings)
         target = Path(markdown_summary)
@@ -541,6 +663,14 @@ def run_gate(
         "filtered": baseline_filtered_count,
         "new_findings": len(effective_findings),
     }
+    if shadow_mode:
+        scan_summary["shadow"] = {
+            "mode": "SHADOW_MODE_OBSERVED",
+            "would_block": shadow_would_block,
+            "would_block_findings": len(effective_findings),
+        }
+    if effective_fullstack:
+        scan_summary["fullstack"] = fullstack_summary
     return GateOutcome(
         exit_code=exit_code,
         verdict=verdict,
@@ -555,10 +685,17 @@ def run_gate(
         sandbox_failures=tuple(sandbox_failures),
         warnings=tuple(result.warnings) + tuple(mask_warnings),
         skipped_files=tuple(result.inventory.skipped_files),
+        coverage_incomplete=coverage_incomplete,
         masked_evidence_count=len(masked),
         baseline_filtered_count=baseline_filtered_count,
         new_finding_count=len(effective_findings),
         scan=scan_summary,
+        shadow_mode=shadow_mode,
+        shadow_would_block=shadow_would_block,
+        shadow_findings_count=len(effective_findings) if shadow_mode else 0,
+        fullstack_verdict=fullstack_verdict,
+        fullstack_completeness=fullstack_completeness,
+        fullstack_finding_count=fullstack_finding_count,
     )
 
 
@@ -602,6 +739,41 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="启用 SecOpsOrchestrator 多 Agent 修复与 Critic 自愈（默认关闭以保证 CI 确定性）",
     )
+    parser.add_argument(
+        "--shadow-mode",
+        action="store_true",
+        help="V8-05B：完整跑审并落校准基线，但不阻断流水线、不发表 PR 评论",
+    )
+    parser.add_argument(
+        "--fullstack",
+        dest="fullstack",
+        action="store_true",
+        default=None,
+        help="V8.1：启用全栈五域审查 Harness（默认随 --shadow-mode 自动启用）",
+    )
+    parser.add_argument(
+        "--no-fullstack",
+        dest="fullstack",
+        action="store_false",
+        help="V8.1：仅跑旧资产门禁（用于对照/回滚）",
+    )
+    parser.add_argument(
+        "--migration-meta",
+        default=None,
+        help="V8-02C：迁移五件套证据 JSON 路径（PR 元数据）",
+    )
+    parser.add_argument("--bundle-base", default=None, help="V8-03C：基线前端构建 stats JSON")
+    parser.add_argument("--bundle-head", default=None, help="V8-03C：本次前端构建 stats JSON")
+    parser.add_argument(
+        "--worm-out",
+        default=None,
+        help="V8-06B：把范围路由/门禁/裁决写入本地不可篡改审计链（JSONL）",
+    )
+    parser.add_argument(
+        "--fail-on-incomplete-coverage",
+        action="store_true",
+        help="SEC-03：扫描被 max_files 截断时按阻断处理（默认只披露 coverage_incomplete）",
+    )
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果摘要")
     return parser
 
@@ -626,6 +798,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_sandbox_tests=args.run_sandbox_tests,
             test_cmd=args.test_cmd,
             run_agents=args.run_agents,
+            shadow_mode=args.shadow_mode,
+            fullstack=args.fullstack,
+            migration_meta=Path(args.migration_meta) if args.migration_meta else None,
+            bundle_base=Path(args.bundle_base) if args.bundle_base else None,
+            bundle_head=Path(args.bundle_head) if args.bundle_head else None,
+            worm_out=Path(args.worm_out) if args.worm_out else None,
+            fail_on_incomplete_coverage=bool(args.fail_on_incomplete_coverage),
         )
     except (GateArgumentError, GatePrivacyError) as exc:
         sys.stderr.write(f"aegisforge-gate: {exc}\n")
@@ -640,7 +819,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         sys.stdout.write(
             f"aegisforge-gate: {outcome.verdict} findings={outcome.finding_count} "
-            f"highest={outcome.highest_priority} fail_on={outcome.fail_on}\n"
+            f"highest={outcome.highest_priority} fail_on={outcome.fail_on}"
+            + (
+                f" fullstack={outcome.fullstack_verdict}/"
+                f"{outcome.fullstack_completeness} fs_findings={outcome.fullstack_finding_count}"
+                if outcome.fullstack_verdict
+                else ""
+            )
+            + "\n"
         )
         if outcome.sarif_path:
             sys.stdout.write(f"  SARIF     : {outcome.sarif_path}\n")

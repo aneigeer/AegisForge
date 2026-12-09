@@ -206,6 +206,56 @@ class ProbeBudget:
         }
 
 
+#: V8-02A：跨语言/跨域统一标准编号与修复指引。
+#: ``category -> (cwe_ids, owasp_category, remediation_hint)``；只描述能力，
+#: 检测规则仍由各域插件/review 子域持有，避免规则重复。
+RULE_STANDARDS: dict[str, tuple[tuple[str, ...], str, str]] = {
+    "SQL_INJECTION": (("CWE-89",), "A03:2021 Injection", "改用参数化查询/预编译语句，禁止把外部输入拼入 SQL 文本"),
+    "COMMAND_INJECTION": (("CWE-78",), "A03:2021 Injection", "改用参数数组调用 subprocess，禁用 shell=True 与命令字符串拼接"),
+    "PATH_TRAVERSAL": (("CWE-22",), "A01:2021 Broken Access Control", "按白名单校验路径并 canonicalize 后限定根目录，拒绝 ../ 逃逸"),
+    "SSTI": (("CWE-1336",), "A03:2021 Injection", "使用固定模板 + 数据绑定，禁止把外部输入作为模板源码渲染"),
+    "UNSAFE_DESERIALIZATION": (("CWE-502",), "A08:2021 Software and Data Integrity Failures", "改用 JSON/safe_load 与显式 schema 校验，禁止反序列化不可信对象"),
+    "SSRF_SINK": (("CWE-918",), "A10:2021 SSRF", "对出站目标做域名/IP 白名单与重定向校验，禁止直接使用请求参数作为 URL"),
+    "HARDCODED_SECRET": (("CWE-798",), "A07:2021 Identification and Authentication Failures", "立即轮换凭据并改从密钥管理服务/环境变量读取，仓库中只留占位符"),
+    "IDOR": (("CWE-639",), "A01:2021 Broken Access Control", "在查询与写入前强制对象级属主/租户校验，不信任请求主键"),
+    "AUTH_BYPASS": (("CWE-287", "CWE-862"), "A07:2021 Identification and Authentication Failures", "为敏感路由补齐认证与授权上下文（装饰器/依赖注入）"),
+    "STATE_MACHINE_BYPASS": (("CWE-841",), "A04:2021 Insecure Design", "用白名单状态机校验迁移，禁止请求参数直接驱动状态字段"),
+    "CONCURRENCY_RACE": (("CWE-362",), "A04:2021 Insecure Design", "改为事务内 FOR UPDATE / 原子 CAS，并对共享状态加锁"),
+    "ASYNC_BLOCKING_IO": (("CWE-833",), "A04:2021 Insecure Design", "将同步阻塞调用移入 asyncio.to_thread/run_in_executor 或改用异步客户端"),
+    "UNAWAITED_COROUTINE": (("CWE-252",), "A04:2021 Insecure Design", "对协程调用显式 await，或交给 create_task/gather 并保留句柄"),
+    "RESOURCE_LEAK": (("CWE-772", "CWE-404"), "A04:2021 Insecure Design", "改用 with/async with 管理资源，或在所有路径显式 close/release"),
+    "SCA_VULN": (("CWE-1104",), "A06:2021 Vulnerable and Outdated Components", "升级到公告修复版本并刷新锁文件，必要时启用运行时虚拟补丁"),
+    "N_PLUS_ONE": (("CWE-1049",), "A04:2021 Insecure Design", "改为批量查询/join/prefetch，避免循环内逐条 I/O"),
+    "SCHEMA_STATIC": (("CWE-89", "CWE-200"), "A05:2021 Security Misconfiguration", "按迁移五件套复核动态 SQL、弱哈希、PII 脱敏与锁超时"),
+    "CIS_BASELINE": (("CWE-16",), "A05:2021 Security Misconfiguration", "对齐 CIS 基线并收紧配置项"),
+    "PRIVILEGE_TOPOLOGY": (("CWE-250",), "A01:2021 Broken Access Control", "按最小权限收回过度授权并复核角色拓扑"),
+    "DB_MIG_GATE": (("CWE-284",), "A05:2021 Security Misconfiguration", "补齐迁移计划、回滚路径、验证证据、Owner 审批与部署控制后重提"),
+    "XSS": (("CWE-79",), "A03:2021 Injection", "输出编码/DOMPurify 净化后才写入 DOM，避免 dangerouslySetInnerHTML 与 innerHTML"),
+    "DESERIALIZATION": (("CWE-502",), "A08:2021 Software and Data Integrity Failures", "禁用 eval/new Function，改用受限解析器与显式 schema"),
+    "SYNTAX_INCOMPLETE": (("CWE-1078",), "A04:2021 Insecure Design", "源码片段语法不完整，补齐后再做确定性分析"),
+    # V8-03：前端运行时 / 可访问性 / 类型安全 / 跨端契约。
+    "FE_HOOK_CLEANUP": (("CWE-404",), "A04:2021 Insecure Design", "useEffect 创建的订阅/定时器必须在 cleanup 函数中显式释放"),
+    "FE_HOOK_NAMING": (("CWE-670",), "A04:2021 Insecure Design", "调用 Hook 的函数必须以 use 开头，避免突破 Hook 规则检查"),
+    "FE_HOOK_CONDITIONAL": (("CWE-670",), "A04:2021 Insecure Design", "Hook 调用必须在组件顶层，禁止放入条件/循环分支"),
+    "FE_HOOK_KEY": (("CWE-843",), "A04:2021 Insecure Design", "列表 key 必须使用稳定业务 id，禁止用数组下标"),
+    "FE_VUE_REACTIVITY": (("CWE-670",), "A04:2021 Insecure Design", "reactive/props 解构需 toRefs/toRef 保持响应性"),
+    "FE_VUE_CLEANUP": (("CWE-404",), "A04:2021 Insecure Design", "onMounted/watch 注册的定时器/监听器须在 onUnmounted/onScopeDispose 清理"),
+    "FE_A11Y": (("CWE-1021",), "A05:2021 Security Misconfiguration", "补齐语义标签、键盘导航、可访问名称并消除 ARIA 冲突/焦点陷阱"),
+    "FE_A11Y_INFO": (("CWE-1021",), "A05:2021 Security Misconfiguration", "展示层可访问性提示（装饰图 alt、标题层级）"),
+    "FE_TS_SAFETY": (("CWE-20",), "A04:2021 Insecure Design", "为 API 响应定义 schema 校验，避免 any 与 as unknown as 双重断言绕过类型系统"),
+    "BUNDLE_BLOAT": (("CWE-1049",), "A04:2021 Insecure Design", "按 chunk 增量定位膨胀来源，改按需导入/拆包后重跑构建对比"),
+    "CONTRACT_DRIFT": (("CWE-20",), "A04:2021 Insecure Design", "同步后端 OpenAPI/GraphQL 契约与前端请求路径、方法、必填字段与类型定义"),
+}
+
+
+def standard_metadata(category: str) -> tuple[tuple[str, ...], str, str]:
+    """返回 ``(cwe_ids, owasp_category, remediation_hint)``（未知类别给保守提示）。"""
+    return RULE_STANDARDS.get(
+        str(category),
+        ((), "", "按安全编码规范复核该发现的触发条件与修复路径"),
+    )
+
+
 @dataclass(frozen=True)
 class ProbeFinding:
     """领域探测发现项（脱敏前的原始证据仅存在于控制面内存）。"""
@@ -222,6 +272,10 @@ class ProbeFinding:
     location: str = ""
     tags: tuple[str, ...] = ()
     suppressed_as_noise: bool = False
+    #: V8-02A：向后兼容的可选标准化字段（旧调用方零改动）。
+    cwe_ids: tuple[str, ...] = ()
+    owasp_category: str = ""
+    remediation_hint: str = ""
 
     def public_view(self) -> dict[str, Any]:
         return {
@@ -236,6 +290,9 @@ class ProbeFinding:
             "location": self.location,
             "tags": list(self.tags),
             "suppressed_as_noise": self.suppressed_as_noise,
+            "cwe_ids": list(self.cwe_ids),
+            "owasp_category": self.owasp_category,
+            "remediation_hint": self.remediation_hint,
         }
 
 
@@ -566,10 +623,12 @@ __all__ = [
     "ROLLBACK_KIND_PATCH",
     "ROLLBACK_KIND_PLAYBOOK",
     "ROLLBACK_KIND_SQL",
+    "RULE_STANDARDS",
     "RemediationProposal",
     "RollbackPlan",
     "TargetAsset",
     "assert_plugin_complete",
+    "standard_metadata",
     "proposal_from_dict",
     "scoring_record",
 ]

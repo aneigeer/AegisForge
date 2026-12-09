@@ -16,13 +16,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any
+from typing import Any, Callable
 
 from core.errors import (
     ConfigError,
     ModelCallFailedError,
     ModelTimeoutError,
     ModelUnavailableError,
+)
+from core.models.circuit_breaker import (
+    CircuitConfig,
+    TierCircuitBreaker,
+    classify_model_error,
 )
 from core.models.contracts import (
     ModelAdapterProtocol,
@@ -91,6 +96,21 @@ class ModelRoleRouter:
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         return self.adapter_for(request.role).complete(request)
+
+    # ---- 资源释放 --------------------------------------------------------
+    def close(self) -> None:
+        """关闭所有下游适配器（SEC-04：默认适配器与各角色适配器去重后逐一关闭）。"""
+        seen: set[int] = set()
+        for adapter in [self._default, *self._role_adapters.values()]:
+            if id(adapter) in seen:
+                continue
+            seen.add(id(adapter))
+            close = getattr(adapter, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - 单个适配器关闭失败不影响其它
+                    continue
 
     # ---- 路由视图 --------------------------------------------------------
     def adapter_for(self, role: ModelRole | str) -> ModelAdapterProtocol:
@@ -223,6 +243,8 @@ class ComplexityAwareModelRouter(ModelRoleRouter):
             ComplexityTier | str, ModelAdapterProtocol | Sequence[ModelAdapterProtocol]
         ]
         | None = None,
+        circuit_config: CircuitConfig | None = None,
+        circuit_transition_hook: Callable[[ComplexityTier, str, str], None] | None = None,
     ) -> None:
         super().__init__(default, role_adapters=role_adapters)
         self._tier_adapters: dict[ComplexityTier, ModelAdapterProtocol] = {}
@@ -237,6 +259,18 @@ class ComplexityAwareModelRouter(ModelRoleRouter):
                 else [fallbacks]
             )
             self._fallback_adapters[coerce_tier(raw_tier)] = list(adapters)
+        # V8-04C：每个复杂度层级独立三态熔断；转换钩子可供审计落点订阅。
+        self._breakers: dict[ComplexityTier, TierCircuitBreaker] = {
+            tier: TierCircuitBreaker(
+                circuit_config,
+                on_transition=(
+                    (lambda previous, current, tier=tier: circuit_transition_hook(tier, previous, current))
+                    if circuit_transition_hook is not None
+                    else None
+                ),
+            )
+            for tier in ComplexityTier
+        }
         self._ledger = TokenCostLedger(
             pricing_per_1k={
                 coerce_tier(tier): (float(price[0]), float(price[1]))
@@ -247,6 +281,13 @@ class ComplexityAwareModelRouter(ModelRoleRouter):
     @property
     def ledger(self) -> TokenCostLedger:
         return self._ledger
+
+    @property
+    def breakers(self) -> dict[ComplexityTier, TierCircuitBreaker]:
+        return dict(self._breakers)
+
+    def breaker_for(self, tier: ComplexityTier | str) -> TierCircuitBreaker:
+        return self._breakers[coerce_tier(tier)]
 
     def decide(
         self,
@@ -305,16 +346,34 @@ class ComplexityAwareModelRouter(ModelRoleRouter):
         - 无论主/备用，均把**实际执行模型**的用量记入 ``TokenCostLedger``。
         """
         decision = self.decide(request.role, complexity, remaining_tokens=remaining_tokens)
-        try:
-            response = decision.adapter.complete(request)
-        except _FAILOVER_ERRORS as primary_error:
-            response, adapter = self._failover_complete(request, decision.tier, primary_error)
+        breaker = self._breakers[decision.tier]
+        failover_reason = ""
+        if not breaker.allow():
+            # OPEN：不再等主模型超时，直接短路到同层备用适配器。
+            # V8.1：此路径**不得** record_success——否则一次备用成功就把 OPEN 立刻
+            # 复位成 CLOSED，熔断形同虚设（每次都仍先等主模型超时）。
+            failover_reason = "CIRCUIT_OPEN_FAILOVER"
+            response, adapter = self._failover_complete(request, decision.tier, None)
+        else:
+            try:
+                response = decision.adapter.complete(request)
+            except _FAILOVER_ERRORS as primary_error:
+                if classify_model_error(primary_error) == "non_retryable":
+                    # 401/403/上下文溢出/中止绝不回退，也不计入熔断失败。
+                    raise
+                breaker.record_failure(primary_error)
+                response, adapter = self._failover_complete(request, decision.tier, primary_error)
+                failover_reason = "PROVIDER_FAILOVER"
+            else:
+                # 只有主模型自身成功才允许清除失败计数 / HALF_OPEN 转 CLOSED。
+                breaker.record_success()
+        if failover_reason:
             decision = replace(
                 decision,
                 adapter=adapter,
                 model_name=str(getattr(adapter, "model_name", "unknown")),
                 degraded=True,
-                reason="PROVIDER_FAILOVER",
+                reason=failover_reason,
             )
         self._ledger.record(decision.tier, response.usage)
         return response, decision
@@ -323,14 +382,19 @@ class ComplexityAwareModelRouter(ModelRoleRouter):
         self,
         request: ModelRequest,
         tier: ComplexityTier,
-        primary_error: Exception,
+        primary_error: Exception | None,
     ) -> tuple[ModelResponse, ModelAdapterProtocol]:
-        """遍历该层备用适配器；成功返回响应与命中的适配器，全部失败则抛最后一个错误。"""
-        last_error: Exception = primary_error
+        """遍历该层备用适配器；不可重试错误立即上报，其余才继续尝试。"""
+        last_error: Exception = primary_error or ModelUnavailableError(
+            "模型层级熔断打开且无可用备用适配器",
+            details={"tier": tier.value, "reason": "CIRCUIT_OPEN_NO_FALLBACK"},
+        )
         for candidate in self._fallback_adapters.get(tier, ()):
             try:
                 response = candidate.complete(request)
             except _FAILOVER_ERRORS as exc:
+                if classify_model_error(exc) == "non_retryable":
+                    raise
                 last_error = exc
                 continue
             return response, candidate

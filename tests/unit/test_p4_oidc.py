@@ -186,3 +186,25 @@ def test_verify_jwt_returns_claims_for_good_token() -> None:
         audience=AUDIENCE,
     )
     assert claims["sub"] == "oidc|alice"
+
+
+def test_unknown_kid_is_negatively_cached_and_throttled() -> None:
+    """M-7：未知 kid 不应每次请求都触发远端 JWKS 拉取。"""
+    calls = {"n": 0}
+
+    def _fetcher(_uri: str) -> dict[str, Any]:
+        calls["n"] += 1
+        return _jwks()
+
+    cache = JwksCache(fetcher=_fetcher, ttl_s=300, negative_ttl_s=30, min_refresh_s=5)
+    now = 1_000.0
+    with pytest.raises(AuthInvalidError):
+        cache.key_for(JWKS_URI, "missing-kid", now=now)
+    assert calls["n"] == 1
+    with pytest.raises(AuthInvalidError):
+        cache.key_for(JWKS_URI, "missing-kid", now=now + 1)
+    assert calls["n"] == 1
+    # 负缓存过期后允许再次刷新；节流窗口已过。
+    with pytest.raises(AuthInvalidError):
+        cache.key_for(JWKS_URI, "missing-kid", now=now + 31)
+    assert calls["n"] == 2

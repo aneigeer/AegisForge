@@ -613,8 +613,126 @@ def build_cyclonedx_sbom(
     return payload
 
 
+# --------------------------------------------------------------------------- #
+# V8-02D：跨文件调用图与变更影响半径
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class ImpactRadius:
+    """一个变更符号的影响半径（上游调用方 / 可达入口 / 关联契约）。"""
+
+    changed_symbol: str
+    path: str
+    callers: tuple[str, ...] = ()
+    entry_points: tuple[str, ...] = ()
+    contracts: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "changed_symbol": self.changed_symbol,
+            "path": self.path,
+            "callers": list(self.callers),
+            "entry_points": list(self.entry_points),
+            "contracts": list(self.contracts),
+        }
+
+
+def _iter_functions(tree: ast.Module) -> Iterable[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """CallGraphBuilder 本地函数遍历器（不依赖 appsec.analyzer 私有实现）。"""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+
+
+class CallGraphBuilder:
+    """纯标准库跨文件 函数定义 -> 调用点 -> 路由/契约 反向索引。"""
+
+    def __init__(self, sources: Mapping[str, str]) -> None:
+        self._sources = dict(sources)
+        self._definitions: dict[str, list[str]] = {}
+        self._calls: dict[str, set[str]] = {}
+        self._routes: set[str] = set()
+        self._contract_refs: dict[str, set[str]] = {}
+        self._build()
+
+    def _build(self) -> None:
+        for path, source in sorted(self._sources.items()):
+            if path.endswith((".graphql", ".gql", ".proto", ".json", ".yaml", ".yml")):
+                for symbol in re.findall(r"\b[A-Z][A-Za-z0-9_]{3,}\b", source):
+                    self._contract_refs.setdefault(symbol, set()).add(path)
+                continue
+            if path.endswith(".py"):
+                self._build_python(path, source)
+            else:
+                self._build_lexical(path, source)
+            for entry in _extract_entry_points(path, source):
+                self._routes.add(entry.detail or entry.name)
+
+    def _build_python(self, path: str, source: str) -> None:
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            return
+        for function in _iter_functions(tree):
+            self._definitions.setdefault(function.name, []).append(path)
+            name = function.name
+            calls = self._calls.setdefault(name, set())
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call):
+                    calls.add(_decorator_name(node.func))
+        for entry in _extract_entry_points(path, source):
+            if entry.detail:
+                self._routes.add(entry.detail.split(".")[-1])
+
+    def _build_lexical(self, path: str, source: str) -> None:
+        for match in re.finditer(r"(?:function|def)\s+([A-Za-z_]\w*)\s*\(", source):
+            name = match.group(1)
+            self._definitions.setdefault(name, []).append(path)
+            self._calls.setdefault(name, set())
+        for caller in list(self._calls):
+            tail = source[max(0, source.find(caller) - 400): source.find(caller) + 1200]
+            self._calls[caller].update(re.findall(r"\b([A-Za-z_]\w*)\s*\(", tail or ""))
+
+    def impact_radius(self, changed_paths: Sequence[str]) -> tuple[ImpactRadius, ...]:
+        symbols: dict[str, str] = {}
+        for path in changed_paths:
+            for symbol, paths in self._definitions.items():
+                if path in paths:
+                    symbols.setdefault(symbol, path)
+        results: list[ImpactRadius] = []
+        for symbol, path in sorted(symbols.items()):
+            callers: set[str] = set()
+            frontier = {symbol}
+            for _ in range(3):
+                nxt: set[str] = set()
+                for caller, called in self._calls.items():
+                    if called & frontier and caller not in callers:
+                        callers.add(caller)
+                        nxt.add(caller)
+                frontier = nxt
+                if not frontier:
+                    break
+            entry_points = tuple(
+                sorted(name for name in callers | {symbol} if name in self._routes)
+            )
+            contracts = tuple(
+                sorted({p for name in callers | {symbol} for p in self._contract_refs.get(name, set())})
+            )
+            results.append(
+                ImpactRadius(
+                    changed_symbol=symbol,
+                    path=path,
+                    callers=tuple(sorted(callers)),
+                    entry_points=entry_points,
+                    contracts=contracts,
+                )
+            )
+        return tuple(results)
+
+
 __all__ = [
+    "CallGraphBuilder",
     "EntryPoint",
+    "ImpactRadius",
     "ThreatModelManifest",
     "build_cyclonedx_sbom",
     "build_threat_model",

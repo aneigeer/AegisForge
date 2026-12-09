@@ -49,6 +49,11 @@ class KpiRecord:
     #: Token 字段是否真实测量过；控制库聚合没有 Token 列时必须标 False，
     #: 避免把"缺字段"当成 0 Token 写成假指标。
     tokens_measured: bool = True
+    #: V8-05A：代码域与开发者反馈（旧构造方零改动）。
+    domain: str = ""
+    action_outcome: str = ""  # accepted | dismissed | false_positive | ""
+    #: 是否来自"干净 PR"（该 PR 合入前无已知遗留缺陷）；无样本时不伪造指标。
+    clean_pr: bool = False
 
     @classmethod
     def from_mapping(cls, row: Mapping[str, Any]) -> "KpiRecord":
@@ -71,6 +76,9 @@ class KpiRecord:
                 if row.get("reintroduced") is not None
                 else None
             ),
+            domain=str(row.get("domain") or ""),
+            action_outcome=str(row.get("action_outcome") or ""),
+            clean_pr=bool(row.get("clean_pr", False)),
         )
 
 
@@ -145,7 +153,42 @@ class KpiCalculator:
             return None
         return round(sum(totals) / len(totals), 2)
 
-    def snapshot(self) -> dict[str, Any]:
+    # -- V8-05A：分域质量指标 -----------------------------------------
+    def acceptance_rate(self) -> float | None:
+        """开发者采纳率 = accepted / (accepted + dismissed + false_positive)。"""
+        actionable = [
+            record
+            for record in self._records
+            if record.action_outcome in {"accepted", "dismissed", "false_positive"}
+        ]
+        if not actionable:
+            return None
+        accepted = sum(1 for record in actionable if record.action_outcome == "accepted")
+        return round(accepted / len(actionable), 4)
+
+    def clean_pr_false_positive_rate(self) -> float | None:
+        """干净 PR 上的误报率；没有干净 PR 样本时诚实返回 None。"""
+        clean = [record for record in self._records if record.clean_pr]
+        if not clean:
+            return None
+        false_positives = sum(
+            1
+            for record in clean
+            if record.false_positive or record.action_outcome == "false_positive"
+        )
+        return round(false_positives / len(clean), 4)
+
+    def by_domain_snapshot(self) -> dict[str, dict[str, Any]]:
+        """按 backend/frontend/contract/iac/db_migration 独立汇总，互不摊平。"""
+        domains = sorted({record.domain for record in self._records if record.domain})
+        return {
+            domain: KpiCalculator(
+                [record for record in self._records if record.domain == domain]
+            ).snapshot(include_by_domain=False)
+            for domain in domains
+        }
+
+    def snapshot(self, *, include_by_domain: bool = True) -> dict[str, Any]:
         return {
             "sample_count": len(self._records),
             "mttr_seconds": self.mttr_seconds(),
@@ -153,6 +196,9 @@ class KpiCalculator:
             "reintroduction_rate": self.reintroduction_rate(),
             "average_scan_cost": self.average_scan_cost(),
             "average_total_tokens": self.average_total_tokens(),
+            "acceptance_rate": self.acceptance_rate(),
+            "clean_pr_false_positive_rate": self.clean_pr_false_positive_rate(),
+            "by_domain": self.by_domain_snapshot() if include_by_domain else {},
         }
 
 

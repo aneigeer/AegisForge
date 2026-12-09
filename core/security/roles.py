@@ -48,6 +48,13 @@ class Permission(str, Enum):
     # P5-T1：评测中台（记录实测运行、对比候选、上线前判定）
     EVAL_READ = "eval:read"
     EVAL_MANAGE = "eval:manage"
+    # P0 蜂群：不新增角色，只把蜂群动作映射到既有六个角色。
+    SWARM_READ = "swarm:read"
+    SWARM_RUN = "swarm:run"
+    SWARM_CONTROL = "swarm:control"
+    SWARM_APPROVE = "swarm:approve"
+    SWARM_ADMIN = "swarm:admin"
+    SWARM_LEASE = "swarm:lease"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
@@ -59,6 +66,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.ENVIRONMENT_READ,
             Permission.KNOWLEDGE_READ,
             Permission.EVAL_READ,
+            Permission.SWARM_READ,
         }
     ),
     Role.OPERATOR: frozenset(
@@ -74,6 +82,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.ADAPTER_INVOKE,
             Permission.APPROVAL_CREATE,
             Permission.ENVIRONMENT_READ,
+            Permission.SWARM_READ,
+            Permission.SWARM_RUN,
+            Permission.SWARM_CONTROL,
         }
     ),
     Role.APPROVER: frozenset(
@@ -85,6 +96,8 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.APPROVAL_DECIDE,
             Permission.ENVIRONMENT_READ,
             Permission.KNOWLEDGE_READ,
+            Permission.SWARM_READ,
+            Permission.SWARM_APPROVE,
         }
     ),
     Role.ADMINISTRATOR: frozenset(
@@ -110,6 +123,10 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.KNOWLEDGE_MANAGE,
             Permission.EVAL_READ,
             Permission.EVAL_MANAGE,
+            Permission.SWARM_READ,
+            Permission.SWARM_RUN,
+            Permission.SWARM_CONTROL,
+            Permission.SWARM_ADMIN,
         }
     ),
     Role.SERVICE_WORKER: frozenset(
@@ -117,6 +134,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.TASK_READ,
             Permission.WORKER_LEASE,
             Permission.GATEWAY_EXECUTE,
+            Permission.SWARM_LEASE,
         }
     ),
     Role.AUDITOR: frozenset(
@@ -127,6 +145,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
             Permission.AUDIT_READ,
             Permission.ENVIRONMENT_READ,
             Permission.KNOWLEDGE_READ,
+            Permission.SWARM_READ,
         }
     ),
 }

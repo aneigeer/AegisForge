@@ -92,11 +92,33 @@ class ModelGateway:
         # W09 闸门④（`docs/w09/02-design.md:256`）：**恒开**，未注入时默认构造
         # （引擎无状态、不持 DSN）。没有 enabled/配置项，不提供"跳过脱敏"路径。
         self._redaction = redaction_gate or RedactionGate(DataRedactionEngine())
+        #: SEC-04：close() 幂等标志。
+        self._closed = False
 
     # ---- properties ------------------------------------------------------
     @property
     def adapter(self) -> ModelAdapterProtocol:
         return self._adapter
+
+    def close(self) -> None:
+        """释放适配器传输资源与网关线程池（SEC-04：幂等，可重复调用）。
+
+        按请求构造网关时（``resolve_tenant_gateway`` / ``build_gateway_from_provider``）
+        必须由调用方在 finally 中关闭，否则 httpx 连接池与 fd 会持续累积。
+        """
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._adapter, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - 关闭失败不得影响调用方主流程
+                pass
+        try:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001 - 解释器退出阶段可能已关闭
+            pass
 
     @property
     def usage(self) -> ModelUsage:

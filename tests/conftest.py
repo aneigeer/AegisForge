@@ -82,9 +82,16 @@ def control_client(settings: Settings) -> MysqlClient:
 
 @pytest.fixture(scope="session")
 def admin_client(settings: Settings) -> MysqlClient:
+    """测试清理用高权限连接。
+
+    SEC-09（审计修复）：本机 `DG_ADMIN_DSN` 凭据不通或权限不足时**跳过**而不是
+    报 ERROR——否则契约正确的用例会因为"本机没配好 root"被误判为失败。CI 使用
+    真实 root 提供服务，不会跳过。所需权限：对 `dg_system`（tasks/task_events/
+    task_steps/tool_calls/evidence/... ）与 `dg_lab` 具备 DELETE/INSERT。
+    """
     if settings.admin_dsn is None:
         pytest.skip("未配置 DG_ADMIN_DSN，无法执行测试清理")
-    return MysqlClient(
+    client = MysqlClient(
         settings.admin_dsn,
         database_id="dg_admin",
         read_only=False,
@@ -92,6 +99,22 @@ def admin_client(settings: Settings) -> MysqlClient:
         statement_timeout_ms=settings.statement_timeout_ms,
         max_result_rows=settings.max_result_rows,
     )
+    from core.errors import DatabaseAuthError, DatabaseUnavailableError
+
+    try:
+        grants = client.fetch_all("SHOW GRANTS", ())
+    except DatabaseAuthError:
+        pytest.skip("DG_ADMIN_DSN 认证失败（账号/口令与本机实例不匹配），跳过需清理权限的集成用例")
+    except DatabaseUnavailableError:
+        pytest.skip("DG_ADMIN_DSN 目标实例不可达，跳过需清理权限的集成用例")
+    text = " ".join(str(row.get("Grants") or "") for row in grants).upper()
+    has_delete = "ALL PRIVILEGES" in text or "DELETE" in text
+    if not has_delete:
+        pytest.skip(
+            "DG_ADMIN_DSN 账号缺少测试清理所需的 DELETE 权限"
+            "（需覆盖 dg_system 与 dg_lab），跳过相关集成用例"
+        )
+    return client
 
 
 @pytest.fixture(scope="session")

@@ -73,14 +73,23 @@ EXCLUDED_DIRS: frozenset[str] = frozenset(
     }
 )
 
-#: 被视为"后端源码"的扩展名（首期重点保证 ``.py`` 与通用文本规则命中）。
-CODE_EXTENSIONS: frozenset[str] = frozenset({".py", ".js", ".ts", ".go", ".java"})
+#: 被视为源码的扩展名。V8-01 补齐前端 / 契约 / IaC / 迁移文件，供独立
+#: ``core.review`` 域路由消费；检测规则仍全部留在插件与 review 子域内。
+CODE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".py", ".js", ".jsx", ".ts", ".tsx", ".vue", ".css", ".scss",
+        ".go", ".java", ".sql", ".graphql", ".gql", ".proto", ".tf",
+    }
+)
 #: K8s 清单可能出现的 YAML 扩展名。
 YAML_EXTENSIONS: frozenset[str] = frozenset({".yaml", ".yml"})
 #: 依赖清单文件名（``requirements*.txt`` 另行按通配匹配）。
 DEPENDENCY_FILES: frozenset[str] = frozenset({"pyproject.toml", "package.json"})
 
-DEFAULT_MAX_FILES = 500
+# SEC-03：上限必须显著高于真实仓库文件数，否则"扫描被截断"会被误读成"扫描通过"。
+# 500 曾导致本仓库（约 950 个候选文件）的 apps/api/**、adapters/** 全部落进
+# skipped_files 而门禁仍判 PASS。默认提高并配合 ``truncated`` 显式披露。
+DEFAULT_MAX_FILES = 4000
 DEFAULT_MAX_FILE_BYTES = 524_288  # 512 KiB
 #: 目录遍历时忽略的单文件（版本控制与锁文件不属于代码审计输入）。
 _IGNORED_FILENAMES: frozenset[str] = frozenset({".DS_Store", "Thumbs.db"})
@@ -133,6 +142,9 @@ class RepoScanConfig:
     #: V7.0.1 HOTFIX-02：默认不把测试代码送入 AppSecProbe（测试夹具假密码/规则样例
     #: 会刷爆 P0 告警）；威胁模型仍完整统计 test_files。显式 True 恢复全量扫描。
     include_tests: bool = False
+    #: V8-01：开启后先运行全栈范围路由（.aegisignore / Bidi / 生成文件过滤 /
+    #: 迁移豁免），仅把安全视图送入后续插件。默认 False 保证 V7 契约零变化。
+    enforce_review_scope: bool = False
 
     def resolved_root(self) -> Path:
         root = Path(self.repo_root).expanduser()
@@ -152,10 +164,17 @@ class RepoInventory:
     dockerfiles: dict[str, str] = field(default_factory=dict)
     skipped_files: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: SEC-03：候选文件数超过 ``max_files`` 时为 True——此时"无发现"不代表
+    #: "无漏洞"，调用方必须披露覆盖率不完整，不得据此宣称通过。
+    truncated: bool = False
+    #: V8-01：可选的范围路由判定；未开启审查范围时保持 None（向后兼容）。
+    scope_decision: Any | None = None
+    #: V8-01：全栈域文件与 Bidi 剥离后的安全视图（只包含相对路径与安全正文）。
+    fullstack_inventory: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
         """瘦视图：只含计数与相对路径，不含源码内容。"""
-        return {
+        result: dict[str, Any] = {
             "asset_id": self.asset_id,
             "source_count": len(self.sources),
             "dependency_count": len(self.dependencies),
@@ -163,7 +182,16 @@ class RepoInventory:
             "dockerfile_count": len(self.dockerfiles),
             "skipped_files": list(self.skipped_files),
             "warnings": list(self.warnings),
+            "coverage_incomplete": self.truncated,
         }
+        if self.scope_decision is not None:
+            decision = self.scope_decision.to_dict()
+            result["scope_decision"] = decision
+            result["fullstack_inventory"] = {
+                "sources": sorted(self.fullstack_inventory.get("sources", {})),
+                "domains": dict(self.fullstack_inventory.get("domains", {})),
+            }
+        return result
 
 
 @dataclass(frozen=True)
@@ -201,6 +229,7 @@ class RepoScanResult:
             "domains": list(self.domains),
             "scanned_files": self.scanned_files,
             "skipped_files": list(self.inventory.skipped_files),
+            "coverage_incomplete": self.inventory.truncated,
             "warnings": list(self.warnings),
             "threat_model": self.threat_model.summary() if self.threat_model else None,
             "sbom": {
@@ -465,6 +494,11 @@ def _is_k8s_manifest(text: str) -> bool:
 # ---------------------------------------------------------------------------
 # 采集入口
 # ---------------------------------------------------------------------------
+def git_changed_paths(root: Path, base_ref: str | None = None) -> tuple[list[str] | None, list[str]]:
+    """V8.1：对外暴露增量采集入口，供全栈 Harness/门禁复用同一 Git 事实源。"""
+    return _git_changed_paths(root, base_ref)
+
+
 def build_asset_id(root: Path) -> str:
     """确定性资产 ID：仓库名 + 绝对路径摘要（同一仓库跨次扫描稳定）。"""
     name = re.sub(r"[^a-z0-9]+", "-", root.name.lower()).strip("-") or "repo"
@@ -492,15 +526,47 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
         changes, git_warnings = _git_changed_paths(root, config.base_ref)
         warnings.extend(git_warnings)
         if changes is not None:
-            allowlist = {item.replace("\\", "/").lstrip("./") for item in changes}
+            # V8.1：改用统一归一化，避免 lstrip("./") 吃掉 .github / .env 首字符。
+            from core.review.scope_router import normalize_rel_path
+
+            allowlist = {normalize_rel_path(item) for item in changes}
+
+    # V8-01：范围路由前置。被 .aegisignore 命中或判定为生成文件的路径在读取正文
+    # 之前就被剔除；迁移文件强制豁免生成文件过滤；Trojan Source 取剥离后视图。
+    scope_decision: Any | None = None
+    fullstack_inventory: dict[str, Any] = {}
+    ignored_paths: set[str] = set()
+    generated_paths: set[str] = set()
+    safe_views: dict[str, str] = {}
+    if config.enforce_review_scope:
+        from core.review.scope_router import route_scope
+
+        scope_decision, safe_views = route_scope(
+            root, changed_files=sorted(allowlist) if allowlist is not None else None
+        )
+        ignored_paths = set(scope_decision.ignored_files)
+        generated_paths = set(scope_decision.generated_skipped_files)
+        fullstack_inventory = {
+            "sources": dict(safe_views),
+            "domains": dict(scope_decision.file_domains),
+        }
+        warnings.extend(
+            f"范围路由：{len(scope_decision.file_domains)} 个文件进入全栈审查，"
+            f"忽略 {len(ignored_paths)}，生成文件跳过 {len(generated_paths)}，"
+            f"迁移豁免 {len(scope_decision.migration_files)}"
+        )
 
     accepted = 0
+    truncated = False
     for path in _iter_candidate_files(root):
         try:
             rel = path.relative_to(root).as_posix()
         except ValueError:  # pragma: no cover - 符号链接逃逸保护
             continue
         if allowlist is not None and rel not in allowlist:
+            continue
+        if rel in ignored_paths or rel in generated_paths:
+            skipped.append(rel)
             continue
 
         suffix = path.suffix.lower()
@@ -512,6 +578,7 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
             continue
 
         if accepted >= config.max_files:
+            truncated = True
             skipped.append(rel)
             continue
 
@@ -524,7 +591,7 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
 
         accepted += 1
         if is_code:
-            sources[rel] = text
+            sources[rel] = safe_views.get(rel, text)
         elif is_dep:
             if path.name.lower() == "pyproject.toml":
                 dependencies.extend(_parse_pyproject_text(text))
@@ -547,6 +614,12 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
             f"默认排除 {test_file_count} 个测试文件进入 AppSec 扫描"
             "（aegisforge-gate --include-tests 可恢复全量；威胁模型仍完整统计 test_files）"
         )
+    if truncated:
+        # SEC-03：截断必须显式披露，禁止把"未扫到"当作"没有问题"。
+        warnings.append(
+            f"覆盖不完整：候选文件超过 max_files={config.max_files}，"
+            f"已跳过 {len(skipped)} 个文件；本次结论不代表全仓安全"
+        )
     return RepoInventory(
         asset_id=asset_id,
         sources=sources,
@@ -555,6 +628,9 @@ def collect_repo_inventory(config: RepoScanConfig) -> RepoInventory:
         dockerfiles=dockerfiles,
         skipped_files=skipped,
         warnings=warnings,
+        truncated=truncated,
+        scope_decision=scope_decision,
+        fullstack_inventory=fullstack_inventory,
     )
 
 
@@ -728,6 +804,7 @@ __all__ = [
     "RepoScanConfig",
     "RepoScanResult",
     "build_asset_id",
+    "git_changed_paths",
     "collect_repo_inventory",
     "parse_dependency_line",
     "priority_from_cvss",

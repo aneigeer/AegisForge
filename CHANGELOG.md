@@ -4,6 +4,52 @@
 
 ## [Unreleased]
 
+### Added
+
+- **P0 蜂群内核**：新增 `database/migrations/020_swarm_runtime.sql`（14 表 + `tasks` 关联列）与 `rollback/020_rollback.sql`；`core/swarm/` 提供确定性 DAG、Agent 注册表、per-run 哈希链事件、消息总线、键前缀 ACL 黑板、fencing 租约、图投影与 `AgentRuntime`。
+- **控制面与入口**：新增 `/v1/swarm/missions|runs|graph|stream|pause|resume|kill|resident|tasks/{id}/override`；SSE 支持 `Last-Event-ID`/`since_seq`、150ms 批推、15s 心跳、租户连接上限与载荷预脱敏；`/swarm` 静态画布使用严格 CSP（无 `unsafe-inline`）。
+- **双网 Worker 拆分**：`swarmd`（control）、`reasoning_worker`（control + model，只读走 017 派发）、`execution_worker`（control + lab，`DG_MODEL_PROVIDER=disabled`，复用唯一 ToolGateway 写链）；`worker` 保留为 `legacy` profile 兼容旧引用。
+- **权限映射**：新增 `swarm:read/run/control/approve/admin/lease`，仅映射既有六角色；`swarm:approve` 仅授予 Approver，Administrator 无审批权。
+- **P1–P3 MVP**：`/swarm` 增加节点 Inspector、时间线、暂停/恢复、cron Mission 创建与 7 日指标；`core/swarm/scheduler.py` 增加 MissionScheduler/ResidentProbe/MetricsAggregator；新增 `/v1/swarm/metrics`、`/v1/swarm/runs/{id}/events`、`/graph?seq=` 事件回放、`GET/PUT /quotas`、`GET /reports/daily` 与 `GET /reports/daily.csv`；新增 `core/swarm/change.py`、`/v1/swarm/tasks/{id}/propose` 与 Run `auto_propose`（Mission scope.change），仅创建既有 `ApprovalService` 审批，不绕过 ToolGateway；画布增加待审批面板。
+
+### Security
+
+- **SEC-01 认证默认值 fail closed**：`auth_mode` 默认由 `dev_local` 改为 `token`；`dev_local` 仅允许回环来源（`127.0.0.1` / `::1` / TestClient），远程来源返回 `DEV_LOCAL_REMOTE_DENIED`；新增 `DG_DEV_LOCAL_ALLOW_REMOTE`（默认 false）并在启动打印 `DEV_LOCAL_AUTH_ENABLED` 告警。`.env.example` 与 `docker-compose.yml` 默认 `token`；需要免登录控制台时叠加 `docker-compose.dev.yml`，且非 `dev_local` 模式携带 `allow_remote` 会被配置校验拒绝。
+- **SEC-02 评测套件路径约束**：`POST /v1/eval/runs/execute` 的 `suite_path` 归一化后必须落在仓库 `benchmarks/` 内，绝对路径与 `..` 上跳统一 404；默认值修正为实际存在的 `benchmarks/w10/suite-v2.json`。
+- **SEC-03 门禁覆盖披露**：`DEFAULT_MAX_FILES` 500 → 4000；扫描被截断时输出 `truncated` / `coverage_incomplete` 与显式告警；新增 `--fail-on-incomplete-coverage`（默认只披露，不改变既有 CI 判定）。
+- **SEC-04 连接资源释放**：`ModelGateway.close()` / `ModelRoleRouter.close()` / `AgentLoop.close()`；`/v1/agent/{id}/run`、`/v1/model-providers/{id}/test` 与 `/adapters/**` 在 finally 关闭网关与 `PgClient`，修复按请求泄漏 httpx 连接池与 fd。
+- **SEC-05 信息泄露与探测 DoS**：登录失败三分支不再回传 `user_id`（消除账号枚举）；`/healthz/db`、`/healthz/pg` 纳入限流保护、加并发信号量（>4 返回 503）并在 finally 关闭连接。
+- **SEC-06 前端事件注入**：控制台内联 `onclick` 由 `esc()` 改为 `jsStr()`（输出 `\uXXXX` 转义字面量，避免 HTML 实体在属性中解码为 JS 引号）。
+- **SEC-07 OIDC 时钟一致性**：`JwksCache` 缓存时间统一为 epoch 秒，修复传入 `now` 时每次验签重拉 JWKS。
+- **SEC-08 生产限流强制**：`DG_ENV=prod` 且 `rate_limit_per_minute <= 0` 时启动失败（配置校验）。
+- **SEC-09 测试夹具**：`admin_client` 在 `DG_ADMIN_DSN` 认证失败或缺少 DELETE 权限时跳过而非报错，并给出所需权限说明。
+
+### Security
+
+- **上线前核查整改（2026-12-07，依据 37 项清单）**：
+  - **H-1 默认部署**：compose/.env.example 默认 `token`，新增 `docker-compose.dev.yml` 隔离 `dev_local`；`dev_local+allow_remote` 启动按 ERROR 级告警；非 `dev_local` 携带 `allow_remote` 拒绝启动。
+  - **H-2 认证审计**：新增 `security_events`（018）与全局哈希链；登录成功/失败/锁定、登出、刷新、MFA 注册/关闭、账号停用/删除/角色变更、配置快照、审计读取均落审计；`GET /v1/audit/security-events` 与完整性校验接口；生产默认 fail-closed。
+  - **M-1 MFA**：TOTP（RFC 6238）+ 10 个一次性恢复码；密钥 Fernet 加密；5 次失败锁定 5 分钟；`DG_MFA_REQUIRED_FOR_ADMIN` 可强制管理员注册。
+  - **M-2 改密失效会话**：`authenticate()` 比较 `password_updated_at` 与 `session.created_at`；`bootstrap_auth` 改密后批量撤销会话。
+  - **M-3 密码策略**：12–128 位、四类字符至少三类、弱口令表、身份包含、重复/序列检查。
+  - **M-4 文档端点**：生产关闭 `/docs`、`/redoc`、`/openapi.json`。
+  - **M-5 登录节流**：组合 5 次/5 分钟、IP 20 次/5 分钟，锁定 15 分钟，429 + `Retry-After`。
+  - **M-7 JWKS**：未知 `kid` 负缓存 30s + 刷新最小间隔 5s，避免未认证请求放大。
+  - **M-8/M-9 基础设施**：API/Worker 只读根、`cap_drop=ALL`、`no-new-privileges`、CPU/内存/pids 限制；compose 移除 `CHANGE_ME` 回退、Redis 强制口令。
+  - **M-10 数据库权限**：`dg_ctl` 移除全部 DDL；迁移改用 `DG_MIGRATE_DSN`/`DG_ADMIN_DSN`，新增 `dg_migrator` 账号。
+  - **M-12 账号生命周期**：停用/彻底删除 API（`user:manage`），删除前撤销会话，审计保留。
+  - **M-6/M-11**：新增 CycloneDX SBOM 生成与 CI `pip-audit`；测试清理脚本与隔离文档。
+  - **SCA 实测修复**：`pip-audit` 发现 `pytest 8.4.2`（PYSEC-2026-1845，UNIX 临时目录本地 DoS/提权），升级到 `9.0.3`；复扫 "No known vulnerabilities found"。
+  - **compose 控制库初始化**：新增 `04_migrate.sh`，在授权前按序应用 002–019 并写入 `schema_migrations`；原 `00_roles.sh` 因表级 GRANT 目标表不存在而半途失败，导致 `dg_ctl` 权限缺失。
+  - **L 系列**：CSP、认证响应 `no-store`、限流桶清理、PG DSN 脱敏、scrypt N=2^17（兼容 2^14 历史哈希）、生产 HSTS 强制、uvicorn `--no-server-header`。
+
+### Changed
+
+- `tests/integration/test_p2_status_repair.py` → `test_p2_status_repair_integration.py`；`tests/integration/test_w09_sweep_task_scope.py` → `test_w09_sweep_task_scope_integration.py`。与 `tests/unit` 同名模块曾导致根目录 `pytest` 收集期 `import file mismatch` 中断。
+- AppSec 规则精度：`APP-SQLI-01` 不再把"仅由模块级字符串常量拼接"的 SQL 计为注入；`APP-SEC-01` 跳过枚举成员与同名符号常量。全仓自扫发现数从 169 降至 78（同一扫描范围）。
+- `docs/w12/openapi.json` 随评测端点默认值同步重新导出（仅 1 行差异）。
+
+
 ## [3.0.0] - 2026-11-23
 
 多智能体协作（Multi-Agent SecOps）与多业务域插件化架构。

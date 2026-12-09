@@ -62,6 +62,12 @@ def _error_body(
 
 def error_response(error: DBGuardianError, request: Request) -> JSONResponse:
     trace_id = get_trace_id(request)
+    headers = {TRACE_ID_HEADER: trace_id}
+    # M-5：登录锁定返回 429 时带上 Retry-After，便于客户端退避。
+    if error.status_code == 429:
+        retry_after = (error.details or {}).get("retry_after_s")
+        if retry_after is not None:
+            headers["Retry-After"] = str(max(1, int(retry_after)))
     return JSONResponse(
         status_code=error.status_code,
         content=_error_body(
@@ -71,7 +77,7 @@ def error_response(error: DBGuardianError, request: Request) -> JSONResponse:
             trace_id,
             error.details,
         ),
-        headers={TRACE_ID_HEADER: trace_id},
+        headers=headers,
     )
 
 

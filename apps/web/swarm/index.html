@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DBGuaredian · 蜂群画布</title>
+  <link rel="stylesheet" href="/swarm/styles.css">
+  <script src="/swarm/app.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div>
+      <h1>蜂群画布</h1>
+      <p id="status">正在加载常驻角色…</p>
+    </div>
+    <div class="controls">
+      <input id="token" type="password" placeholder="Bearer Token" autocomplete="off">
+      <button id="reload" type="button">加载</button>
+      <button id="pause" type="button">暂停</button>
+      <button id="resume" type="button">恢复</button>
+      <button id="mission" type="button">新建巡检</button>
+      <button id="kill" type="button" class="danger">终止 Run</button>
+    </div>
+  </header>
+  <main>
+    <section class="panel">
+      <h2>Mission / Run</h2>
+      <div id="runs" class="runs"></div>
+    </section>
+    <section class="canvas-panel">
+      <h2>实时拓扑</h2>
+      <div class="replay-bar">
+        <input id="replay" type="range" min="0" max="0" value="0">
+        <span id="replay-label">实时</span>
+        <button id="live" type="button">回到实时</button>
+      </div>
+      <div id="canvas" class="canvas"></div>
+      <p id="legend">灰=未知/空闲，蓝=执行中，琥珀=等待，绿=完成，红=失败/终止</p>
+    </section>
+    <section class="panel">
+      <h2>常驻角色</h2>
+      <div id="resident" class="resident"></div>
+      <h2>指标</h2>
+      <div id="metrics" class="metrics"></div>
+      <button id="export" type="button">导出日报 CSV</button>
+      <h2>待审批</h2>
+      <div id="approvals" class="approvals">暂无</div>
+      <h2>Inspector</h2>
+      <div id="inspector" class="inspector">点击画布节点查看详情</div>
+      <h2>事件</h2>
+      <div id="events" class="events"></div>
+    </section>
+  </main>
+  <aside id="drawer" class="drawer" hidden aria-label="审批披露">
+    <div class="drawer-head">
+      <h2 id="drawer-title">审批披露</h2>
+      <button id="drawer-close" type="button">关闭</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+</body>
+</html>

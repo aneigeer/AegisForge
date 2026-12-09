@@ -1286,6 +1286,10 @@
    ============================================================================ */
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/* SEC-06：内联 onclick 里不能直接用 esc()——HTML 实体在属性值中会被解码成真引号，
+   从而构成 JS 注入。这里改为输出 \uXXXX 转义的 JS 字符串字面量，既安全又不破坏属性。 */
+const jsStr = (s) => '"' + String(s ?? "").replace(/[\\"\n\r<>&\u2028\u2029]/g,
+  (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) + '"';
 const show = (el, data) => { el.textContent = typeof data === "string" ? data : JSON.stringify(data, null, 2); };
 
 function toast(msg, kind = "info") {
@@ -2221,8 +2225,8 @@ async function loadProviders() {
         <td><span class="pill ${p.active ? "status-INDEXED" : ""}">${p.active ? "ACTIVE" : "IDLE"}</span></td>
         <td>
           <div class="action-group">
-            <button class="cyber-btn" type="button" onclick="testProvider('${esc(p.provider_id)}')">探测</button>
-            <button class="cyber-btn primary" type="button" onclick="activateProvider('${esc(p.provider_id)}')">激活</button>
+            <button class="cyber-btn" type="button" onclick="testProvider(${jsStr(p.provider_id)})">探测</button>
+            <button class="cyber-btn primary" type="button" onclick="activateProvider(${jsStr(p.provider_id)})">激活</button>
             ${delBtn}
           </div>
         </td>
@@ -2476,7 +2480,7 @@ async function loadRuns() {
     return;
   }
   tbody.innerHTML = rows.map((r) => `
-    <tr style="cursor:pointer" onclick="pickRunId('${esc(r.run_id)}')">
+    <tr style="cursor:pointer" onclick="pickRunId(${jsStr(r.run_id)})">
       <td class="muted">${esc(r.run_id)}</td>
       <td>${esc(r.candidate_label || "—")}</td>
       <td>${esc(r.model_name || "—")}</td>

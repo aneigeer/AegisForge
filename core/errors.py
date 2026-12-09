@@ -24,6 +24,7 @@ class ErrorCode(str, Enum):
     AUTH_REQUIRED = "AUTH_REQUIRED"
     AUTH_INVALID = "AUTH_INVALID"
     AUTH_EXPIRED = "AUTH_EXPIRED"
+    AUTH_LOCKED = "AUTH_LOCKED"
     FORBIDDEN = "FORBIDDEN"
     ENVELOPE_INVALID = "ENVELOPE_INVALID"
     NONCE_REPLAY = "NONCE_REPLAY"
@@ -183,6 +184,15 @@ class AuthExpiredError(DBGuardianError):
 
     def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
         super().__init__(ErrorCode.AUTH_EXPIRED, message, details=details)
+
+
+class AuthLockedError(DBGuardianError):
+    """登录失败次数超限（M-5）；429 + Retry-After。"""
+
+    default_status_code = 429
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(ErrorCode.AUTH_LOCKED, message, details=details)
 
 
 class ForbiddenError(DBGuardianError):

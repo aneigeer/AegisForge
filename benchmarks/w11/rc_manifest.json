@@ -1,6 +1,6 @@
 {
   "manifest_version": "w11-rc-v1",
-  "commit": "1be436942bb7e74f328fc124fc905c4191572c0f",
+  "commit": "b22b96152dcd25a41c78a1fdc7b78a43eb767e67",
   "db_image_digest": "UNKNOWN",
   "adapter_version": "mysql:1.0;postgres_mcp:1.0",
   "tool_schema_version": "tool-schema-v0",
@@ -26,7 +26,11 @@
     "014_p3_knowledge_confirmations",
     "015_p5_eval_platform",
     "016_p4_oidc_subject_mapping",
-    "017_p6_readonly_tool_dispatch"
+    "017_p6_readonly_tool_dispatch",
+    "018_security_audit",
+    "019_mfa_totp",
+    "020_swarm_runtime",
+    "021_swarm_hardening"
   ],
   "docs_migrations_lag": false,
   "container_runtime_status": "NOT_VERIFIED",

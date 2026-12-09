@@ -11,9 +11,9 @@ services:
     image: mysql:8.0.46
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DG_CONTROL_ROOT_PASSWORD:-CHANGE_ME_CONTROL_ROOT}
+      MYSQL_ROOT_PASSWORD: ${DG_CONTROL_ROOT_PASSWORD:?set DG_CONTROL_ROOT_PASSWORD}
       MYSQL_DATABASE: dg_system
-      DG_CONTROL_PASSWORD: ${DG_CONTROL_PASSWORD:-CHANGE_ME_CONTROL}
+      DG_CONTROL_PASSWORD: ${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -23,7 +23,9 @@ services:
     volumes:
       - control_data:/var/lib/mysql
       - ./database/migrations/001_harness_core.sql:/docker-entrypoint-initdb.d/02_harness_core.sql:ro
-      - ./database/mysql/init/control/00_roles.sh:/docker-entrypoint-initdb.d/03_roles.sh:ro
+      - ./database/migrations:/migrations:ro
+      - ./database/mysql/init/control/04_migrate.sh:/docker-entrypoint-initdb.d/04_migrate.sh:ro
+      - ./database/mysql/init/control/00_roles.sh:/docker-entrypoint-initdb.d/05_roles.sh:ro
     networks:
       - control_net
     healthcheck:
@@ -37,10 +39,10 @@ services:
     image: mysql:8.0.46
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DG_MYSQL_ROOT_PASSWORD:-CHANGE_ME_ROOT}
+      MYSQL_ROOT_PASSWORD: ${DG_MYSQL_ROOT_PASSWORD:?set DG_MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: dg_lab
-      DG_RO_PASSWORD: ${DG_RO_PASSWORD:-CHANGE_ME_RO}
-      DG_RW_PASSWORD: ${DG_RW_PASSWORD:-CHANGE_ME_RW}
+      DG_RO_PASSWORD: ${DG_RO_PASSWORD:?set DG_RO_PASSWORD}
+      DG_RW_PASSWORD: ${DG_RW_PASSWORD:?set DG_RW_PASSWORD}
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -77,9 +79,9 @@ services:
     environment:
       POSTGRES_DB: dg_lab_pg
       POSTGRES_USER: dg_rw_pg
-      POSTGRES_PASSWORD: ${DG_PG_RW_PASSWORD:-CHANGE_ME_PG_RW}
-      DG_RO_PASSWORD: ${DG_PG_RO_PASSWORD:-CHANGE_ME_PG_RO}
-      DG_RW_PASSWORD: ${DG_PG_RW_PASSWORD:-CHANGE_ME_PG_RW}
+      POSTGRES_PASSWORD: ${DG_PG_RW_PASSWORD:?set DG_PG_RW_PASSWORD}
+      DG_RO_PASSWORD: ${DG_PG_RO_PASSWORD:?set DG_PG_RO_PASSWORD}
+      DG_RW_PASSWORD: ${DG_PG_RW_PASSWORD:?set DG_PG_RW_PASSWORD}
     ports:
       - "127.0.0.1:${DG_PG_PORT:-55432}:5432"
     volumes:
@@ -104,16 +106,49 @@ services:
     environment:
       DG_ENV: ${DG_ENV:-dev}
       DG_DATABASE_ID: lab_mysql_01
-      DG_RO_DSN: mysql://dg_ro:${DG_RO_PASSWORD:-CHANGE_ME_RO}@mysql_lab:3306/dg_lab?charset=utf8mb4
-      DG_RW_DSN: mysql://dg_rw:${DG_RW_PASSWORD:-CHANGE_ME_RW}@mysql_lab:3306/dg_lab?charset=utf8mb4
-      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:-CHANGE_ME_CONTROL}@control_db:3306/dg_system?charset=utf8mb4
+      DG_RO_DSN: mysql://dg_ro:${DG_RO_PASSWORD:?set DG_RO_PASSWORD}@mysql_lab:3306/dg_lab?charset=utf8mb4
+      DG_RW_DSN: mysql://dg_rw:${DG_RW_PASSWORD:?set DG_RW_PASSWORD}@mysql_lab:3306/dg_lab?charset=utf8mb4
+      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
       DG_PG_DATABASE_ID: lab_pg_01
-      DG_PG_RO_DSN: postgresql://dg_ro_pg:${DG_PG_RO_PASSWORD:-CHANGE_ME_PG_RO}@pg_lab:5432/dg_lab_pg?sslmode=disable
-      DG_PG_RW_DSN: postgresql://dg_rw_pg:${DG_PG_RW_PASSWORD:-CHANGE_ME_PG_RW}@pg_lab:5432/dg_lab_pg?sslmode=disable
+      DG_PG_RO_DSN: postgresql://dg_ro_pg:${DG_PG_RO_PASSWORD:?set DG_PG_RO_PASSWORD}@pg_lab:5432/dg_lab_pg?sslmode=disable
+      DG_PG_RW_DSN: postgresql://dg_rw_pg:${DG_PG_RW_PASSWORD:?set DG_PG_RW_PASSWORD}@pg_lab:5432/dg_lab_pg?sslmode=disable
       DG_MODEL_PROVIDER: ${DG_MODEL_PROVIDER:-fake}
       DG_AGENT_EXECUTION_MODE: ${DG_AGENT_EXECUTION_MODE:-remote_worker}
+      # SEC-01：默认 token（fail closed）。本文件是"可上线基线"，
+      # 不再默认开启免登录主体；本地需要免登录控制台时，叠加
+      #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+      # dev 覆盖文件会显式开启 dev_local 与容器网桥来源放行，并在启动时告警。
+      DG_AUTH_MODE: ${DG_AUTH_MODE:-token}
+      DG_DEV_LOCAL_ALLOW_REMOTE: ${DG_DEV_LOCAL_ALLOW_REMOTE:-0}
+      # 只读根文件系统下，本地审计归档落到 tmpfs；生产应改用 S3 Object Lock。
+      DG_WORM_LOCAL_PATH: /tmp/audit-archive.jsonl
+      # s3 后端时使用 minio_init 创建的 app 账号，不使用 root。
+      DG_WORM_BACKEND: ${DG_WORM_BACKEND:-local}
+      DG_WORM_S3_ENDPOINT: ${DG_WORM_S3_ENDPOINT:-http://minio:9000}
+      DG_WORM_S3_BUCKET: ${DG_WORM_BUCKET:-audit-worm}
+      DG_WORM_ACCESS_KEY: ${DG_WORM_APP_ACCESS_KEY:-}
+      DG_WORM_SECRET_KEY: ${DG_WORM_APP_SECRET_KEY:-}
+      # M-24：HSTS 默认一年；只信任反代地址转发头（容器网络内填反代 IP/网段）。
+      DG_HSTS_MAX_AGE_S: ${DG_HSTS_MAX_AGE_S:-31536000}
+      DG_TRUSTED_PROXIES: ${DG_TRUSTED_PROXIES:-127.0.0.1}
+      # 管理员 MFA 强制开关：先完成注册，再置 true；启动配置审计会记录该值。
+      DG_MFA_REQUIRED_FOR_ADMIN: ${DG_MFA_REQUIRED_FOR_ADMIN:-false}
     ports:
       - "127.0.0.1:${DG_API_PORT:-8000}:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+          pids: 256
+    stop_grace_period: 30s
     depends_on:
       control_db:
         condition: service_healthy
@@ -135,7 +170,38 @@ services:
   # 模型侧也就拿不到任何数据库凭据。
   # DG_GATEWAY_SIGNING_KEY 必须显式注入：dev 下默认是"进程内随机值"，
   # 拆容器后 Worker 与任何外部验签方不共享密钥，验签必败。
+  # P0 蜂群：推理 Worker 只连 control_net + model_net，只读工具走 017 派发队列。
+  reasoning_worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.worker
+    restart: unless-stopped
+    command: ["python", "-m", "workers.swarmd", "--role", "reasoning"]
+    environment:
+      DG_ENV: ${DG_ENV:-dev}
+      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      # Settings 仍要求 RO/RW 字段；此处指向控制库仅为满足装配，绝不接入 lab_net。
+      DG_RO_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      DG_RW_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      DG_DEFAULT_TENANT_ID: ${DG_DEFAULT_TENANT_ID:-tenant_local}
+      DG_MODEL_PROVIDER: ${DG_MODEL_PROVIDER:-fake}
+      DG_WORKER_ID: ${DG_SWARM_REASONING_ID:-reasoning_local_01}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      control_db:
+        condition: service_healthy
+    networks:
+      - control_net
+      - model_net
+
   worker:
+    profiles: ["legacy"]
     build:
       context: .
       dockerfile: deploy/Dockerfile.worker
@@ -145,13 +211,28 @@ services:
       DG_DATABASE_ID: lab_mysql_01
       DG_DEFAULT_TENANT_ID: ${DG_DEFAULT_TENANT_ID:-tenant_local}
       DG_DEFAULT_ENVIRONMENT_ID: ${DG_DEFAULT_ENVIRONMENT_ID:-env_mysql_local}
-      DG_RO_DSN: mysql://dg_ro:${DG_RO_PASSWORD:-CHANGE_ME_RO}@mysql_lab:3306/dg_lab?charset=utf8mb4
-      DG_RW_DSN: mysql://dg_rw:${DG_RW_PASSWORD:-CHANGE_ME_RW}@mysql_lab:3306/dg_lab?charset=utf8mb4
-      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:-CHANGE_ME_CONTROL}@control_db:3306/dg_system?charset=utf8mb4
+      DG_RO_DSN: mysql://dg_ro:${DG_RO_PASSWORD:?set DG_RO_PASSWORD}@mysql_lab:3306/dg_lab?charset=utf8mb4
+      DG_RW_DSN: mysql://dg_rw:${DG_RW_PASSWORD:?set DG_RW_PASSWORD}@mysql_lab:3306/dg_lab?charset=utf8mb4
+      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
       DG_POLICY_VERSION: ${DG_POLICY_VERSION:-w06-v1}
-      DG_GATEWAY_SIGNING_KEY: ${DG_GATEWAY_SIGNING_KEY:-CHANGE_ME_WORKER_SIGNING_KEY}
+      DG_GATEWAY_SIGNING_KEY: ${DG_GATEWAY_SIGNING_KEY:?set DG_GATEWAY_SIGNING_KEY}
       DG_WORKER_ID: ${DG_WORKER_ID:-worker_local_01}
       DG_MODEL_PROVIDER: disabled
+      DG_WORM_LOCAL_PATH: /tmp/audit-archive.jsonl
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+          pids: 256
+    stop_grace_period: 30s
     depends_on:
       control_db:
         condition: service_healthy
@@ -170,19 +251,6 @@ services:
       - control_net
       - lab_net
 
-  model_service:
-    profiles: ["model"]
-    image: ollama/ollama:0.5.13
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${DG_MODEL_PORT:-11434}:11434"
-    volumes:
-      - model_data:/root/.ollama
-    networks:
-      # 模型服务绝不加入 lab_net。
-      - model_net
-      - control_net
-
   # P4-T2：S3 Object Lock 合规 WORM 归档存储（仅 control_net，不接 lab_net）。
   minio:
     profiles: ["worm"]
@@ -190,8 +258,9 @@ services:
     command: ["server", "/data", "--console-address", ":9001"]
     restart: unless-stopped
     environment:
-      MINIO_ROOT_USER: ${DG_WORM_ACCESS_KEY:-CHANGE_ME_MINIO_USER}
-      MINIO_ROOT_PASSWORD: ${DG_WORM_SECRET_KEY:-CHANGE_ME_MINIO_PASSWORD}
+      # 仅容器初始化用 root；应用侧使用 minio_init 创建的 app 账号。
+      MINIO_ROOT_USER: ${DG_WORM_ROOT_USER:?set DG_WORM_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${DG_WORM_ROOT_PASSWORD:?set DG_WORM_ROOT_PASSWORD}
     ports:
       - "127.0.0.1:${DG_WORM_PORT:-9000}:9000"
       - "127.0.0.1:${DG_WORM_CONSOLE_PORT:-9001}:9001"
@@ -205,19 +274,54 @@ services:
       timeout: 5s
       retries: 10
 
+  # 创建 WORM 桶（Object Lock）与最小权限应用账号；root 只用于本初始化。
+  minio_init:
+    profiles: ["worm"]
+    image: minio/mc:RELEASE.2024-11-07T00-52-20Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      DG_WORM_ROOT_USER: ${DG_WORM_ROOT_USER:?set DG_WORM_ROOT_USER}
+      DG_WORM_ROOT_PASSWORD: ${DG_WORM_ROOT_PASSWORD:?set DG_WORM_ROOT_PASSWORD}
+      DG_WORM_APP_ACCESS_KEY: ${DG_WORM_APP_ACCESS_KEY:?set DG_WORM_APP_ACCESS_KEY}
+      DG_WORM_APP_SECRET_KEY: ${DG_WORM_APP_SECRET_KEY:?set DG_WORM_APP_SECRET_KEY}
+      DG_WORM_BUCKET: ${DG_WORM_BUCKET:-audit-worm}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mc alias set local "http://minio:9000" "$$DG_WORM_ROOT_USER" "$$DG_WORM_ROOT_PASSWORD"
+        mc mb --ignore-existing --with-lock "local/$$DG_WORM_BUCKET"
+        mc admin user add local "$$DG_WORM_APP_ACCESS_KEY" "$$DG_WORM_APP_SECRET_KEY" || true
+        mc admin policy attach local readwrite --user "$$DG_WORM_APP_ACCESS_KEY" || true
+        mc admin user info local "$$DG_WORM_APP_ACCESS_KEY"
+    networks:
+      - control_net
+
   # V7.2 FIX-05B：Redis 队列后端，仅在 queue profile 下启用（仅 control_net）。
   redis:
     profiles: ["queue"]
     image: redis:7.4-alpine
+    command:
+      - "redis-server"
+      - "--requirepass"
+      - "${DG_REDIS_PASSWORD:?set DG_REDIS_PASSWORD}"
+      - "--appendonly"
+      - "yes"
     ports:
       - "127.0.0.1:${DG_REDIS_PORT:-6379}:6379"
     networks:
       - control_net
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$DG_REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 10
+    environment:
+      DG_REDIS_PASSWORD: ${DG_REDIS_PASSWORD:?set DG_REDIS_PASSWORD}
 
   # V7.2 FIX-05B：mock OTLP/SIEM 收集器，仅在 observability profile 下启用（仅 control_net）。
   mock_otel_siem:
@@ -235,6 +339,92 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # P0 默认执行载体：control_net + lab_net，模型禁用，复用唯一 ToolGateway 写链。
+  execution_worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.worker
+    restart: unless-stopped
+    command: ["python", "-m", "workers.swarmd", "--role", "execution"]
+    environment:
+      DG_ENV: ${DG_ENV:-dev}
+      DG_DATABASE_ID: lab_mysql_01
+      DG_DEFAULT_TENANT_ID: ${DG_DEFAULT_TENANT_ID:-tenant_local}
+      DG_DEFAULT_ENVIRONMENT_ID: ${DG_DEFAULT_ENVIRONMENT_ID:-env_mysql_local}
+      DG_RO_DSN: mysql://dg_ro:${DG_RO_PASSWORD:?set DG_RO_PASSWORD}@mysql_lab:3306/dg_lab?charset=utf8mb4
+      DG_RW_DSN: mysql://dg_rw:${DG_RW_PASSWORD:?set DG_RW_PASSWORD}@mysql_lab:3306/dg_lab?charset=utf8mb4
+      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      DG_POLICY_VERSION: ${DG_POLICY_VERSION:-w06-v1}
+      DG_GATEWAY_SIGNING_KEY: ${DG_GATEWAY_SIGNING_KEY:?set DG_GATEWAY_SIGNING_KEY}
+      DG_WORKER_ID: ${DG_EXECUTION_WORKER_ID:-execution_local_01}
+      DG_MODEL_PROVIDER: disabled
+      DG_WORM_LOCAL_PATH: /tmp/audit-archive.jsonl
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+          pids: 256
+    stop_grace_period: 30s
+    depends_on:
+      control_db:
+        condition: service_healthy
+      mysql_lab:
+        condition: service_healthy
+    networks:
+      - control_net
+      - lab_net
+
+
+  # P0 蜂群：调度器只连 control_net，不接触模型与目标库。
+  swarmd:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.worker
+    restart: unless-stopped
+    command: ["python", "-m", "workers.swarmd", "--role", "scheduler"]
+    environment:
+      DG_ENV: ${DG_ENV:-dev}
+      DG_CONTROL_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      # Settings 字段必填；调度器不读目标库，仅用于装配。
+      DG_RO_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      DG_RW_DSN: mysql://dg_ctl:${DG_CONTROL_PASSWORD:?set DG_CONTROL_PASSWORD}@control_db:3306/dg_system?charset=utf8mb4
+      DG_DEFAULT_TENANT_ID: ${DG_DEFAULT_TENANT_ID:-tenant_local}
+      DG_MODEL_PROVIDER: disabled
+      DG_WORKER_ID: ${DG_SWARM_SCHEDULER_ID:-swarmd_local_01}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      control_db:
+        condition: service_healthy
+    networks:
+      - control_net
+
+  model_service:
+    profiles: ["model"]
+    image: ollama/ollama:0.5.13
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DG_MODEL_PORT:-11434}:11434"
+    volumes:
+      - model_data:/root/.ollama
+    networks:
+      # 模型服务绝不加入 lab_net。
+      - model_net
+      - control_net
 
 networks:
   control_net:
