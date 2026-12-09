@@ -1,0 +1,83 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans, system-ui, sans-serif);
+  color: var(--foreground, #111);
+  background: var(--background, #fff);
+}
+
+.layout {
+  display: flex;
+  height: 100vh;
+}
+
+.sidebar {
+  width: 260px;
+  border-right: 1px solid var(--border, #ddd);
+  padding: 12px;
+  overflow: auto;
+}
+
+.sidebar h1 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+
+.sidebar ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+
+.sidebar li {
+  padding: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.sidebar li:hover,
+.sidebar li.active {
+  background: var(--secondary, #f1f1f1);
+}
+
+.sidebar small {
+  color: var(--muted-foreground, #666);
+}
+
+.canvas {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border, #ddd);
+  font-size: 13px;
+}
+
+.flow {
+  flex: 1;
+  min-height: 0;
+}
+
+.inspector {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border, #ddd);
+  font-size: 12px;
+}
+
+.error {
+  color: #b00020;
+  font-size: 12px;
+}

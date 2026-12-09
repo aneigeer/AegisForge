@@ -368,7 +368,15 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         # L-1：控制台是单文件内联脚本，需允许 inline；API 响应一律 default-src 'none'。
-        if request.url.path.startswith("/swarm"):
+        if request.url.path.startswith("/swarm-next"):
+            # G09：React Flow 需要 inline style 做节点定位；脚本仍只允许同源。
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'none'",
+            )
+        elif request.url.path.startswith("/swarm"):
             # 蜂群画布使用外部 JS/CSS，不允许 inline，避免把 /console 的宽松策略带过来。
             response.headers.setdefault(
                 "Content-Security-Policy",
@@ -479,6 +487,14 @@ def create_app() -> FastAPI:
     swarm_web_dir = web_dir / "swarm"
     if (settings is None or settings.swarm_enabled) and swarm_web_dir.is_dir():
         app.mount("/swarm", StaticFiles(directory=str(swarm_web_dir), html=True), name="swarm")
+    # G09：React Flow 画布（Vite 构建产物）。与旧静态页并存，便于灰度切换。
+    swarm_next_dir = web_dir / "swarm-react" / "dist"
+    if (settings is None or settings.swarm_enabled) and swarm_next_dir.is_dir():
+        app.mount(
+            "/swarm-next",
+            StaticFiles(directory=str(swarm_next_dir), html=True),
+            name="swarm-next",
+        )
     app.include_router(v1_router)
 
     @app.get("/healthz/db")
