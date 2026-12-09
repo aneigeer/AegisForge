@@ -102,6 +102,15 @@ export default function App() {
     void loadEvents(selected);
   }, [selected, loadGraph, loadEvents]);
 
+  useEffect(() => {
+    if (!selected || replaySeq != null) return;
+    const timer = setInterval(() => {
+      void loadGraph(selected, null);
+      void loadEvents(selected);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [selected, replaySeq, loadGraph, loadEvents]);
+
   const maxSeq = useMemo(() => {
     if (!events.length) return 0;
     return Math.max(...events.map((event) => Number(event.seq ?? 0)));
