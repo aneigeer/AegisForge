@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from core.approval.service import ApprovalService
 from core.audit.service import AuditService
 from core.errors import PolicyDeniedError, StateConflictError, TaskNotFoundError
-from core.security.models import Principal
+from core.security.models import AuthMethod, Principal
+from core.security.roles import Permission, Role
 from core.swarm.models import db_now
 from core.swarm.orchestrator import SwarmOrchestrator
 from core.swarm.projector import SwarmEventStore
@@ -191,17 +192,16 @@ class SwarmChangeService:
         tool_name: str,
         params: Mapping[str, Any],
         policy: Mapping[str, Any],
-    ) -> None:
-        """Wave 4：L3/L4 自动授信的安全门（默认拒绝）。
+    ) -> bool:
+        """Wave 4 / G16：L3/L4 自动授信的安全门（默认拒绝）。
 
         两层都需要显式打开：环境开关 `DG_SWARM_AUTO_APPROVE_ENABLED` +
         Mission 策略 `auto_approve.enabled=true`，并且风险等级在允许集内。
-        即使都满足，这里也**不**批准——只发出 `change.auto_approve_authorized`
-        事件，审批仍需人工；真正的自动批器尚未实现。
+        返回 True 表示可自动批准；实际批准由 `_auto_approve` 在审批创建后执行。
         """
         requested = bool(params.get("auto_approve") or params.get("l4_auto"))
         if not requested:
-            return
+            return False
         if not self._auto_approve_enabled:
             self._deny_auto(principal, run_id, tool_name, "SWARM_AUTO_APPROVE_DISABLED")
         config = policy.get("auto_approve") if isinstance(policy, Mapping) else None
@@ -224,6 +224,7 @@ class SwarmChangeService:
             payload={"tool_name": tool_name, "risk_level": risk},
             actor_agent_id=principal.user_id,
         )
+        return True
 
     def _deny_auto(
         self, principal: Principal, run_id: str, tool_name: str, reason: str
@@ -238,6 +239,57 @@ class SwarmChangeService:
         raise PolicyDeniedError(
             "自动授信未获授权",
             details={"reason": reason, "tool_name": tool_name, "run_id": run_id},
+        )
+
+    def _auto_approve(
+        self,
+        approval_id: str,
+        *,
+        principal: Principal,
+        run_id: str,
+        tool_name: str,
+    ) -> None:
+        """G16：策略授权下的自动批准（PolicyAutoGrant）。
+
+        以独立的系统 Approver 身份批准，满足职责分离；任何失败（披露不完整、
+        已裁决、已过期）都只记录事件并退回人工，不阻断已创建的提案。
+        """
+        approver = Principal(
+            user_id="system:auto_approver",
+            tenant_id=principal.tenant_id,
+            roles=(Role.APPROVER,),
+            display_name="PolicyAutoGrant",
+            auth_method=AuthMethod.SERVICE,
+            permissions=frozenset({Permission.APPROVAL_DECIDE}),
+        )
+        try:
+            self._approvals.approve(
+                approval_id, principal=approver, reason="policy:auto_approve"
+            )
+        except StateConflictError:
+            self._events.append(
+                tenant_id=principal.tenant_id,
+                run_id=run_id,
+                type="change.auto_approve_skipped",
+                payload={"approval_id": approval_id, "reason": "ALREADY_DECIDED"},
+                actor_agent_id=approver.user_id,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - 自动批准失败必须退回人工
+            self._events.append(
+                tenant_id=principal.tenant_id,
+                run_id=run_id,
+                type="change.auto_approve_failed",
+                payload={"approval_id": approval_id, "error": type(exc).__name__},
+                actor_agent_id=approver.user_id,
+            )
+            return
+        self._events.append(
+            tenant_id=principal.tenant_id,
+            run_id=run_id,
+            type="change.auto_approved",
+            payload={"approval_id": approval_id, "tool_name": tool_name},
+            actor_agent_id=approver.user_id,
         )
 
     def _mission_policy(self, tenant_id: str, run_id: str) -> dict[str, Any]:
@@ -276,9 +328,9 @@ class SwarmChangeService:
         run_id: str,
         tool_name: str,
         params: Mapping[str, Any],
-    ) -> None:
+    ) -> bool:
         policy = self._mission_policy(principal.tenant_id, run_id)
-        self._enforce_auto_approve(
+        auto_authorized = self._enforce_auto_approve(
             principal=principal,
             run_id=run_id,
             tool_name=tool_name,
@@ -320,6 +372,7 @@ class SwarmChangeService:
             allowed, reason = self._declaration_allows(tool_name)
             if not allowed:
                 self._deny_gate(principal, run_id, tool_name, reason)
+        return auto_authorized
 
     def _declaration_allows(self, tool_name: str) -> tuple[bool, str]:
         """写工具必须已声明补偿与验证计划（契约层已有校验，这里是第二道防线）。"""
@@ -392,7 +445,7 @@ class SwarmChangeService:
             )
 
         # G15：R2 硬门禁必须在创建任何审批之前完成（fail closed）。
-        self._enforce_gates(
+        auto_authorized = self._enforce_gates(
             principal=principal,
             run_id=str(row["run_id"]),
             tool_name=tool_name,
@@ -456,6 +509,14 @@ class SwarmChangeService:
             except Exception:  # noqa: BLE001 - 保留原始异常
                 pass
             raise
+
+        if auto_authorized:
+            self._auto_approve(
+                detail.approval_id,
+                principal=principal,
+                run_id=str(row["run_id"]),
+                tool_name=tool_name,
+            )
 
         input_payload = _loads(row.get("input_json"))
         input_payload["approval_id"] = detail.approval_id
