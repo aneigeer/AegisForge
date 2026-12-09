@@ -45,22 +45,29 @@ def _control_client() -> MysqlClient:
     return get_control_client()
 
 
-def extract_bearer_token(http_request: Request) -> str:
-    """解析 Authorization 头。
+def extract_bearer_token(
+    http_request: Request, settings: Settings | None = None
+) -> str:
+    """解析 Authorization 头；缺省时回退到 httpOnly 会话 Cookie。
 
     缺失认证信息返回 AUTH_REQUIRED；头存在但不是合法 Bearer 返回 AUTH_INVALID。
-    错误 details 不含 Authorization 原文或 token 片段。
+    错误 details 不含 Authorization 原文、Cookie 原文或 token 片段。
     """
     header = http_request.headers.get("Authorization")
-    if not header or not header.strip():
-        raise AuthRequiredError("缺少认证信息")
-    scheme, _, token = header.partition(" ")
-    if scheme.strip().lower() != "bearer" or not token.strip():
-        raise AuthInvalidError(
-            "Authorization 头格式无效",
-            details={"expected": "Bearer <token>"},
-        )
-    return token.strip()
+    if header and header.strip():
+        scheme, _, token = header.partition(" ")
+        if scheme.strip().lower() != "bearer" or not token.strip():
+            raise AuthInvalidError(
+                "Authorization 头格式无效",
+                details={"expected": "Bearer <token>"},
+            )
+        return token.strip()
+    current = settings or get_settings()
+    if getattr(current, "auth_cookie_enabled", False):
+        cookie = http_request.cookies.get(current.auth_cookie_name)
+        if cookie and cookie.strip():
+            return cookie.strip()
+    raise AuthRequiredError("缺少认证信息")
 
 
 def get_principal(
@@ -90,7 +97,7 @@ def get_principal(
         )
         return principal
 
-    token = extract_bearer_token(http_request)
+    token = extract_bearer_token(http_request, settings)
     if settings.auth_mode == "oidc":
         # P4-T1：OIDC 分支——令牌只用于"证明身份"，角色仍从 DB 读。
         from core.auth.oidc import JwksCache, OIDCConfigError, OIDCService

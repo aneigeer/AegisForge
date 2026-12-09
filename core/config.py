@@ -260,6 +260,9 @@ class Settings(BaseSettings):
     oidc_leeway_s: int = Field(default=60, ge=0, le=600)
     oidc_jwks_ttl_s: int = Field(default=300, ge=30, le=3600)
     auth_token_ttl_s: float = Field(default=3600.0, gt=0, le=604_800)
+    # G21：登录同时写 httpOnly Cookie，前端无需把 token 放进 localStorage。
+    auth_cookie_enabled: bool = True
+    auth_cookie_name: str = "dg_session"
     auth_token_max_ttl_s: float = Field(default=86_400.0, gt=0, le=604_800)
     # 安全审计（认证/账号/权限/配置）写失败时的策略：
     # None = 按环境（prod fail-closed，dev/test 仅告警）；显式 true/false 可覆盖。

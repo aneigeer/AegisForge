@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from apps.api.deps import get_auth_service, get_principal
@@ -52,6 +53,8 @@ def _login_payload(result: LoginResult) -> dict[str, Any]:
 def login(
     body: LoginRequest,
     request: Request,
+    response: Response,
+    settings: Settings = Depends(get_settings),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> dict[str, Any]:
     # 密码只在进程内以明文传给 AuthService；不写日志、不回显。
@@ -64,26 +67,47 @@ def login(
         source_ip=source_ip,
         user_agent=user_agent,
     )
+    if settings.auth_cookie_enabled:
+        # G21：httpOnly 会话，前端不再需要把 token 存 localStorage。
+        max_age = max(
+            1, int((result.expires_at - datetime.now(timezone.utc)).total_seconds())
+        )
+        response.set_cookie(
+            key=settings.auth_cookie_name,
+            value=result.token,
+            max_age=max_age,
+            httponly=True,
+            samesite="strict",
+            secure=settings.env == "prod",
+            path="/",
+        )
     return _login_payload(result)
 
 
 @router.post("/logout")
 def logout(
     request: Request,
+    response: Response,
     settings: Settings = Depends(get_settings),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> dict[str, bool]:
     header = request.headers.get("Authorization")
-    # dev_local 没有会话可撤销；无 Bearer 时返回未登出，避免把本地主体误判为失败。
-    if settings.auth_mode == "dev_local" and not (header and header.strip()):
+    has_cookie = bool(request.cookies.get(settings.auth_cookie_name))
+    # dev_local 没有会话可撤销；无 Bearer 且无 Cookie 时返回未登出。
+    if (
+        settings.auth_mode == "dev_local"
+        and not (header and header.strip())
+        and not has_cookie
+    ):
         return {"logged_out": False}
-    token = extract_bearer_token(request)
+    token = extract_bearer_token(request, settings)
     source_ip, user_agent = _client_meta(request)
-    return {
-        "logged_out": auth_service.logout(
-            token, source_ip=source_ip, user_agent=user_agent
-        )
-    }
+    logged_out = auth_service.logout(
+        token, source_ip=source_ip, user_agent=user_agent
+    )
+    # 无论会话是否仍有效，都清掉浏览器端 Cookie。
+    response.delete_cookie(settings.auth_cookie_name, path="/")
+    return {"logged_out": logged_out}
 
 
 @router.post("/refresh")

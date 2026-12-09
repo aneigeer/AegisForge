@@ -321,3 +321,46 @@ def test_dev_local_refresh_is_auth_required(dev_local_client: TestClient) -> Non
     response = dev_local_client.post("/v1/auth/refresh")
     assert response.status_code == 401, response.text
     assert response.json()["error"]["error_code"] == ErrorCode.AUTH_REQUIRED.value
+
+
+def test_login_sets_httponly_cookie_and_cookie_authenticates(
+    token_client: TestClient, auth_user_factory
+) -> None:
+    """G21：登录写 httpOnly Cookie，后续请求无需 Bearer 即可认证。"""
+    auth_user = auth_user_factory((Role.OPERATOR,))
+    login = token_client.post(
+        "/v1/auth/login",
+        json={
+            "username": auth_user["user_id"],
+            "password": auth_user["password"],
+            "tenant_id": auth_user["tenant_id"],
+        },
+    )
+    assert login.status_code == 200, login.text
+    set_cookie = login.headers.get("set-cookie", "")
+    assert "dg_session=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "samesite=strict" in set_cookie.lower()
+
+    me = token_client.get("/v1/auth/me")
+    assert me.status_code == 200, me.text
+    assert me.json()["user_id"] == auth_user["user_id"]
+
+
+def test_logout_clears_session_cookie(
+    token_client: TestClient, auth_user_factory
+) -> None:
+    auth_user = auth_user_factory((Role.OPERATOR,))
+    token_client.post(
+        "/v1/auth/login",
+        json={
+            "username": auth_user["user_id"],
+            "password": auth_user["password"],
+            "tenant_id": auth_user["tenant_id"],
+        },
+    )
+    logout = token_client.post("/v1/auth/logout")
+    assert logout.status_code == 200, logout.text
+    set_cookie = logout.headers.get("set-cookie", "")
+    assert "dg_session=" in set_cookie
+    assert "Max-Age=0" in set_cookie or "max-age=0" in set_cookie.lower()
