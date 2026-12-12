@@ -217,8 +217,11 @@ class SwarmDAG:
     """只做纯逻辑校验/就绪计算，不访问数据库。"""
 
     def __init__(self, specs: Iterable[SwarmTaskSpec]) -> None:
-        self._specs = {spec.node_key: spec for spec in specs}
-        if len(self._specs) != len(list(specs)):
+        # 先物化一次：specs 可能是生成器/一次性迭代器，重复遍历会把第二次读成空序列，
+        # 从而把正常 DAG 误判为重复 node_key。
+        items = list(specs)
+        self._specs = {spec.node_key: spec for spec in items}
+        if len(self._specs) != len(items):
             raise RequestInvalidError(
                 "蜂群 DAG 存在重复 node_key",
                 details={"reason": "SWARM_DAG_DUPLICATE_NODE"},
@@ -382,19 +385,7 @@ class SwarmOrchestrator:
             }
         )
 
-    def _mission_view(self, tenant_id: str, mission_id: str) -> MissionView:
-        rows = self._client.fetch_all(
-            f"SELECT mission_id, tenant_id, name, status, trigger_json, scope_json, "
-            f"policy_json, created_by, created_at, updated_at FROM {_MISSIONS} "
-            "WHERE tenant_id = %s AND mission_id = %s",
-            (tenant_id, mission_id),
-        )
-        if not rows:
-            raise TaskNotFoundError(
-                "蜂群 Mission 不存在",
-                details={"mission_id": mission_id, "entity": "swarm_mission"},
-            )
-        row = dict(rows[0])
+    def _mission_from_row(self, row: dict[str, Any]) -> MissionView:
         return MissionView(
             mission_id=str(row["mission_id"]),
             tenant_id=str(row["tenant_id"]),
@@ -408,14 +399,31 @@ class SwarmOrchestrator:
             updated_at=row["updated_at"],
         )
 
-    def list_missions(self, *, tenant_id: str, limit: int = 50) -> list[MissionView]:
+    def _mission_view(self, tenant_id: str, mission_id: str) -> MissionView:
         rows = self._client.fetch_all(
-            f"SELECT mission_id FROM {_MISSIONS} WHERE tenant_id = %s "
-            "ORDER BY updated_at DESC LIMIT %s",
-            (tenant_id, max(1, min(limit, 100))),
-            max_rows=max(1, min(limit, 100)),
+            f"SELECT mission_id, tenant_id, name, status, trigger_json, scope_json, "
+            f"policy_json, created_by, created_at, updated_at FROM {_MISSIONS} "
+            "WHERE tenant_id = %s AND mission_id = %s",
+            (tenant_id, mission_id),
         )
-        return [self._mission_view(tenant_id, str(row["mission_id"])) for row in rows]
+        if not rows:
+            raise TaskNotFoundError(
+                "蜂群 Mission 不存在",
+                details={"mission_id": mission_id, "entity": "swarm_mission"},
+            )
+        return self._mission_from_row(dict(rows[0]))
+
+    def list_missions(self, *, tenant_id: str, limit: int = 50) -> list[MissionView]:
+        # 单条 SELECT 直接取回全部字段，消除原先 1+N 的逐条 _mission_view 查询。
+        safe_limit = max(1, min(limit, 100))
+        rows = self._client.fetch_all(
+            f"SELECT mission_id, tenant_id, name, status, trigger_json, scope_json, "
+            f"policy_json, created_by, created_at, updated_at FROM {_MISSIONS} "
+            "WHERE tenant_id = %s ORDER BY updated_at DESC LIMIT %s",
+            (tenant_id, safe_limit),
+            max_rows=safe_limit,
+        )
+        return [self._mission_from_row(dict(row)) for row in rows]
 
     def get_mission(self, *, tenant_id: str, mission_id: str) -> MissionView:
         return self._mission_view(tenant_id, mission_id)
@@ -598,8 +606,8 @@ class SwarmOrchestrator:
         )
         specs = self._build_dag(run_id, mission, trigger_kind, trigger_payload)
         dag = SwarmDAG(specs)
-        for spec in dag.specs:
-            self._insert_task(principal.tenant_id, run_id, spec)
+        # 单条多行 INSERT 落全部 DAG 节点，避免逐节点一次数据库往返。
+        self._insert_tasks_batch(principal.tenant_id, run_id, dag.specs)
         self._set_run_status(principal.tenant_id, run_id, RunStatus.RUNNING)
         self.events.append(
             tenant_id=principal.tenant_id,
@@ -770,6 +778,54 @@ class SwarmOrchestrator:
             ),
         )
 
+    def _insert_tasks_batch(
+        self, tenant_id: str, run_id: str, specs: list[SwarmTaskSpec]
+    ) -> None:
+        """批量插入 DAG 节点：一条多行 INSERT 取代逐节点往返。"""
+        if not specs:
+            return
+        now = db_now()
+        values: list[str] = []
+        params: list[Any] = []
+        for spec in specs:
+            values.append("(%s,%s,%s,%s,%s,%s,%s,%s,'PENDING',1,%s,%s,%s,%s,%s)")
+            params.extend(
+                [
+                    new_id("swt"),
+                    tenant_id,
+                    run_id,
+                    spec.node_key,
+                    spec.role,
+                    spec.domain,
+                    spec.asset_id,
+                    _json(spec.depends_on),
+                    spec.max_attempts,
+                    spec.idempotency_key or f"{run_id}:{spec.node_key}:1",
+                    _json(spec.input),
+                    now,
+                    now,
+                ]
+            )
+        self._client.execute(
+            f"INSERT INTO {_TASKS} "
+            "(swarm_task_id, tenant_id, run_id, node_key, role, domain, asset_id, "
+            "depends_on_json, status, attempt, max_attempts, idempotency_key, "
+            "input_json, created_at, updated_at) "
+            f"VALUES {','.join(values)}",
+            tuple(params),
+        )
+
+    def _append_events(self, events: list[dict[str, Any]]) -> None:
+        """批量写事件；测试桩仅实现 append() 时逐条回退，保持兼容。"""
+        if not events:
+            return
+        batch = getattr(self.events, "append_batch", None)
+        if callable(batch):
+            batch(events)
+            return
+        for item in events:
+            self.events.append(**item)
+
     def _set_run_status(
         self, tenant_id: str, run_id: str, target: RunStatus
     ) -> None:
@@ -828,7 +884,7 @@ class SwarmOrchestrator:
 
     def _unlock_ready(self, tenant_id: str, run_id: str) -> None:
         rows = self._client.fetch_all(
-            f"SELECT node_key, status, depends_on_json FROM {_TASKS} "
+            f"SELECT swarm_task_id, node_key, status, depends_on_json FROM {_TASKS} "
             "WHERE tenant_id = %s AND run_id = %s",
             (tenant_id, run_id),
             max_rows=500,
@@ -842,6 +898,8 @@ class SwarmOrchestrator:
         while changed and rounds < 20:
             changed = False
             rounds += 1
+            # 先按依赖状态收集（保持原逐节点判定的顺序），再按目标状态合并 UPDATE。
+            transitions: list[tuple[str, str, str]] = []
             for key, row in by_key.items():
                 if str(row["status"]) != "PENDING":
                     continue
@@ -850,13 +908,46 @@ class SwarmOrchestrator:
                     str(by_key.get(dep, {}).get("status")) in ("FAILED", "CANCELLED")
                     for dep in deps
                 ):
-                    self._update_task_status(tenant_id, run_id, key, "BLOCKED")
-                    by_key[key]["status"] = "BLOCKED"
-                    changed = True
+                    transitions.append(
+                        (key, str(row["swarm_task_id"]), "BLOCKED")
+                    )
                 elif all(dep in completed for dep in deps):
-                    self._update_task_status(tenant_id, run_id, key, "READY")
-                    by_key[key]["status"] = "READY"
-                    changed = True
+                    transitions.append((key, str(row["swarm_task_id"]), "READY"))
+            if not transitions:
+                continue
+            changed = True
+            now = db_now()
+            for target in ("READY", "BLOCKED"):
+                task_ids = [
+                    task_id
+                    for _, task_id, status in transitions
+                    if status == target
+                ]
+                if not task_ids:
+                    continue
+                placeholders = ",".join(["%s"] * len(task_ids))
+                self._client.execute(
+                    f"UPDATE {_TASKS} SET status = %s, updated_at = %s "
+                    "WHERE tenant_id = %s AND run_id = %s AND status = 'PENDING' "
+                    f"AND swarm_task_id IN ({placeholders})",
+                    (target, now, tenant_id, run_id, *task_ids),
+                )
+            events: list[dict[str, Any]] = []
+            for key, task_id, target in transitions:
+                by_key[key]["status"] = target
+                events.append(
+                    {
+                        "tenant_id": tenant_id,
+                        "run_id": run_id,
+                        "type": "task.updated",
+                        "payload": {
+                            "swarm_task_id": task_id,
+                            "node_key": key,
+                            "status": target,
+                        },
+                    }
+                )
+            self._append_events(events)
 
     def tick(self, *, run_limit: int = 20) -> int:
         """执行一轮：回收过期租约、预算门禁、按 READY 任务并行 spawn。返回新 spawn 数。"""
@@ -1044,18 +1135,23 @@ class SwarmOrchestrator:
             f"AND swarm_task_id IN ({placeholders})",
             (now, tenant_id, run_id, *task_ids),
         )
-        for item in targets:
-            self.events.append(
-                tenant_id=tenant_id,
-                run_id=run_id,
-                type="task.updated",
-                payload={
-                    "swarm_task_id": str(item["swarm_task_id"]),
-                    "node_key": str(item["node_key"]),
-                    "status": "CANCELLED",
-                    "reason": reason,
-                },
-            )
+
+        self._append_events(
+            [
+                {
+                    "tenant_id": tenant_id,
+                    "run_id": run_id,
+                    "type": "task.updated",
+                    "payload": {
+                        "swarm_task_id": str(item["swarm_task_id"]),
+                        "node_key": str(item["node_key"]),
+                        "status": "CANCELLED",
+                        "reason": reason,
+                    },
+                }
+                for item in targets
+            ]
+        )
         return task_ids
 
     def _kill_agents(self, tenant_id: str, run_id: str) -> list[str]:
@@ -1076,13 +1172,17 @@ class SwarmOrchestrator:
             f"WHERE tenant_id = %s AND run_id = %s AND agent_id IN ({placeholders})",
             (now, tenant_id, run_id, *agent_ids),
         )
-        for agent_id in agent_ids:
-            self.events.append(
-                tenant_id=tenant_id,
-                run_id=run_id,
-                type="agent.status",
-                payload={"agent_id": agent_id, "status": "KILLED"},
-            )
+        self._append_events(
+            [
+                {
+                    "tenant_id": tenant_id,
+                    "run_id": run_id,
+                    "type": "agent.status",
+                    "payload": {"agent_id": agent_id, "status": "KILLED"},
+                }
+                for agent_id in agent_ids
+            ]
+        )
         return agent_ids
 
 

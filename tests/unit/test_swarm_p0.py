@@ -43,6 +43,26 @@ def test_dag_rejects_cycle_and_missing_dependency() -> None:
         SwarmDAG([SwarmTaskSpec(node_key="a", role="TRIAGE", depends_on=["missing"])])
 
 
+def test_dag_accepts_generator_without_false_duplicate_error() -> None:
+    def _specs():
+        yield SwarmTaskSpec(node_key="root", role="ORCHESTRATOR")
+        yield SwarmTaskSpec(node_key="db", role="DB_SPECIALIST", depends_on=["root"])
+
+    dag = SwarmDAG(_specs())
+    assert [spec.node_key for spec in dag.specs] == ["root", "db"]
+    assert [spec.node_key for spec in dag.ready({"root"})] == ["db"]
+
+
+def test_dag_generator_still_rejects_real_duplicate_node_key() -> None:
+    def _specs():
+        yield SwarmTaskSpec(node_key="root", role="ORCHESTRATOR")
+        yield SwarmTaskSpec(node_key="root", role="CRITIC")
+
+    with pytest.raises(RequestInvalidError) as excinfo:
+        SwarmDAG(_specs())
+    assert excinfo.value.details["reason"] == "SWARM_DAG_DUPLICATE_NODE"
+
+
 def test_dag_ready_respects_dependencies() -> None:
     dag = SwarmDAG(
         [

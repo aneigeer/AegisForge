@@ -188,6 +188,142 @@ class SwarmEventStore:
             "created_at": created,
         }
 
+    def append_batch(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """在同一个数据库连接/事务内按输入顺序批量追加事件。
+
+        每条事件需包含 ``tenant_id`` / ``run_id`` / ``type`` / ``payload``，可选
+        ``actor_agent_id`` / ``correlation_id``。同一 run 的事件按输入顺序推进
+        ``seq`` 与 ``previous_event_hash``，最终以多行 INSERT 落库；投影
+        （``SwarmProjector.snapshot``）直接读取事件/状态表，无需额外物化步骤。
+        """
+        if not events:
+            return []
+        captured: list[dict[str, Any]] = []
+        try:
+            with self._client.connection() as conn:
+                conn.begin()
+                try:
+                    with conn.cursor() as cur:
+                        chains: dict[tuple[str, str], tuple[int, str]] = {}
+                        prepared: list[tuple[Any, ...]] = []
+                        for item in events:
+                            tenant_id = str(item["tenant_id"])
+                            run_id = str(item["run_id"])
+                            key = (tenant_id, run_id)
+                            if key not in chains:
+                                cur.execute(
+                                    f"SELECT state_version FROM {_RUNS} "
+                                    "WHERE run_id = %s AND tenant_id = %s FOR UPDATE",
+                                    (run_id, tenant_id),
+                                )
+                                if cur.fetchone() is None:
+                                    raise TaskNotFoundError(
+                                        "蜂群运行不存在",
+                                        details={
+                                            "run_id": run_id,
+                                            "entity": "swarm_run",
+                                        },
+                                    )
+                                cur.execute(
+                                    f"SELECT seq, event_hash FROM {_EVENTS} "
+                                    "WHERE tenant_id = %s AND run_id = %s "
+                                    "ORDER BY seq DESC LIMIT 1",
+                                    (tenant_id, run_id),
+                                )
+                                row = cur.fetchone()
+                                if row is None:
+                                    chains[key] = (0, ZERO_HASH)
+                                else:
+                                    chains[key] = (
+                                        int(row["seq"]) + 1,
+                                        str(row["event_hash"]),
+                                    )
+                            seq, previous = chains[key]
+                            safe_payload = redact_payload(item.get("payload") or {})
+                            created = db_now()
+                            event_id = new_id("swe")
+                            event_hash = swarm_event_hash(
+                                tenant_id=tenant_id,
+                                run_id=run_id,
+                                seq=seq,
+                                event_type=str(item["type"]),
+                                actor_agent_id=item.get("actor_agent_id"),
+                                correlation_id=item.get("correlation_id"),
+                                payload=safe_payload,
+                                created_at=created,
+                                previous_event_hash=previous,
+                            )
+                            chains[key] = (seq + 1, event_hash)
+                            prepared.append(
+                                (
+                                    event_id,
+                                    tenant_id,
+                                    run_id,
+                                    seq,
+                                    str(item["type"]),
+                                    item.get("actor_agent_id"),
+                                    item.get("correlation_id"),
+                                    json.dumps(
+                                        safe_payload, ensure_ascii=False, sort_keys=True
+                                    ),
+                                    previous,
+                                    event_hash,
+                                    created,
+                                )
+                            )
+                            captured.append(
+                                {
+                                    "event_id": event_id,
+                                    "tenant_id": tenant_id,
+                                    "run_id": run_id,
+                                    "seq": seq,
+                                    "type": str(item["type"]),
+                                    "actor_agent_id": item.get("actor_agent_id"),
+                                    "correlation_id": item.get("correlation_id"),
+                                    "payload": safe_payload,
+                                    "previous_event_hash": previous,
+                                    "event_hash": event_hash,
+                                    "created_at": created,
+                                }
+                            )
+                        # 单条多行 INSERT 消除逐事件往返；分块避免单包过大。
+                        chunk_size = 100
+                        for start in range(0, len(prepared), chunk_size):
+                            chunk = prepared[start : start + chunk_size]
+                            values = ",".join(
+                                ["(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"] * len(chunk)
+                            )
+                            params: list[Any] = []
+                            for row in chunk:
+                                params.extend(row)
+                            cur.execute(
+                                f"INSERT INTO {_EVENTS} "
+                                "(event_id, tenant_id, run_id, seq, type, actor_agent_id, "
+                                "correlation_id, payload_json, previous_event_hash, "
+                                "event_hash, created_at) "
+                                f"VALUES {values}",
+                                tuple(params),
+                            )
+                    conn.commit()
+                except TaskNotFoundError:
+                    conn.rollback()
+                    raise
+                except pymysql.MySQLError:
+                    conn.rollback()
+                    raise
+        except TaskNotFoundError:
+            raise
+        except pymysql.MySQLError as exc:
+            raise DatabaseQueryError(
+                "蜂群事件写入失败",
+                details={
+                    "run_id": str(events[0].get("run_id")),
+                    "mysql_error_code": exc.args[0] if exc.args else None,
+                    "mysql_error": str(exc),
+                },
+            ) from None
+        return captured
+
     def list_after(
         self,
         *,
