@@ -358,7 +358,7 @@ def test_g04_request_compensation_requires_original_approval() -> None:
 
 
 # --------------------------------------------------------------------------
-# G06：非 MySQL 域必须显式失败，不得假装能诊断
+# G06：未知域必须显式失败，不得假装能诊断（四域已接入只读派发）
 # --------------------------------------------------------------------------
 def test_g06_unsupported_domain_fails_closed() -> None:
     from datetime import datetime, timedelta, timezone
@@ -399,8 +399,8 @@ def test_g06_unsupported_domain_fails_closed() -> None:
         agent_id="a1",
         task={
             "swarm_task_id": "task-1",
-            "domain": "k8s",
-            "input": {"domain": "k8s"},
+            "domain": "redis",
+            "input": {"domain": "redis"},
             "linked_task_id": "lk-1",
         },
         lease=lease,

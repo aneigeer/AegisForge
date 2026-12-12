@@ -27,6 +27,8 @@ from core.tools.contracts import (
     ToolStatus,
 )
 from core.tools.registry import ToolRegistry
+from core.plugins.host.observer_tools import build_host_observer_registry
+from core.plugins.k8s.observer_tools import build_k8s_observer_registry
 from database.observers import build_observer_registry
 
 
@@ -218,11 +220,13 @@ def build_appsec_observer_registry(
 def build_worker_readonly_registry(
     *, allowed_roots: Sequence[Path] | None = None
 ) -> ToolRegistry:
-    """构造 Worker 只读派发器注册表：DB 观察器 + AppSec 只读扫描。"""
+    """构造 Worker 只读派发器注册表：DB 观察器 + AppSec + K8s + Host。"""
     combined = ToolRegistry()
     for registry in (
         build_observer_registry(),
         build_appsec_observer_registry(allowed_roots=allowed_roots),
+        build_k8s_observer_registry(),
+        build_host_observer_registry(),
     ):
         for name in registry.names():
             combined.register(registry.get(name))

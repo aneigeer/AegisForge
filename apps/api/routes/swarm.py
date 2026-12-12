@@ -77,6 +77,10 @@ class CompensateRequest(BaseModel):
     after: str = Field(min_length=1, max_length=64)
 
 
+class DiagnosisProposeRequest(BaseModel):
+    diagnosis: dict[str, Any] = Field(default_factory=dict)
+
+
 def _orchestrator(client: MysqlClient) -> SwarmOrchestrator:
     return SwarmOrchestrator(client)
 
@@ -626,6 +630,37 @@ def propose_change(
         ttl_s=body.ttl_s,
         environment_id=body.environment_id,
     )
+
+
+@router.post("/runs/{run_id}/diagnosis-propose", include_in_schema=False)
+def trigger_diagnosis_proposal(
+    run_id: str,
+    body: DiagnosisProposeRequest,
+    principal: Principal = Depends(get_principal),
+    client: MysqlClient = Depends(get_control_client),
+    tasks: TaskService = Depends(get_task_service),
+    approvals=Depends(get_approval_service),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """G14：按 Mission 策略将诊断结论转为待审批提案（默认不动作，绝不自动批准）。"""
+    ensure_permission(principal, Permission.SWARM_CONTROL)
+    orchestrator = _orchestrator(client)
+    orchestrator.get_run(tenant_id=principal.tenant_id, run_id=run_id)
+    service = SwarmChangeService(
+        client=client,
+        tasks=tasks,
+        approvals=approvals,
+        orchestrator=orchestrator,
+        auto_approve_enabled=settings.swarm_auto_approve_enabled,
+    )
+    result = service.trigger_from_diagnosis(
+        principal=principal,
+        run_id=run_id,
+        diagnosis=body.diagnosis,
+    )
+    if result is None:
+        return {"triggered": False, "run_id": run_id, "status": "NO_ACTION"}
+    return result
 
 
 @router.post("/tasks/{swarm_task_id}/compensate")

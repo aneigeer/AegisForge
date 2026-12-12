@@ -11,6 +11,8 @@ from core.plugins.appsec.observer_tools import (
     build_appsec_observer_registry,
     build_worker_readonly_registry,
 )
+from core.plugins.host.observer_tools import build_host_observer_registry
+from core.plugins.k8s.observer_tools import build_k8s_observer_registry
 from core.swarm.lease import LeaseHandle
 from core.swarm.runtime import AgentRuntime
 from core.tools.contracts import ToolContext, ToolStatus
@@ -65,15 +67,19 @@ def test_worker_readonly_registry_keeps_mysql_observers_intact() -> None:
     assert len(base_names) == 10
     appsec_names = set(build_appsec_observer_registry().names())
     assert appsec_names == {"appsec_scan_repo"}
+    k8s_names = set(build_k8s_observer_registry().names())
+    assert k8s_names == {"k8s_probe_manifests"}
+    host_names = set(build_host_observer_registry().names())
+    assert host_names == {"host_probe_baseline"}
 
     combined = build_worker_readonly_registry()
-    assert set(combined.names()) == base_names | appsec_names
+    assert set(combined.names()) == (
+        base_names | appsec_names | k8s_names | host_names
+    )
     assert all(d.side_effect == "read" for d in combined.definitions())
 
 
-def test_agent_runtime_routes_appsec_and_keeps_k8s_fail_closed(
-    monkeypatch,
-) -> None:
+def test_agent_runtime_routes_appsec_k8s_and_host(monkeypatch) -> None:
     captured: list[tuple[str, set[str]]] = []
 
     class _FakeClient:
@@ -198,5 +204,20 @@ def test_agent_runtime_routes_appsec_and_keeps_k8s_fail_closed(
         },
         lease=lease,
     )
-    assert k8s_outcome.status == "FAILED"
-    assert k8s_outcome.error_code == "SWARM_DOMAIN_UNAVAILABLE"
+    assert k8s_outcome.status == "SUCCEEDED"
+    assert captured[1][1] == {"k8s_probe_manifests"}
+
+    host_outcome = runtime.run_task(
+        tenant_id="t1",
+        run_id="r1",
+        agent_id="a1",
+        task={
+            "swarm_task_id": "task-host",
+            "domain": "host",
+            "input": {"domain": "host"},
+            "linked_task_id": "lk-host",
+        },
+        lease=lease,
+    )
+    assert host_outcome.status == "SUCCEEDED"
+    assert captured[2][1] == {"host_probe_baseline"}

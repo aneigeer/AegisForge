@@ -99,11 +99,17 @@ class Planner:
         max_steps: int = 8,
         max_tool_calls: int = 10,
         plan_max_tokens: int = PLAN_MAX_TOKENS,
+        cross_domain_min_observations: int = 0,
     ) -> None:
         self._gateway = gateway
         self._registry = registry
         self._max_steps = max_steps
         self._max_tool_calls = max_tool_calls
+        # G23：小模型档位的跨维度观测强化，默认 0 保持通用行为；只有显式配置
+        # 且预算允许时才追加提示，绝不下调 tool_calls >= 2 的既有验收门槛。
+        self._cross_domain_min_observations = max(
+            0, int(cross_domain_min_observations)
+        )
         # P2-T1：计划输出预算可下调。本地小模型在长输出上会拖住单 worker 队列，
         # 超时后服务端仍继续生成（见 §23）；下调上限把最坏阻塞时间压到可接受区间。
         self._plan_max_tokens = max(256, int(plan_max_tokens))
@@ -412,6 +418,13 @@ class Planner:
                 "至少从 2 个互补的只读维度采集证据（如锁/阻塞树 + 活跃会话/查询统计/表或实例状态）。"
                 "当已收集 >= 2 条不同维度证据且足以支撑结论或列出证据缺口时，再给出 action=stop。\n"
             )
+            if 0 < self._cross_domain_min_observations <= self._max_tool_calls:
+                required = self._cross_domain_min_observations
+                rule_8 += (
+                    f"强化要求（小模型档位显式开启）：在 action=stop 前至少完成 "
+                    f"{required} 次来自不同观测维度的只读工具调用；"
+                    "未达到时必须继续观测，或明确列出证据缺口。\n"
+                )
             rule_10 = (
                 "10. 预算有限：已执行 3 个以上步骤、或在取得至少 2 个互补观测后"
                 "证据已能支撑/否定一个根因时，必须 action=stop；"

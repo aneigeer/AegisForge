@@ -578,6 +578,59 @@ class SwarmChangeService:
             "expires_at": detail.expires_at.isoformat(),
         }
 
+    def trigger_from_diagnosis(
+        self,
+        *,
+        principal: Principal,
+        run_id: str,
+        diagnosis: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        """G14：显式的“诊断 → 提案”触发点（只创建待审批单）。
+
+        - 默认不动作：仅当 mission.policy.diagnosis_proposal.enabled=true 且症状命中、
+          并声明 tool_name 时才继续（``diagnosis_proposal_rule`` 纯函数判定）；
+        - 复用 ``propose()`` 的 G15 门禁与 ApprovalService 创建逻辑，未批准前任务严格
+          停留在 WAITING_APPROVAL；本方法**绝不**自动批准或执行写操作；
+        - 诊断规则参数中的 auto_approve / l4_auto 会被显式剔除，防止规则层绕过人工审批。
+        """
+        policy = self._mission_policy(principal.tenant_id, run_id)
+        draft = diagnosis_proposal_rule(policy, diagnosis)
+        if draft is None:
+            return None
+        fixer_task_id = self._orchestrator.attach_fixer_task(
+            tenant_id=principal.tenant_id,
+            run_id=run_id,
+            proposal={**draft, "source": "diagnosis_proposal"},
+        )
+        if not fixer_task_id:
+            return None
+        rows = self._client.fetch_all(
+            f"SELECT input_json FROM {_TASKS} "
+            "WHERE tenant_id = %s AND swarm_task_id = %s",
+            (principal.tenant_id, fixer_task_id),
+        )
+        existing = _loads(rows[0].get("input_json")) if rows else {}
+        if existing.get("approval_id"):
+            return {
+                "triggered": True,
+                "approval_id": str(existing["approval_id"]),
+                "swarm_task_id": str(fixer_task_id),
+                "status": "EXISTING",
+            }
+        params = dict(draft.get("params") or {})
+        # G14 红线：诊断规则只能“请求审批”，不能顺带请求自动授信。
+        params.pop("auto_approve", None)
+        params.pop("l4_auto", None)
+        result = self.propose(
+            principal=principal,
+            swarm_task_id=str(fixer_task_id),
+            tool_name=str(draft["tool_name"]),
+            params=params,
+            operator_note="diagnosis_proposal",
+        )
+        result["triggered"] = True
+        return result
+
     def auto_propose(
         self, *, principal: Principal, swarm_task_id: str
     ) -> dict[str, Any] | None:

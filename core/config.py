@@ -225,6 +225,11 @@ class Settings(BaseSettings):
     agent_max_seconds: float = Field(default=300.0, gt=0, le=3_600)
     agent_max_duplicate_calls: int = Field(default=2, ge=1, le=10)
     agent_no_progress_threshold: int = Field(default=2, ge=1, le=10)
+    # G23：小模型档位的跨维度观测步数强化。默认 0 = 保持通用提示行为；
+    # 显式配置 >0 时才要求“stop 前至少完成 N 次不同维度只读观测”。
+    agent_planner_cross_domain_min_observations: int = Field(
+        default=0, ge=0, le=5
+    )
     recover_on_startup: bool = True
     # 启动恢复护栏：单次启动最多恢复多少任务、最多花多少秒（防止历史积压拖垮启动）。
     recover_max_tasks: int = Field(default=100, ge=1, le=10_000)

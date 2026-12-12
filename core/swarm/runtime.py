@@ -27,6 +27,8 @@ from core.tasks.repository import TaskRepository
 from core.tasks.service import TaskService
 from core.tools.contracts import ToolContext
 from core.plugins.appsec.observer_tools import build_appsec_observer_registry
+from core.plugins.host.observer_tools import build_host_observer_registry
+from core.plugins.k8s.observer_tools import build_k8s_observer_registry
 from database.mysql.connection import MysqlClient, MysqlIdentity
 from database.observers import build_observer_registry
 
@@ -198,6 +200,10 @@ class AgentRuntime:
                 engine = "postgresql"
             elif domain == "appsec":
                 engine = "appsec"
+            elif domain == "k8s":
+                engine = "kubernetes"
+            elif domain == "host":
+                engine = "host"
             else:
                 engine = "mysql"
 
@@ -280,12 +286,12 @@ class AgentRuntime:
             return AgentOutcome(status="FAILED", error_code="SWARM_KILLED", summary="Run 已终止")
         task_id = str(task["swarm_task_id"])
         linked_task_id = task.get("linked_task_id")
-        # Wave 2 / G06：按域路由只读工具。当前 database/postgresql/appsec 已接入
-        # 017 只读派发链；k8s/host 的 observer 适配器尚未接入外部集群/节点探针，
-        # 明确失败（fail closed），不假装能诊断。
+        # Wave 2 / G06：四域只读路由。database/postgresql/appsec/k8s/host 均走
+        # 017 只读派发链；未知域仍 fail closed。k8s/host 只消费离线事实，外部
+        # 集群/主机不可达时由观察工具返回结构化降级（FACTS_UNAVAILABLE）。
         input_payload = task.get("input") if isinstance(task.get("input"), dict) else {}
         domain = str(task.get("domain") or input_payload.get("domain") or "database")
-        if domain not in ("database", "postgresql", "appsec"):
+        if domain not in ("database", "postgresql", "appsec", "k8s", "host"):
             return AgentOutcome(
                 status="FAILED",
                 error_code="SWARM_DOMAIN_UNAVAILABLE",
@@ -295,6 +301,12 @@ class AgentRuntime:
         if domain == "appsec":
             engine = "appsec"
             base = build_appsec_observer_registry()
+        elif domain == "k8s":
+            engine = "kubernetes"
+            base = build_k8s_observer_registry()
+        elif domain == "host":
+            engine = "host"
+            base = build_host_observer_registry()
         else:
             engine = (
                 "postgresql"
@@ -374,6 +386,13 @@ class AgentRuntime:
             remote,
             max_steps=budget.max_steps,
             max_tool_calls=budget.max_tool_calls,
+            cross_domain_min_observations=int(
+                getattr(
+                    self._settings,
+                    "agent_planner_cross_domain_min_observations",
+                    0,
+                )
+            ),
         )
 
         def _kill() -> bool:
