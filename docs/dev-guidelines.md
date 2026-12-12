@@ -26,6 +26,19 @@
 - 未验证代码不得标记完成；集成测试依赖 LAB 时，缺失环境必须显式记录为 SKIPPED/NOT_VERIFIED。
 - 禁止提交 `.env`、真实 DSN、Token、私钥、生产连接串。
 
+## 本地环境与隔离集成测试（P2-02）
+
+- **推荐 Python 3.12**：CI 主力单测 job 固定 3.12；3.14+ 在 `tests/property` 联合收集时存在
+  `ast.iter_child_nodes` 段错误风险。先运行 `.\.venv\Scripts\python.exe scripts/check_python_env.py --json`
+  自检；`--strict` 可用作发布门禁（非推荐版本返回 1）。
+- **隔离集成测试**：`.\.venv\Scripts\python.exe scripts/run_integration_tests.py` 使用独立
+  Compose project（`dbguardian-integration-test`）、独立端口（MySQL 13307/control 13308、PG 15432）
+  与独立测试卷，只启动 `control_db / mysql_lab / pg_lab`，测试结束默认 `down -v` 清理，便于干净复跑。
+  测试账号/密码为一次性测试值，不读取或改写生产 `.env`；Docker 不可用时输出 `NOT_VERIFIED`。
+- **Compose 覆盖层**：`docker-compose.integration-test.yml` 仅调整数据库服务为 `restart: no` 并设置独立
+  project name，不修改 `docker-compose.yml` 生产模板。运维若手工使用，请同时设置
+  `DG_CONTROL_PORT=13308`、`DG_MYSQL_PORT=13307`、`DG_PG_PORT=15432` 与一次性测试密码。
+
 ## 双引擎约束
 
 - 所有工具与证据必须标注 `db_engine`；不得把 PG 能力假设套用到 MySQL，反之亦然。

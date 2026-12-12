@@ -61,6 +61,7 @@ jobs:
             --include='*.json' --include='*.md' --include='*.ps1' --include='*.sql' \
             --include='*.txt' --include='*.example' \
             --exclude-dir=.git --exclude-dir=.venv --exclude-dir=项目规划 --exclude-dir=runs \
+            --exclude-dir=.codeartsdoer --exclude-dir=node_modules \
             --exclude-dir=__pycache__ --exclude=ci_check.ps1 \
             --exclude=test_w09_redaction_engine.py --exclude=test_w09_redaction_gate.py \
             --exclude=test_w09_redaction_wiring.py .; then

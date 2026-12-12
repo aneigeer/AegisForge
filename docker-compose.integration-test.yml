@@ -1,0 +1,38 @@
+# 隔离集成测试覆盖层（P2-02）：仅测试用，不进入生产部署模板。
+#
+# 用法：
+#   docker compose -f docker-compose.yml -f docker-compose.integration-test.yml \
+#     -p dbguardian-integration-test up -d --wait control_db mysql_lab pg_lab
+#
+# 独立 project name + 独立端口（13307/13308/15432）+ 独立卷，密码由
+# scripts/run_integration_tests.py 以一次性测试值注入；不读取/改写生产 .env。
+# 该文件只把数据库服务的 restart 改为 no，避免测试后残留自动重启。
+name: dbguardian-integration-test
+
+services:
+  control_db:
+    restart: "no"
+  mysql_lab:
+    restart: "no"
+  pg_lab:
+    restart: "no"
+
+networks:
+  control_net:
+    name: dbguardian_it_control_net
+  lab_net:
+    name: dbguardian_it_lab_net
+  model_net:
+    name: dbguardian_it_model_net
+
+volumes:
+  control_data:
+    name: dbguardian_it_control_data
+  mysql_lab_data:
+    name: dbguardian_it_mysql_lab_data
+  pg_lab_data:
+    name: dbguardian_it_pg_lab_data
+  model_data:
+    name: dbguardian_it_model_data
+  minio_data:
+    name: dbguardian_it_minio_data

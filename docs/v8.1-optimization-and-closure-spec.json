@@ -1,0 +1,137 @@
+{
+  "schema_version": "8.1.0",
+  "product_name": "AegisForge",
+  "document_title": "AegisForge V8.1 性能优化、前端收口、阻塞闭环与热点重构规范",
+  "generated_at": "2026-12-12T14:05:00+08:00",
+  "repo_root_hint": "D:/DBGuaredian",
+  "intended_audience": "External AI Coding Agent",
+  "execution_contract": {
+    "purpose": "围绕当前 AegisForge 代码库中已实测定位的 5 类工程优化点按优先级推进：1）Track P0：修复 SwarmDAG 迭代器Bug、优化 Swarm 控制面串行 DB 往返热点、补齐 /console 登录态与前端文档对齐；2）Track P1：打通 k8s/host 只读观察器、定义 G14 诊断→提案触发点并补齐小模型多步约束；3）Track P2：按复杂度热点拆解核心巨型函数，统一测试环境与 CI 口径。",
+    "strict_rules": [
+      "严禁修改 docs/w12/ 目录下任何文件（git diff --name-only docs/w12 必须为空），不破坏 OpenAPI 基线。",
+      "严禁破坏 INV-06 核心零依赖契约：pyproject.toml 的 [project.dependencies] 必须始终保持 []；scripts/verify_invariants.py --self-test --json 必须返回 0。",
+      "严禁破坏既有核心安全红线：无审批不执行（P0/P1 与污点汇参数强制 HITL）、宪法锁只读保护、凭证/映射零明文、认证默认 fail closed。",
+      "Windows 环境下所有 pytest 必须严格串行执行（-o addopts=\"\" -q -p no:cacheprovider）；未经用户明确确认不得执行 git commit 或 git push。",
+      "所有性能数据、测试数与验证结论必须来自实际执行命令输出，不可用环境一律如实标注，绝不编造指标。"
+    ]
+  },
+  "tracks": [
+    {
+      "id": "OPT-P0-01",
+      "priority": "P0",
+      "title": "修复 SwarmDAG 迭代器消费缺陷",
+      "area": "core/swarm/orchestrator.py::SwarmDAG.__init__",
+      "problem": "SwarmDAG.__init__（约 219-225 行）先用 {spec.node_key: spec for spec in specs} 消费了一次 specs，紧接着又调用 len(list(specs)) 校验重复键。若传入生成器或一次性迭代器，第二次 list(specs) 为空，会误抛 SWARM_DAG_DUPLICATE_NODE。",
+      "changes": [
+        "在 SwarmDAG.__init__ 入口先执行 items = list(specs)，再基于 items 构建 self._specs 与长度比较。",
+        "在 tests/unit/ 对应单元测试中补充传入生成器/迭代器的回归用例（验证无重复正常构造、有重复准确报错）。"
+      ],
+      "acceptance_criteria": [
+        "传入生成器形式的 SwarmTaskSpec 序列可正常完成 DAG 构造与拓扑校验。",
+        "原有重复 node_key 报错语义与错误码保持不变。"
+      ]
+    },
+    {
+      "id": "OPT-P0-02",
+      "priority": "P0",
+      "title": "消除 Swarm 控制面热路径的串行 MySQL 往返",
+      "area": "core/swarm/orchestrator.py, core/swarm/projector.py (SwarmEventStore)",
+      "baseline_evidence": "docs/experiments/2026-12-09/soak_report.json 显示 create P95=585.4ms、kill P95=470.7ms、graph P95=223.7ms；纯逻辑计算在亚微秒级，延迟大头在控制面单行 INSERT/UPDATE 与逐条 event append 引起的几十次串行 DB 往返。",
+      "problem": [
+        "start_run() 对每个 DAG 节点逐条执行 _insert_task()，随后 _update_task_status() 与 _unlock_ready() 又逐节点执行 SELECT + UPDATE + events.append()。",
+        "_cancel_tasks() 与 _kill_agents() 虽然已合并 UPDATE 为 IN (...)，但随后仍用 for 循环逐条调用 self.events.append()。",
+        "list_missions()（约 411-418 行）先查 mission_id 列表再逐条调用 _mission_view()，存在 1+N 查询。"
+      ],
+      "changes": [
+        "为 SwarmEventStore 增加 append_batch(...)：在同一数据库连接/事务上下文内连续拉取最新 seq/prev_hash 并依次推进计算哈希链，批量写入事件后再统一更新投影快照。",
+        "在 SwarmOrchestrator 中为 start_run() 增加批量插入任务与批量状态变更（_insert_tasks_batch / _unlock_ready 批量 UPDATE），并使 _cancel_tasks()、_kill_agents() 改用 append_batch()。",
+        "将 list_missions() 改为单条 SELECT 全部字段后直接构造 MissionView，消除 1+N 查询。",
+        "保持事件哈希链 canonical_digest 与每条事件 seq 连续递增语义 100% 等价。"
+      ],
+      "acceptance_criteria": [
+        "Swarm 相关单元与集成测试（test_swarm_p0*、test_swarm_hardening*、test_swarm_wave*）全绿，事件哈希链校验与并发租约行为完全一致。",
+        "在 control_db 可用环境下复跑 scripts/soak_swarm.py --iterations 15，记录优化前后的 create / kill / graph P95 对比。"
+      ]
+    },
+    {
+      "id": "OPT-P0-03",
+      "priority": "P0",
+      "title": "补齐 /console 登录态与前端入口收口治理",
+      "area": "apps/web/index.html, apps/web/swarm/app.js, apps/web/swarm-react/",
+      "problem": [
+        "SEC-01 将 auth_mode 默认设为 fail-closed 的 token 模式，但 /console（apps/web/index.html:1309-1322 的 api()）未显式携带 credentials: 'include' 契约，且整页无 /v1/auth/login 登录入口或 401 引导。",
+        "旧 /swarm（apps/web/swarm/app.js:551-581）创建 Mission 与 Kill 仍使用阻塞式 window.prompt()，且前端四套入口（/console、/swarm、/swarm/portal、/swarm-next）各自维护鉴权与请求封装。",
+        "状态文档中仍遗留“旧 /swarm 静态页把 Bearer token 放 localStorage”的过时描述（实际源码已切换 Cookie）。"
+      ],
+      "changes": [
+        "在 apps/web/index.html 的 api() 中显式设置 credentials: 'include'，并增加轻量登录/登出状态栏及 401 时引导调用 POST /v1/auth/login（支持 username/password/tenant_id/otp）的弹窗或内联表单，严禁把任何 token 写入 localStorage/sessionStorage。",
+        "评估将旧 /swarm 的 prompt() 替换为轻表单或提供一键跳转至 /swarm-next 的明确提示，同步更新状态记录确保文档与源码一致。",
+        "保持 /console 与 /swarm 的严格 CSP（无不安全内联注入）及 /swarm-next 的同源 script-src 约束。"
+      ],
+      "acceptance_criteria": [
+        "在 auth_mode=token 且未预先访问 /swarm-next 的情况下，直接打开 /console 可完成 Cookie 登录并正常调通任务/审批/审计接口。",
+        "全仓 apps/web/ 下除主题偏好外零 localStorage/sessionStorage 凭据读写。"
+      ]
+    },
+    {
+      "id": "OPT-P1-01",
+      "priority": "P1",
+      "title": "打通 k8s/host 只读观察器与 G14 诊断→提案闭环（G06 / G14 / G23）",
+      "area": "core/swarm/runtime.py, core/swarm/registry.py, core/swarm/change.py, core/agent/planner.py",
+      "problem": [
+        "G06：core/swarm/runtime.py:283-294 仅接入 database/postgresql/appsec 只读派发，k8s 与 host 域直接返回 SWARM_DOMAIN_UNAVAILABLE。",
+        "G14：core/swarm/change.py 中 diagnosis_proposal_rule() 已实现且默认不动作，缺少清晰的触发位置与集成验证。",
+        "G23：本地 7B 模型在多步诊断测试中仍可能于第 1 次工具调用后提前 stop（docs/experiments/2026-12-09/g23-real-model.md）。"
+      ],
+      "changes": [
+        "G06：复用 core/plugins/k8s 与 core/plugins/host 既有只读采集/基线能力封装只读 observer registry 并接入 ReadonlyDispatchQueue，对外部集群/主机不可达场景保持显式结构化降级或 fail-closed，不虚报结果。",
+        "G14：新增显式的“诊断→提案”触发点（默认仍受 Mission 策略开关控制，只经 ApprovalService 创建待审批单，绝不绕过 ToolGateway 或自动批准执行）并补齐单元/集成测试。",
+        "G23：在不下调 tool_calls >= 2 验收门槛的前提下，在 Planner 中为小模型档位增加可配置的跨维度观测步数提示强化选项（默认保持通用行为，需显式开启或按配置生效）。"
+      ],
+      "acceptance_criteria": [
+        "Swarm 四域（database / appsec / k8s / host）只读观察在离线清单/沙箱夹具下均可完成闭环并保留诚实边界。",
+        "G14 触发链路在未批准前严格停留在 WAITING_APPROVAL，且可被拒绝/撤回。"
+      ]
+    },
+    {
+      "id": "OPT-P2-01",
+      "priority": "P2",
+      "title": "拆分高复杂度巨型函数并统一局部重构等价性验证",
+      "area": "apps/api/main.py, core/approval/service.py, core/agent/loop.py, core/gateway/tool_gateway.py, apps/cli/secops_gate.py",
+      "baseline_evidence": "scripts/_analysis/complexity_report.py 实测热点：apps/api/main.py::create_app (393L, 58br), core/approval/service.py::consume (340L, 35br), core/agent/loop.py::run (331L, 32br), core/gateway/tool_gateway.py::execute (313L, 26br), apps/cli/secops_gate.py::run_gate (309L, 52br)。",
+      "changes": [
+        "优先拆分 apps/api/main.py::create_app：将配置初始化、lifespan 恢复与审计快照、路由注册、静态站点挂载拆为职责单一的私有装配函数，保持 create_app() 外部签名与行为完全不变。",
+        "按逐函数回归测试先行的原则，将 ApprovalService.consume、AgentLoop.run、ToolGateway.execute 与 run_gate 中的阶段校验/前置拦截/后置审计拆分为清晰子步骤（先拆最安全的校验与响应组装段，不改变异常类型、错误码与锁/事务边界）。",
+        "对 core/plugins/appsec/analyzer.py 与 core/diagnosis/analyzers.py 中分支过深（>50 分支）的诊断规则探索规则表/策略映射化简。"
+      ],
+      "acceptance_criteria": [
+        "每次拆分后执行对应领域全套单测及 scripts/_analysis/complexity_report.py，目标函数行数与分支数明显下降且公共接口、错误语义零回归。"
+      ]
+    },
+    {
+      "id": "OPT-P2-02",
+      "priority": "P2",
+      "title": "收敛本地测试环境（Python 3.12 对齐 + 一键隔离集成环境）",
+      "area": "scripts/, docker-compose*.yml, .github/workflows/ci.yml",
+      "problem": [
+        "本地 Python 3.14.7 运行 tests/property 联合收集触发 ast.iter_child_nodes segfault（exit 139），与 CI 主力 job（3.12）错位。",
+        "集成测试存在约 197 项因缺 DG_ADMIN_DSN DELETE 权限或 PG 5432 被跳过，且只追加表历史数据持续累积。"
+      ],
+      "changes": [
+        "在开发者环境脚本或文档中明确推荐并支持 Python 3.12 虚拟环境自检提示（发现 3.14 运行全量 property 测试时给出明确提示）。",
+        "补充隔离集成测试引导脚本或 Compose test profile（仅测试用独立库/账号，不污染生产模板），支持一键启动 MySQL + PG 并执行清理后复跑集成测试。"
+      ],
+      "acceptance_criteria": [
+        "scripts/ci_check.ps1 与 scripts/verify_invariants.py --self-test --json 全部通过，docs/w12/ 无任何改动。"
+      ]
+    }
+  ],
+  "verification_commands": [
+    ".venv/Scripts/python.exe scripts/verify_invariants.py --check --json",
+    ".venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json",
+    ".venv/Scripts/python.exe -m pytest tests/unit -o addopts=\"\" -q -p no:cacheprovider",
+    ".venv/Scripts/python.exe scripts/_analysis/complexity_report.py",
+    "powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1",
+    "git diff --name-only docs/w12"
+  ]
+}

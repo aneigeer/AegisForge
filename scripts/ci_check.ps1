@@ -9,17 +9,21 @@ if (-not (Test-Path $Python)) { $Python = 'python' }
 $Failures = @()
 $Skipped = @()
 
-Write-Host '== 1/4 compileall =='
+Write-Host '== 1/5 python env =='
+& $Python (Join-Path $Root 'scripts\check_python_env.py') --json
+if ($LASTEXITCODE -ne 0) { $Failures += 'python env check' }
+
+Write-Host '== 2/5 compileall =='
 & $Python -m compileall -q (Join-Path $Root 'apps'), (Join-Path $Root 'core'), (Join-Path $Root 'database'), (Join-Path $Root 'scripts')
 if ($LASTEXITCODE -ne 0) { $Failures += 'compileall' }
 
-Write-Host '== 2/4 unit tests =='
+Write-Host '== 3/5 unit tests =='
 Push-Location $Root
 & $Python -m pytest tests/unit -q
 if ($LASTEXITCODE -ne 0) { $Failures += 'pytest tests/unit' }
 Pop-Location
 
-Write-Host '== 3/4 docker compose config =='
+Write-Host '== 4/5 docker compose config =='
 $Docker = Get-Command docker -ErrorAction SilentlyContinue
 if ($null -eq $Docker) {
     $Skipped += 'docker compose config（未安装 docker）'
@@ -56,7 +60,7 @@ if ($null -eq $Docker) {
     }
 }
 
-Write-Host '== 4/4 secret scan =='
+Write-Host '== 5/5 secret scan =='
 $Extensions = @('.py', '.toml', '.yml', '.yaml', '.json', '.md', '.ps1', '.sql', '.txt', '.example', '.cfg', '.ini')
 $ExcludedPrefixes = @(
     (Join-Path $Root '.venv'),
@@ -66,6 +70,8 @@ $ExcludedPrefixes = @(
     (Join-Path $Root 'deploy\pg_lab'),
     (Join-Path $Root '.pytest_cache'),
     (Join-Path $Root '.screenshots'),
+    (Join-Path $Root '.codeartsdoer'),
+    (Join-Path $Root 'apps\web\swarm-react\node_modules'),
     (Join-Path $Root 'dbguardian.egg-info'),
     (Join-Path $Root 'aegisforge.egg-info')
 )
