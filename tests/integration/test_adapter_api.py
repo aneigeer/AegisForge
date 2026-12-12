@@ -11,6 +11,14 @@ from core.config import get_settings
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture(autouse=True)
+def _dev_local_auth(monkeypatch):
+    monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def test_mysql_tools_list_and_call() -> None:
     with TestClient(app) as client:
         listed = client.get("/adapters/mysql/tools")

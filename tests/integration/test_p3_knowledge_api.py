@@ -33,6 +33,14 @@ pytestmark = pytest.mark.integration
 TENANT = "tenant_local"
 
 
+@pytest.fixture(autouse=True)
+def _dev_local_auth(monkeypatch):
+    monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def _service() -> MemoryService:
     settings = get_settings()
     client = MysqlClient(

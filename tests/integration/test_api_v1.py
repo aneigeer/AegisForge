@@ -21,9 +21,14 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def client() -> TestClient:
-    with TestClient(app) as test_client:
-        yield test_client
+def client(monkeypatch) -> TestClient:
+    monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)

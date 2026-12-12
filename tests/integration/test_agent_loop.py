@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 
 from apps.api.main import app
+from core.config import get_settings
 from core.agent.budget import AgentBudget
 from core.agent.loop import AgentLoop
 from core.agent.planner import Planner
@@ -456,19 +457,24 @@ def test_real_lock_wait_is_observed(
 
 
 def test_api_run_end_to_end_with_fake_provider(rw_client, monkeypatch) -> None:
-    with TestClient(app) as client:
-        created = client.post("/tasks", json={"goal": "数据库出现锁等待，请只读诊断"})
-        assert created.status_code == 200, created.text
-        task_id = created.json()["task_id"]
+    monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            created = client.post("/tasks", json={"goal": "数据库出现锁等待，请只读诊断"})
+            assert created.status_code == 200, created.text
+            task_id = created.json()["task_id"]
 
-        response = client.post(f"/tasks/{task_id}/run")
-        assert response.status_code == 200, response.text
-        body = response.json()
-        assert body["stop_reason"] == "planned_stop"
-        assert body["task"]["status"] == "COMPLETED"
-        assert body["tool_calls"] >= 1
-        assert body["trajectory_path"]
+            response = client.post(f"/tasks/{task_id}/run")
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["stop_reason"] == "planned_stop"
+            assert body["task"]["status"] == "COMPLETED"
+            assert body["tool_calls"] >= 1
+            assert body["trajectory_path"]
 
-        detail = client.get(f"/tasks/{task_id}")
-        assert detail.status_code == 200
-        assert detail.json()["status"] == "COMPLETED"
+            detail = client.get(f"/tasks/{task_id}")
+            assert detail.status_code == 200
+            assert detail.json()["status"] == "COMPLETED"
+    finally:
+        get_settings.cache_clear()

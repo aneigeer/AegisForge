@@ -100,6 +100,7 @@ jobs:
           for i in $(seq 1 60); do
             if docker exec ci-mysql mysqladmin --protocol=TCP -h 127.0.0.1 -uroot -pCHANGE_ME_CI_ROOT ping --silent; then
               sudo chmod a+rx /var/lib/mysql
+              python -c "import shutil; print('mysql datadir disk_usage:', shutil.disk_usage('/var/lib/mysql/'))"
               break
             fi
             if [ "$i" -eq 60 ]; then
@@ -115,7 +116,7 @@ jobs:
       - name: Bootstrap MySQL and migrations
         run: python scripts/bootstrap_mysql.py
       - name: Integration tests (PostgreSQL tests skip when no DSN)
-        run: python -m pytest tests/integration -q
+        run: python -m pytest tests/integration -q --tb=short
       - name: Stop MySQL container
         if: always()
         run: docker rm -f ci-mysql || true

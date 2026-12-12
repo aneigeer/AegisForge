@@ -13,7 +13,16 @@ import os
 import pytest
 
 
-def test_swarm_mission_run_graph_kill() -> None:
+def test_swarm_mission_run_graph_kill(monkeypatch) -> None:
+    monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
+    get_settings.cache_clear()
+    try:
+        _run_swarm_mission_run_graph_kill()
+    finally:
+        get_settings.cache_clear()
+
+
+def _run_swarm_mission_run_graph_kill() -> None:
     settings = get_settings()
     dsn = (
         os.environ.get("DG_ADMIN_DSN", "").strip()

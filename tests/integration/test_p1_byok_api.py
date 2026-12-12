@@ -29,6 +29,7 @@ _MASTER = "integration-master-key-0123456789"
 
 @pytest.fixture()
 def byok_env(monkeypatch):
+    monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
     monkeypatch.setenv("DG_SECRET_MASTER_KEY", _MASTER)
     # API 路由构造仓库时不注入 resolver，会走生产 DNS；CI 环境无法解析
     # api.example.com（该子域无 DNS 记录），导致合法创建请求被误判为
