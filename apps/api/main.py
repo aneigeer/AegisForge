@@ -158,7 +158,8 @@ def _is_valid_trace_id(value: str) -> bool:
     return bool(_TRACE_ID_PATTERN.fullmatch(value))
 
 
-def create_app() -> FastAPI:
+def _load_settings() -> Settings | None:
+    """加载配置并输出 dev_local 安全告警；配置缺失时仅告警不中断。"""
     settings = None
     try:
         settings = get_settings()
@@ -183,127 +184,28 @@ def create_app() -> FastAPI:
                 "allow_remote": allow_remote,
             },
         )
+    return settings
 
-    @asynccontextmanager
-    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        # V7-04B：装配审计归档（local / s3_object_lock）与可选 SIEM 投递器。
-        archive = None
-        if settings is not None:
-            try:
-                archive = build_archive_dispatcher(settings)
-                application.state.audit_archive = archive
-                application.state.siem_sender = build_siem_sender(settings)
-            except Exception:  # noqa: BLE001 - 归档装配失败不得阻断控制面启动
-                application.state.audit_archive = None
-                application.state.siem_sender = None
-                logger.exception(
-                    "审计归档/SIEM 装配失败，控制面继续启动",
-                    extra={"alert": "ARCHIVE_WIRING_FAILED"},
-                )
-        else:
-            application.state.audit_archive = None
-            application.state.siem_sender = None
-        # W04：启动时恢复未完成任务；EXECUTING 任务只标记待人工核对，不自动续跑。
-        if settings is not None and settings.recover_on_startup:
-            try:
-                client = MysqlClient(
-                    settings.control_mysql_dsn(),
-                    database_id="dg_system",
-                    read_only=False,
-                    connect_timeout_s=settings.connect_timeout_s,
-                    statement_timeout_ms=settings.statement_timeout_ms,
-                    max_result_rows=settings.max_result_rows,
-                    pool_max_size=settings.db_pool_max_size,
-                    pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
-                    ssl_ca=settings.mysql_ssl_ca,
-                    ssl_verify_cert=settings.mysql_ssl_verify_cert,
-                    ssl_verify_identity=settings.mysql_ssl_verify_identity,
-                )
-                service = TaskService(TaskRepository(client), build_observer_registry())
-                recovered = service.recover_unfinished_tasks(
-                    max_tasks=settings.recover_max_tasks,
-                    budget_s=settings.recover_budget_s,
-                )
-                application.state.recovery_status = "ok"
-                logger.info(
-                    "启动恢复完成",
-                    extra={"recovered_tasks": len(recovered)},
-                )
-            except Exception:  # 数据库不可用不应阻止 API 启动
-                application.state.recovery_status = "failed"
-                logger.exception(
-                    "启动恢复失败，API 继续启动",
-                    extra={"alert": ALERT_STARTUP_RECOVERY_FAILED},
-                )
-        else:
-            application.state.recovery_status = "skipped"
-        # H-2：记录本次启动的安全配置指纹（不含密钥），用于追溯"谁在何时改了配置"。
-        # 配置来自环境变量，没有在线修改接口；启动快照是唯一可靠的变更观测点。
-        if settings is not None:
-            try:
-                audit_client = MysqlClient(
-                    settings.control_mysql_dsn(),
-                    database_id="dg_system",
-                    read_only=False,
-                    connect_timeout_s=settings.connect_timeout_s,
-                    statement_timeout_ms=settings.statement_timeout_ms,
-                )
-                try:
-                    from core.audit.security import (
-                        SecurityAuditService,
-                        SecurityEventType,
-                    )
 
-                    SecurityAuditService(audit_client, fail_closed=False).emit(
-                        SecurityEventType.CONFIG_SECURITY_CHANGED,
-                        actor_user_id="system:startup",
-                        details={
-                            "env": settings.env,
-                            "auth_mode": settings.auth_mode,
-                            "dev_local_allow_remote": bool(
-                                settings.dev_local_allow_remote
-                            ),
-                            "rate_limit_per_minute": settings.rate_limit_per_minute,
-                            "hsts_max_age_s": settings.hsts_max_age_s,
-                            "cors_origin_count": len(settings.cors_allowed_origins),
-                            "metrics_auth_required": settings.metrics_auth_required,
-                            "security_audit_fail_closed": settings.security_audit_required,
-                            "mfa_required_for_admin": settings.mfa_required_for_admin,
-                            "login_max_failures_per_identity": settings.login_max_failures_per_identity,
-                            "recover_on_startup": settings.recover_on_startup,
-                        },
-                    )
-                finally:
-                    audit_client.close()
-            except Exception:  # noqa: BLE001 - 配置审计失败不得阻断启动
-                logger.warning(
-                    "安全配置快照写入失败",
-                    extra={"alert": "SECURITY_CONFIG_AUDIT_FAILED"},
-                )
-        yield
-        # 优雅停机：冲刷归档缓冲；S3 归档同时关闭 HTTP 客户端。
-        if archive is not None:
-            try:
-                archive.flush()
-                close = getattr(archive, "close", None)
-                if callable(close):
-                    close()
-            except Exception:  # noqa: BLE001 - 停机清理不得影响进程退出
-                logger.warning("审计归档停机冲刷失败", extra={"alert": "ARCHIVE_WRITE_FAILED"})
-
+def _build_fastapi(settings: Settings | None) -> FastAPI:
+    """构造 FastAPI 实例；生产关闭 OpenAPI/Swagger/ReDoc。"""
     # M-4：生产环境关闭 OpenAPI/Swagger/ReDoc，避免泄露完整 API Schema；
     # dev/test 保留，便于联调。环境未知时按 dev 处理（不阻断本地启动）。
     _env = settings.env if settings is not None else "dev"
     _docs_enabled = _env != "prod"
-    app = FastAPI(
+    return FastAPI(
         title="DBGuardian API",
         version=__version__,
         description="MySQL 8 专业数据库诊断、故障恢复与持续进化 Agent（Alpha）",
-        lifespan=lifespan,
+        lifespan=_build_lifespan(settings),
         docs_url="/docs" if _docs_enabled else None,
         redoc_url="/redoc" if _docs_enabled else None,
         openapi_url="/openapi.json" if _docs_enabled else None,
     )
+
+
+def _init_app_state(app: FastAPI, settings: Settings | None) -> None:
+    """初始化应用状态（lifespan 会覆盖恢复/归档相关字段）。"""
     # 启动恢复状态初始值；lifespan 会覆盖为 ok / failed / skipped。
     app.state.recovery_status = "skipped"
     # M-5：登录失败节流（进程内）。多副本部署时应替换为 Redis 实现。
@@ -328,6 +230,150 @@ def create_app() -> FastAPI:
     app.state.swarm_sse_lock = threading.Lock()
     app.state.swarm_sse_counts = {}
 
+
+def _startup_recovery_client(settings: Settings) -> MysqlClient:
+    return MysqlClient(
+        settings.control_mysql_dsn(),
+        database_id="dg_system",
+        read_only=False,
+        connect_timeout_s=settings.connect_timeout_s,
+        statement_timeout_ms=settings.statement_timeout_ms,
+        max_result_rows=settings.max_result_rows,
+        pool_max_size=settings.db_pool_max_size,
+        pool_idle_timeout_s=settings.db_pool_idle_timeout_s,
+        ssl_ca=settings.mysql_ssl_ca,
+        ssl_verify_cert=settings.mysql_ssl_verify_cert,
+        ssl_verify_identity=settings.mysql_ssl_verify_identity,
+    )
+
+
+def _startup_audit_client(settings: Settings) -> MysqlClient:
+    return MysqlClient(
+        settings.control_mysql_dsn(),
+        database_id="dg_system",
+        read_only=False,
+        connect_timeout_s=settings.connect_timeout_s,
+        statement_timeout_ms=settings.statement_timeout_ms,
+    )
+
+
+def _wire_startup_archive(
+    application: FastAPI, settings: Settings | None
+) -> object | None:
+    """装配审计归档与 SIEM；失败不阻断启动。"""
+    archive = None
+    if settings is not None:
+        try:
+            archive = build_archive_dispatcher(settings)
+            application.state.audit_archive = archive
+            application.state.siem_sender = build_siem_sender(settings)
+        except Exception:  # noqa: BLE001 - 归档装配失败不得阻断控制面启动
+            application.state.audit_archive = None
+            application.state.siem_sender = None
+            logger.exception(
+                "审计归档/SIEM 装配失败，控制面继续启动",
+                extra={"alert": "ARCHIVE_WIRING_FAILED"},
+            )
+    else:
+        application.state.audit_archive = None
+        application.state.siem_sender = None
+    return archive
+
+
+def _run_startup_recovery(application: FastAPI, settings: Settings | None) -> None:
+    """启动时恢复未完成任务；EXECUTING 任务只标记待人工核对，不自动续跑。"""
+    if settings is not None and settings.recover_on_startup:
+        try:
+            service = TaskService(
+                TaskRepository(_startup_recovery_client(settings)),
+                build_observer_registry(),
+            )
+            recovered = service.recover_unfinished_tasks(
+                max_tasks=settings.recover_max_tasks,
+                budget_s=settings.recover_budget_s,
+            )
+            application.state.recovery_status = "ok"
+            logger.info(
+                "启动恢复完成",
+                extra={"recovered_tasks": len(recovered)},
+            )
+        except Exception:  # 数据库不可用不应阻止 API 启动
+            application.state.recovery_status = "failed"
+            logger.exception(
+                "启动恢复失败，API 继续启动",
+                extra={"alert": ALERT_STARTUP_RECOVERY_FAILED},
+            )
+    else:
+        application.state.recovery_status = "skipped"
+
+
+def _emit_startup_security_snapshot(settings: Settings | None) -> None:
+    """记录本次启动的安全配置指纹（不含密钥）。"""
+    if settings is None:
+        return
+    try:
+        audit_client = _startup_audit_client(settings)
+        try:
+            from core.audit.security import (
+                SecurityAuditService,
+                SecurityEventType,
+            )
+
+            SecurityAuditService(audit_client, fail_closed=False).emit(
+                SecurityEventType.CONFIG_SECURITY_CHANGED,
+                actor_user_id="system:startup",
+                details={
+                    "env": settings.env,
+                    "auth_mode": settings.auth_mode,
+                    "dev_local_allow_remote": bool(
+                        settings.dev_local_allow_remote
+                    ),
+                    "rate_limit_per_minute": settings.rate_limit_per_minute,
+                    "hsts_max_age_s": settings.hsts_max_age_s,
+                    "cors_origin_count": len(settings.cors_allowed_origins),
+                    "metrics_auth_required": settings.metrics_auth_required,
+                    "security_audit_fail_closed": settings.security_audit_required,
+                    "mfa_required_for_admin": settings.mfa_required_for_admin,
+                    "login_max_failures_per_identity": settings.login_max_failures_per_identity,
+                    "recover_on_startup": settings.recover_on_startup,
+                },
+            )
+        finally:
+            audit_client.close()
+    except Exception:  # noqa: BLE001 - 配置审计失败不得阻断启动
+        logger.warning(
+            "安全配置快照写入失败",
+            extra={"alert": "SECURITY_CONFIG_AUDIT_FAILED"},
+        )
+
+
+def _shutdown_archive(archive: object | None) -> None:
+    """优雅停机：冲刷归档缓冲；S3 归档同时关闭 HTTP 客户端。"""
+    if archive is not None:
+        try:
+            archive.flush()
+            close = getattr(archive, "close", None)
+            if callable(close):
+                close()
+        except Exception:  # noqa: BLE001 - 停机清理不得影响进程退出
+            logger.warning(
+                "审计归档停机冲刷失败", extra={"alert": "ARCHIVE_WRITE_FAILED"}
+            )
+
+
+def _build_lifespan(settings: Settings | None):
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        archive = _wire_startup_archive(application, settings)
+        _run_startup_recovery(application, settings)
+        _emit_startup_security_snapshot(settings)
+        yield
+        _shutdown_archive(archive)
+
+    return lifespan
+
+
+def _install_middlewares(app: FastAPI, settings: Settings | None) -> None:
     @app.middleware("http")
     async def attach_trace_id(request: Request, call_next):
         trace_id = request.headers.get(TRACE_ID_HEADER)
@@ -420,6 +466,8 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
         )
 
+
+def _install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(DBGuardianError)
     async def handle_dbguardian_error(request: Request, exc: DBGuardianError):
         return error_response(exc, request)
@@ -430,6 +478,8 @@ def create_app() -> FastAPI:
     ):
         return validation_error_response(exc, request)
 
+
+def _register_routes(app: FastAPI, settings: Settings | None) -> None:
     @app.get("/healthz")
     async def healthz(request: Request) -> dict[str, str]:
         return {
@@ -550,6 +600,15 @@ def create_app() -> FastAPI:
             client.close()
             _PROBE_CONCURRENCY.release()
 
+
+def create_app() -> FastAPI:
+    """装配 FastAPI 应用：配置、状态、中间件、异常处理、路由与静态站点。"""
+    settings = _load_settings()
+    app = _build_fastapi(settings)
+    _init_app_state(app, settings)
+    _install_middlewares(app, settings)
+    _install_exception_handlers(app)
+    _register_routes(app, settings)
     return app
 
 

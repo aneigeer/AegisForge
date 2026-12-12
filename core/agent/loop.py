@@ -148,6 +148,244 @@ class AgentLoop:
             except Exception:  # noqa: BLE001 - 清理失败不影响业务结论
                 pass
 
+    def _check_task_interrupts(
+        self,
+        task: Task,
+        recorder: TrajectoryRecorder,
+        *,
+        phase: str,
+        step_index: int | None = None,
+    ) -> Task:
+        """取消/暂停优先于任何模型与工具调用；随后执行蜂群控制面检查。"""
+        if task.cancel_requested:
+            task = self._cancel(task)
+            raise _StopLoop("cancelled")
+        if task.pause_requested:
+            self._emit(
+                task,
+                AuditEventType.AGENT_PAUSED,
+                {
+                    "reason": (
+                        "pause_requested_before_run"
+                        if step_index is None
+                        else "pause_requested"
+                    )
+                }
+                | ({"step_index": step_index} if step_index is not None else {}),
+            )
+            record: dict[str, Any] = {"stop_reason": "paused"}
+            if step_index is None:
+                record["phase"] = phase
+            else:
+                record["step_index"] = step_index
+            recorder.record("stop", record)
+            raise _StopLoop("paused")
+        self._check_swarm_control(task)
+        return task
+
+    def _start_plan(
+        self,
+        *,
+        task: Task,
+        task_id: str,
+        evidence: list[EvidenceItem],
+        tracker: BudgetTracker,
+        recorder: TrajectoryRecorder,
+    ) -> tuple[Task, Plan, list[Any]]:
+        """PLANNING 转移 + 计划生成/落库/事件/checkpoint。"""
+        self._check_swarm_control(task)
+        task = self._transition(task, TaskStatus.PLANNING)
+        bundle = self._build_context(task, evidence, tracker)
+        plan, response = self._call_model(
+            task,
+            recorder,
+            tracker,
+            "plan",
+            lambda: self._planner.create_plan(bundle),
+            input_summary={"goal": task.goal, "evidence_count": len(evidence)},
+            output_summary=lambda value: value[0].model_dump(mode="json"),
+        )
+        task_steps = self._persist_plan(task, plan)
+        self._emit(
+            task,
+            AuditEventType.AGENT_PLAN_CREATED,
+            {
+                "step_count": len(plan.steps),
+                "steps": [step.model_dump(mode="json") for step in plan.steps],
+                "model_version": response.model_version,
+            },
+        )
+        recorder.record("plan", plan.model_dump(mode="json"))
+        self._service.save_checkpoint(
+            task_id,
+            {
+                "status": task.status.value,
+                "reason": "plan_created",
+                "plan": plan.model_dump(mode="json"),
+            },
+        )
+        return task, plan, task_steps
+
+    def _execute_plan_step(
+        self,
+        *,
+        task: Task,
+        task_id: str,
+        step: Any,
+        index: int,
+        task_step: Any,
+        evidence: list[EvidenceItem],
+        executed_keys: Counter[str],
+        tracker: BudgetTracker,
+        recorder: TrajectoryRecorder,
+        last_digest: str | None,
+        same_digest_count: int,
+    ) -> tuple[Task, str | None, int]:
+        """执行单个只读步骤：重复检测、预算、工具调用、证据与无进展检测。"""
+        key = self._call_key(step)
+        if executed_keys[key] >= self._max_duplicate_calls:
+            self._emit(
+                task,
+                AuditEventType.AGENT_LOOP_DETECTED,
+                {"tool_name": step.tool_name, "params": step.params, "occurrences": executed_keys[key]},
+            )
+            raise LoopDetectedError(
+                "检测到重复工具调用，停止以避免无进展循环",
+                details={"tool_name": step.tool_name, "params": step.params, "occurrences": executed_keys[key]},
+            )
+
+        tracker.check_step()
+        tracker.check_tool_call()
+        self._planner.validate_step(step)
+
+        task = self._ensure_observing(task)
+        self._service.repository.update_step_status(task_step.step_id, "RUNNING")
+        try:
+            result = self._service.run_tool(
+                task_id,
+                step.tool_name,
+                step.params,
+                self._context_factory(task_id),
+                step_id=task_step.step_id,
+            )
+        except PolicyDeniedError:
+            if self._service.get_task(task_id).pause_requested:
+                raise _StopLoop("paused") from None
+            raise
+
+        executed_keys[key] += 1
+        tracker.record_tool(result.duration_ms)
+        tracker.ensure_time()
+
+        evidence_item = self._context_builder.summarize_result(
+            result, evidence_id=f"ev_{index:03d}_{task_step.step_id[-6:]}"
+        )
+        evidence.append(evidence_item)
+        recorder.record(
+            "tool_result",
+            {
+                "step_index": index,
+                "tool_name": step.tool_name,
+                "status": result.status.value,
+                "duration_ms": result.duration_ms,
+                "warnings": result.warnings,
+                "evidence_summary": evidence_item.summary,
+                "data_digest": evidence_item.data_digest,
+                "error": result.error.model_dump(mode="json") if result.error else None,
+            },
+        )
+
+        if _is_usable_tool_result(result):
+            self._service.repository.update_step_status(task_step.step_id, "COMPLETED")
+            completed_payload: dict[str, Any] = {
+                "step_index": index,
+                "tool_name": step.tool_name,
+                "duration_ms": result.duration_ms,
+                "evidence_id": evidence_item.evidence_id,
+            }
+            if result.status != ToolStatus.SUCCESS:
+                completed_payload["tool_status"] = result.status.value
+            self._emit(
+                task,
+                AuditEventType.AGENT_STEP_COMPLETED,
+                completed_payload,
+            )
+        else:
+            self._service.repository.update_step_status(task_step.step_id, "FAILED")
+            self._emit(
+                task,
+                AuditEventType.AGENT_STEP_FAILED,
+                {
+                    "step_index": index,
+                    "tool_name": step.tool_name,
+                    "status": result.status.value,
+                    "error": result.error.model_dump(mode="json") if result.error else None,
+                },
+            )
+            error_code = (result.error.code if result.error else ErrorCode.INTERNAL.value)
+            raise _StopLoop(
+                f"tool_{result.status.value}",
+                error_code=error_code,
+                message=result.error.message if result.error else "工具调用失败",
+            )
+
+        if evidence_item.data_digest == last_digest:
+            same_digest_count += 1
+        else:
+            same_digest_count = 0
+        last_digest = evidence_item.data_digest
+        if same_digest_count >= self._no_progress_threshold:
+            self._emit(
+                task,
+                AuditEventType.AGENT_NO_PROGRESS,
+                {"tool_name": step.tool_name, "repeats": same_digest_count + 1},
+            )
+            raise NoProgressError(
+                "连续观测结果未发生变化，停止以避免无进展循环",
+                details={"tool_name": step.tool_name, "repeats": same_digest_count + 1},
+            )
+        return task, last_digest, same_digest_count
+
+    def _assess_plan_step(
+        self,
+        *,
+        task: Task,
+        task_id: str,
+        plan: Plan,
+        evidence: list[EvidenceItem],
+        index: int,
+        tracker: BudgetTracker,
+        recorder: TrajectoryRecorder,
+    ) -> tuple[Task, Any]:
+        """DIAGNOSING 转移 + 模型评估 + decision checkpoint。"""
+        self._check_swarm_control(task)
+        task = self._ensure_diagnosing(task)
+        bundle = self._build_context(task, evidence, tracker)
+        decision, _response = self._call_model(
+            task,
+            recorder,
+            tracker,
+            "assess",
+            lambda: self._planner.assess(bundle, plan, evidence),
+            input_summary={
+                "goal": task.goal,
+                "evidence_count": len(evidence),
+                "step_index": index,
+            },
+            output_summary=lambda value: value[0].model_dump(mode="json"),
+        )
+        recorder.record("decision", decision.model_dump(mode="json"))
+        self._service.save_checkpoint(
+            task_id,
+            {
+                "status": task.status.value,
+                "reason": "decision",
+                "step_index": index,
+                "decision": decision.model_dump(mode="json"),
+            },
+        )
+        return task, decision
+
     def run(self, task_id: str) -> AgentRunResult | DegradedBrief:
         task = self._service.get_task(task_id)
         if task.status in TERMINAL_STATUSES:
@@ -189,189 +427,43 @@ class AgentLoop:
             except Exception:  # noqa: BLE001 - 绝不因知识加载中断任务
                 pass
         try:
-            if task.cancel_requested:
-                task = self._cancel(task)
-                raise _StopLoop("cancelled")
-            if task.pause_requested:
-                self._emit(task, AuditEventType.AGENT_PAUSED, {"reason": "pause_requested_before_run"})
-                recorder.record("stop", {"stop_reason": "paused", "phase": "before_plan"})
-                raise _StopLoop("paused")
-
-            self._check_swarm_control(task)
-            task = self._transition(task, TaskStatus.PLANNING)
-            bundle = self._build_context(task, evidence, tracker)
-            plan, response = self._call_model(
-                task,
-                recorder,
-                tracker,
-                "plan",
-                lambda: self._planner.create_plan(bundle),
-                input_summary={"goal": task.goal, "evidence_count": len(evidence)},
-                output_summary=lambda value: value[0].model_dump(mode="json"),
-            )
-            task_steps = self._persist_plan(task, plan)
-            self._emit(
-                task,
-                AuditEventType.AGENT_PLAN_CREATED,
-                {
-                    "step_count": len(plan.steps),
-                    "steps": [step.model_dump(mode="json") for step in plan.steps],
-                    "model_version": response.model_version,
-                },
-            )
-            recorder.record("plan", plan.model_dump(mode="json"))
-            self._service.save_checkpoint(
-                task_id,
-                {
-                    "status": task.status.value,
-                    "reason": "plan_created",
-                    "plan": plan.model_dump(mode="json"),
-                },
+            task = self._check_task_interrupts(task, recorder, phase="before_plan")
+            task, plan, task_steps = self._start_plan(
+                task=task,
+                task_id=task_id,
+                evidence=evidence,
+                tracker=tracker,
+                recorder=recorder,
             )
 
             index = 0
             while index < len(plan.steps):
                 task = self._service.get_task(task_id)
-                if task.cancel_requested:
-                    task = self._cancel(task)
-                    raise _StopLoop("cancelled")
-                if task.pause_requested:
-                    self._emit(task, AuditEventType.AGENT_PAUSED, {"reason": "pause_requested", "step_index": index})
-                    recorder.record("stop", {"stop_reason": "paused", "step_index": index})
-                    raise _StopLoop("paused")
-
-                self._check_swarm_control(task)
+                task = self._check_task_interrupts(
+                    task, recorder, phase="loop", step_index=index
+                )
                 step = plan.steps[index]
-                key = self._call_key(step)
-                if executed_keys[key] >= self._max_duplicate_calls:
-                    self._emit(
-                        task,
-                        AuditEventType.AGENT_LOOP_DETECTED,
-                        {"tool_name": step.tool_name, "params": step.params, "occurrences": executed_keys[key]},
-                    )
-                    raise LoopDetectedError(
-                        "检测到重复工具调用，停止以避免无进展循环",
-                        details={"tool_name": step.tool_name, "params": step.params, "occurrences": executed_keys[key]},
-                    )
-
-                tracker.check_step()
-                tracker.check_tool_call()
-                self._planner.validate_step(step)
-
-                task = self._ensure_observing(task)
-                task_step = task_steps[index]
-                self._service.repository.update_step_status(task_step.step_id, "RUNNING")
-                try:
-                    result = self._service.run_tool(
-                        task_id,
-                        step.tool_name,
-                        step.params,
-                        self._context_factory(task_id),
-                        step_id=task_step.step_id,
-                    )
-                except PolicyDeniedError:
-                    if self._service.get_task(task_id).pause_requested:
-                        raise _StopLoop("paused") from None
-                    raise
-
-                executed_keys[key] += 1
-                tracker.record_tool(result.duration_ms)
-                tracker.ensure_time()
-
-                evidence_item = self._context_builder.summarize_result(
-                    result, evidence_id=f"ev_{index:03d}_{task_step.step_id[-6:]}"
+                task, last_digest, same_digest_count = self._execute_plan_step(
+                    task=task,
+                    task_id=task_id,
+                    step=step,
+                    index=index,
+                    task_step=task_steps[index],
+                    evidence=evidence,
+                    executed_keys=executed_keys,
+                    tracker=tracker,
+                    recorder=recorder,
+                    last_digest=last_digest,
+                    same_digest_count=same_digest_count,
                 )
-                evidence.append(evidence_item)
-                recorder.record(
-                    "tool_result",
-                    {
-                        "step_index": index,
-                        "tool_name": step.tool_name,
-                        "status": result.status.value,
-                        "duration_ms": result.duration_ms,
-                        "warnings": result.warnings,
-                        "evidence_summary": evidence_item.summary,
-                        "data_digest": evidence_item.data_digest,
-                        "error": result.error.model_dump(mode="json") if result.error else None,
-                    },
-                )
-
-                if _is_usable_tool_result(result):
-                    self._service.repository.update_step_status(task_step.step_id, "COMPLETED")
-                    completed_payload: dict[str, Any] = {
-                        "step_index": index,
-                        "tool_name": step.tool_name,
-                        "duration_ms": result.duration_ms,
-                        "evidence_id": evidence_item.evidence_id,
-                    }
-                    if result.status != ToolStatus.SUCCESS:
-                        # 只在非 SUCCESS 的可用路径补一个字段，既有事件形状不变。
-                        completed_payload["tool_status"] = result.status.value
-                    self._emit(
-                        task,
-                        AuditEventType.AGENT_STEP_COMPLETED,
-                        completed_payload,
-                    )
-                else:
-                    self._service.repository.update_step_status(task_step.step_id, "FAILED")
-                    self._emit(
-                        task,
-                        AuditEventType.AGENT_STEP_FAILED,
-                        {
-                            "step_index": index,
-                            "tool_name": step.tool_name,
-                            "status": result.status.value,
-                            "error": result.error.model_dump(mode="json") if result.error else None,
-                        },
-                    )
-                    error_code = (result.error.code if result.error else ErrorCode.INTERNAL.value)
-                    raise _StopLoop(
-                        f"tool_{result.status.value}",
-                        error_code=error_code,
-                        message=result.error.message if result.error else "工具调用失败",
-                    )
-
-                if evidence_item.data_digest == last_digest:
-                    same_digest_count += 1
-                else:
-                    same_digest_count = 0
-                last_digest = evidence_item.data_digest
-                if same_digest_count >= self._no_progress_threshold:
-                    self._emit(
-                        task,
-                        AuditEventType.AGENT_NO_PROGRESS,
-                        {"tool_name": step.tool_name, "repeats": same_digest_count + 1},
-                    )
-                    raise NoProgressError(
-                        "连续观测结果未发生变化，停止以避免无进展循环",
-                        details={"tool_name": step.tool_name, "repeats": same_digest_count + 1},
-                    )
-
-                self._check_swarm_control(task)
-                task = self._ensure_diagnosing(task)
-                bundle = self._build_context(task, evidence, tracker)
-                decision, response = self._call_model(
-                    task,
-                    recorder,
-                    tracker,
-                    "assess",
-                    lambda: self._planner.assess(bundle, plan, evidence),
-                    input_summary={
-                        "goal": task.goal,
-                        "evidence_count": len(evidence),
-                        "step_index": index,
-                    },
-                    output_summary=lambda value: value[0].model_dump(mode="json"),
-                )
-                recorder.record("decision", decision.model_dump(mode="json"))
-                self._service.save_checkpoint(
-                    task_id,
-                    {
-                        "status": task.status.value,
-                        "reason": "decision",
-                        "step_index": index,
-                        "decision": decision.model_dump(mode="json"),
-                    },
+                task, decision = self._assess_plan_step(
+                    task=task,
+                    task_id=task_id,
+                    plan=plan,
+                    evidence=evidence,
+                    index=index,
+                    tracker=tracker,
+                    recorder=recorder,
                 )
 
                 if decision.action == "stop":

@@ -544,19 +544,13 @@ def _app_pool_confirmed(evidence: Evidence) -> bool:
     return False
 
 
-def analyze_connection_pressure(
-    evidences: Sequence[Evidence], *, scenario_id: str
-) -> AnalysisOutcome:
-    scenario = FaultScenario.CONNECTION_PRESSURE
-    snapshots = [item for item in evidences if item.source_tool == "get_connection_snapshot"]
-    transactions = [
-        item for item in evidences if item.source_tool == "get_transaction_metadata"
-    ]
-    query_stats = [item for item in evidences if item.source_tool == "get_query_stats"]
-
+def _collect_connection_facts(
+    snapshots: Sequence[Evidence],
+    transactions: Sequence[Evidence],
+    query_stats: Sequence[Evidence],
+) -> dict[str, Any]:
     missing: list[str] = []
     supporting: list[str] = []
-    contradicting: list[str] = []
     assumptions = [THRESHOLD_DISCLAIMER]
     degraded = False
 
@@ -615,7 +609,6 @@ def analyze_connection_pressure(
             "空闲会话/idle in transaction 判定不完整"
         )
         degraded = True
-
     if not snapshots:
         missing.append("未获得 get_connection_snapshot 会话快照")
         degraded = True
@@ -643,7 +636,10 @@ def analyze_connection_pressure(
                 if row.get("idle_in_transaction") or _is_idle_in_transaction_session(row):
                     idle_tx_count += 1
                 age = _row_age(row)
-                if isinstance(age, (int, float)) and float(age) >= SUGGESTED_LONG_TRANSACTION_SECONDS:
+                if (
+                    isinstance(age, (int, float))
+                    and float(age) >= SUGGESTED_LONG_TRANSACTION_SECONDS
+                ):
                     long_tx_count += 1
                     session_age_max = max(session_age_max, float(age))
             if observed:
@@ -684,17 +680,58 @@ def analyze_connection_pressure(
 
     if long_tx_count > 0:
         assumptions.append(
-            f"观察到 {long_tx_count} 个超过建议阈值 {SUGGESTED_LONG_TRANSACTION_SECONDS}s 的事务（建议值/未实测）"
+            f"观察到 {long_tx_count} 个超过建议阈值 "
+            f"{SUGGESTED_LONG_TRANSACTION_SECONDS}s 的事务（建议值/未实测）"
         )
     if connection_errors is not None:
-        assumptions.append(f"累计语句错误数 {connection_errors}（累计统计，不代表当前窗口）")
-
+        assumptions.append(
+            f"累计语句错误数 {connection_errors}（累计统计，不代表当前窗口）"
+        )
     if not app_pool_confirmed:
         missing.append(APP_POOL_MISSING)
     if max_connections is None:
         missing.append("max_connections 上限未确认（无法计算连接使用率）")
 
-    usable = any(_material(item) for item in evidences)
+    return {
+        "missing": missing,
+        "supporting": supporting,
+        "assumptions": assumptions,
+        "degraded": degraded,
+        "counts": counts,
+        "idle_count": idle_count,
+        "idle_tx_count": idle_tx_count,
+        "long_tx_count": long_tx_count,
+        "max_connections": max_connections,
+        "app_pool_confirmed": app_pool_confirmed,
+        "snapshot_evidence": snapshot_evidence,
+        "session_age_max": session_age_max,
+        "unobservable_state": unobservable_state,
+        "connection_errors": connection_errors,
+    }
+
+
+def _connection_pressure_verdict(
+    facts: dict[str, Any],
+    *,
+    snapshots: Sequence[Evidence],
+    evidences: Sequence[Evidence],
+) -> tuple[
+    str,
+    HypothesisStatus,
+    ConfidenceBand,
+    list[str],
+    DiagnosisStatus,
+]:
+    missing = facts["missing"]
+    degraded = facts["degraded"]
+    counts = facts["counts"]
+    idle_count = facts["idle_count"]
+    idle_tx_count = facts["idle_tx_count"]
+    long_tx_count = facts["long_tx_count"]
+    max_connections = facts["max_connections"]
+    app_pool_confirmed = facts["app_pool_confirmed"]
+    snapshot_evidence = facts["snapshot_evidence"]
+    contradicting: list[str] = []
     observed_count = max(counts) if counts else 0
 
     if snapshot_evidence is None:
@@ -752,29 +789,47 @@ def analyze_connection_pressure(
             confidence = _cap_confidence(confidence, ConfidenceBand.MEDIUM)
         overall = DiagnosisStatus.PARTIAL
 
-    hypothesis = _build_hypothesis(
-        scenario_id=scenario_id,
-        suffix="connection_pressure_pool_unknown",
-        explanation=explanation,
-        supporting=supporting,
-        contradicting=contradicting,
-        missing=missing,
-        confidence=confidence,
-        status=status,
-        assumptions=assumptions,
-    )
+    usable = any(_material(item) for item in evidences)
     if snapshot_evidence is not None:
         overall = DiagnosisStatus.PARTIAL
     elif not usable:
         overall = DiagnosisStatus.UNKNOWN
+    return explanation, status, confidence, contradicting, overall
+
+
+def analyze_connection_pressure(
+    evidences: Sequence[Evidence], *, scenario_id: str
+) -> AnalysisOutcome:
+    scenario = FaultScenario.CONNECTION_PRESSURE
+    snapshots = [item for item in evidences if item.source_tool == "get_connection_snapshot"]
+    transactions = [
+        item for item in evidences if item.source_tool == "get_transaction_metadata"
+    ]
+    query_stats = [item for item in evidences if item.source_tool == "get_query_stats"]
+    facts = _collect_connection_facts(snapshots, transactions, query_stats)
+    explanation, status, confidence, contradicting, overall = (
+        _connection_pressure_verdict(
+            facts, snapshots=snapshots, evidences=evidences
+        )
+    )
+    hypothesis = _build_hypothesis(
+        scenario_id=scenario_id,
+        suffix="connection_pressure_pool_unknown",
+        explanation=explanation,
+        supporting=facts["supporting"],
+        contradicting=contradicting,
+        missing=facts["missing"],
+        confidence=confidence,
+        status=status,
+        assumptions=facts["assumptions"],
+    )
     return AnalysisOutcome(
         status=overall,
         hypotheses=[hypothesis],
-        missing_evidence=list(dict.fromkeys(missing)),
+        missing_evidence=list(dict.fromkeys(facts["missing"])),
         stop_conditions=stop_conditions_for(scenario),
         observed_window=_observed_window(evidences),
     )
-
 
 # --------------------------------------------------------------------------- #
 # 锁等待
@@ -845,23 +900,13 @@ def _root_blockers(root_payload: Any) -> set[str]:
     return roots
 
 
-def analyze_lock_wait(
-    evidences: Sequence[Evidence], *, scenario_id: str
-) -> AnalysisOutcome:
-    scenario = FaultScenario.LOCK_WAIT
-    edge_evidence = [
-        item for item in evidences if item.source_tool == "get_lock_wait_edges"
-    ]
-    detail_evidence = [
-        item for item in evidences if item.source_tool == "get_lock_details"
-    ]
-    transactions = [
-        item for item in evidences if item.source_tool == "get_transaction_metadata"
-    ]
-
+def _collect_lock_facts(
+    edge_evidence: Sequence[Evidence],
+    detail_evidence: Sequence[Evidence],
+    transactions: Sequence[Evidence],
+) -> dict[str, Any]:
     missing: list[str] = []
     supporting: list[str] = []
-    contradicting: list[str] = []
     assumptions = [
         "阻塞树来自 performance_schema.data_lock_waits / pg_locks + pg_blocking_pids，"
         "跨视图不一致时保留 PARTIAL",
@@ -886,9 +931,7 @@ def analyze_lock_wait(
         for edge in edges:
             if isinstance(edge, dict):
                 normalized_edges.append(_normalize_edge(edge, evidence.db_engine))
-        supporting.extend(
-            [evidence.evidence_id] if edges else []
-        )
+        supporting.extend([evidence.evidence_id] if edges else [])
         if _truncated(evidence):
             missing.append("锁等待阻塞边被截断，阻塞树不完整")
             degraded = True
@@ -963,7 +1006,44 @@ def analyze_lock_wait(
                 f"{len(normalized_edges)} 与锁明细 waiting_count={detail_waiting} 不一致"
             )
             degraded = True
-            contradicting.extend(detail_evidence_ids[:1])
+    if normalized_edges and any(
+        isinstance(edge["wait_seconds"], (int, float)) for edge in normalized_edges
+    ):
+        assumptions.append("等待时长来自锁视图的会话查询开始时间，不等于事务总年龄")
+
+    return {
+        "missing": missing,
+        "supporting": supporting,
+        "assumptions": assumptions,
+        "degraded": degraded,
+        "normalized_edges": normalized_edges,
+        "roots": roots,
+        "edge_count": edge_count,
+        "detail_waiting": detail_waiting,
+        "detail_evidence_ids": detail_evidence_ids,
+    }
+
+
+def _lock_wait_verdict(
+    facts: dict[str, Any],
+    *,
+    edge_evidence: Sequence[Evidence],
+    detail_evidence: Sequence[Evidence],
+    evidences: Sequence[Evidence],
+) -> tuple[
+    str,
+    HypothesisStatus,
+    ConfidenceBand,
+    list[str],
+    DiagnosisStatus,
+]:
+    missing = facts["missing"]
+    degraded = facts["degraded"]
+    normalized_edges = facts["normalized_edges"]
+    roots = facts["roots"]
+    detail_waiting = facts["detail_waiting"]
+    detail_evidence_ids = facts["detail_evidence_ids"]
+    contradicting: list[str] = []
 
     ages_observed = [
         edge["transaction_age_seconds"]
@@ -973,11 +1053,9 @@ def analyze_lock_wait(
     if normalized_edges and not ages_observed:
         missing.append("阻塞事务年龄/等待时长未确认")
         degraded = True
-    if normalized_edges and any(
-        isinstance(edge["wait_seconds"], (int, float)) for edge in normalized_edges
-    ):
-        assumptions.append("等待时长来自锁视图的会话查询开始时间，不等于事务总年龄")
-
+    if normalized_edges and detail_waiting is not None:
+        if detail_waiting != len(normalized_edges):
+            contradicting.extend(detail_evidence_ids[:1])
     usable = any(_material(item) for item in evidences)
 
     if normalized_edges:
@@ -1008,8 +1086,9 @@ def analyze_lock_wait(
             confidence = _cap_confidence(confidence, ConfidenceBand.LOW)
         if detail_evidence_ids and ages_observed and not degraded:
             status = HypothesisStatus.CONFIRMED
-        supporting.extend(
-            item.evidence_id for item in [*edge_evidence, *detail_evidence]
+        facts["supporting"].extend(
+            item.evidence_id
+            for item in [*edge_evidence, *detail_evidence]
             if _usable(item)
         )
     elif detail_waiting is not None and detail_waiting > 0:
@@ -1028,35 +1107,59 @@ def analyze_lock_wait(
         status = HypothesisStatus.UNKNOWN
         confidence = ConfidenceBand.UNKNOWN
 
-    hypothesis = _build_hypothesis(
-        scenario_id=scenario_id,
-        suffix="blocking_transaction_lock_wait",
-        explanation=explanation,
-        supporting=supporting,
-        contradicting=contradicting,
-        missing=missing,
-        confidence=confidence,
-        status=status,
-        assumptions=assumptions,
-    )
-
     if normalized_edges or (detail_waiting is not None and detail_waiting > 0):
-        overall = DiagnosisStatus.PARTIAL if (missing or degraded) else DiagnosisStatus.SUCCESS
+        overall = (
+            DiagnosisStatus.PARTIAL
+            if (missing or degraded)
+            else DiagnosisStatus.SUCCESS
+        )
     elif edge_evidence and all(_usable(item) for item in edge_evidence):
         overall = DiagnosisStatus.SUCCESS
     elif usable:
         overall = DiagnosisStatus.PARTIAL
     else:
         overall = DiagnosisStatus.UNKNOWN
+    return explanation, status, confidence, contradicting, overall
 
+
+def analyze_lock_wait(
+    evidences: Sequence[Evidence], *, scenario_id: str
+) -> AnalysisOutcome:
+    scenario = FaultScenario.LOCK_WAIT
+    edge_evidence = [
+        item for item in evidences if item.source_tool == "get_lock_wait_edges"
+    ]
+    detail_evidence = [
+        item for item in evidences if item.source_tool == "get_lock_details"
+    ]
+    transactions = [
+        item for item in evidences if item.source_tool == "get_transaction_metadata"
+    ]
+    facts = _collect_lock_facts(edge_evidence, detail_evidence, transactions)
+    explanation, status, confidence, contradicting, overall = _lock_wait_verdict(
+        facts,
+        edge_evidence=edge_evidence,
+        detail_evidence=detail_evidence,
+        evidences=evidences,
+    )
+    hypothesis = _build_hypothesis(
+        scenario_id=scenario_id,
+        suffix="blocking_transaction_lock_wait",
+        explanation=explanation,
+        supporting=facts["supporting"],
+        contradicting=contradicting,
+        missing=facts["missing"],
+        confidence=confidence,
+        status=status,
+        assumptions=facts["assumptions"],
+    )
     return AnalysisOutcome(
         status=overall,
         hypotheses=[hypothesis],
-        missing_evidence=list(dict.fromkeys(missing)),
+        missing_evidence=list(dict.fromkeys(facts["missing"])),
         stop_conditions=stop_conditions_for(scenario),
         observed_window=_observed_window(evidences),
     )
-
 
 def analyze_scenario(
     scenario: FaultScenario | str,

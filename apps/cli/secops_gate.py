@@ -388,39 +388,52 @@ def load_baseline_fingerprints(path: Path) -> set[str]:
     return fingerprints
 
 
-def run_gate(
-    *,
-    repo_root: Path,
-    fail_on: str = "P0",
-    changed_only: bool = False,
-    base_ref: str | None = None,
-    include_tests: bool = False,
-    baseline_sarif: Path | None = None,
-    sarif_out: Path | None = None,
-    patch_out: Path | None = None,
-    markdown_summary: Path | None = None,
-    run_sandbox_tests: bool = False,
-    test_cmd: str | None = None,
-    run_agents: bool = False,
-    shadow_mode: bool = False,
-    fullstack: bool | None = None,
-    migration_meta: Path | None = None,
-    bundle_base: Path | None = None,
-    bundle_head: Path | None = None,
-    worm_out: Path | None = None,
-    fail_on_incomplete_coverage: bool = False,
-) -> GateOutcome:
-    """执行一次门禁；返回 :class:`GateOutcome`（含退出码）。"""
+@dataclass(frozen=True)
+class _GateScan:
+    """run_gate 扫描阶段的不可变中间产物。"""
+
+    gateway: MultimodalPrivacyGateway
+    appsec: AppSecPlugin
+    k8s: K8sPlugin
+    registry: DomainPluginRegistry
+    result: RepoScanResult
+    effective_findings: list[ProbeFinding]
+    baseline_filtered_count: int
+    workflow_run_id: str
+    masked: list[Any]
+    mask_warnings: list[str]
+
+
+@dataclass(frozen=True)
+class _FullstackReview:
+    effective: bool
+    verdict: str
+    completeness: str
+    finding_count: int
+    summary: dict[str, Any]
+    highest_priority: str
+    blocks: bool
+
+
+def _validate_gate_request(repo_root: Path, fail_on: str) -> tuple[str, Path]:
     threshold = (fail_on or "P0").strip()
     if threshold.lower() not in {choice.lower() for choice in FAIL_ON_CHOICES}:
         raise GateArgumentError(f"--fail-on 只能是 {'/'.join(FAIL_ON_CHOICES)}")
     threshold = "none" if threshold.lower() == "none" else threshold.upper()
-
     root = Path(repo_root).expanduser()
     if not root.is_dir():
         raise GateArgumentError(f"--repo 指向的目录不存在: {root}")
-    root = root.resolve()
+    return threshold, root.resolve()
 
+
+def _scan_gate_inputs(
+    root: Path,
+    *,
+    changed_only: bool,
+    base_ref: str | None,
+    include_tests: bool,
+    baseline_sarif: Path | None,
+) -> _GateScan:
     gateway = MultimodalPrivacyGateway()
     appsec = AppSecPlugin(gateway=gateway)
     k8s = K8sPlugin(gateway=gateway)
@@ -447,62 +460,180 @@ def run_gate(
     workflow_run_id = "gate-" + hashlib.sha256(
         f"{root}:{result.asset_id}:{len(result.findings)}".encode("utf-8")
     ).hexdigest()[:12]
+    masked, mask_warnings = _mask_evidence(
+        gateway, result.findings, workflow_run_id=workflow_run_id
+    )
+    return _GateScan(
+        gateway=gateway,
+        appsec=appsec,
+        k8s=k8s,
+        registry=registry,
+        result=result,
+        effective_findings=effective_findings,
+        baseline_filtered_count=baseline_filtered_count,
+        workflow_run_id=workflow_run_id,
+        masked=masked,
+        mask_warnings=mask_warnings,
+    )
 
-    masked, mask_warnings = _mask_evidence(gateway, result.findings, workflow_run_id=workflow_run_id)
 
-    # -- 修复建议（SARIF 的 crossStack 属性与 patch-out 共用同一份提案） ------
+def _build_gate_proposals(
+    scan: _GateScan,
+) -> tuple[list[RemediationProposal], dict[str, str], TargetAsset, TargetAsset]:
     proposals: list[RemediationProposal] = []
     inventory_paths: dict[str, str] = {}
-    app_asset = TargetAsset(asset_id=result.asset_id, domain=DOMAIN_APPSEC, engine="python")
-    k8s_asset = TargetAsset(asset_id=f"{result.asset_id}-k8s", domain=DOMAIN_K8S, engine="kubernetes")
-    for finding in result.findings:
+    app_asset = TargetAsset(asset_id=scan.result.asset_id, domain=DOMAIN_APPSEC, engine="python")
+    k8s_asset = TargetAsset(
+        asset_id=f"{scan.result.asset_id}-k8s", domain=DOMAIN_K8S, engine="kubernetes"
+    )
+    for finding in scan.result.findings:
         try:
             if finding.domain == DOMAIN_APPSEC:
-                proposal = appsec.build_proposal(finding, app_asset)
+                proposal = scan.appsec.build_proposal(finding, app_asset)
             elif finding.domain == DOMAIN_K8S:
-                proposal = k8s.build_proposal(finding, k8s_asset)
+                proposal = scan.k8s.build_proposal(finding, k8s_asset)
             else:  # pragma: no cover - 当前扫描器只产出 appsec / k8s
                 continue
         except Exception:  # noqa: BLE001 - 单条提案失败不得中断整份门禁报告
             continue
         proposals.append(proposal)
-        inventory_paths[finding.finding_id] = finding.location.split("#")[0].replace("file://", "")
+        inventory_paths[finding.finding_id] = finding.location.split("#")[0].replace(
+            "file://", ""
+        )
+    return proposals, inventory_paths, app_asset, k8s_asset
 
-    # -- 沙箱验证（可选） --------------------------------------------------
+
+def _run_sandbox_validation(
+    proposals: Sequence[RemediationProposal],
+    *,
+    root: Path,
+    run_sandbox_tests: bool,
+    test_cmd: str | None,
+) -> tuple[list[str], list[str]]:
     sandbox_failures: list[str] = []
     sandbox_notes: list[str] = []
-    if run_sandbox_tests:
-        from core.plugins.appsec.ci_harness import run_patch_sandbox
+    if not run_sandbox_tests:
+        return sandbox_failures, sandbox_notes
+    from core.plugins.appsec.ci_harness import run_patch_sandbox
 
-        command = _split_command(test_cmd) if test_cmd else None
-        for proposal in proposals:
-            if not proposal.standard_fix.startswith("--- "):
-                continue
-            outcome = run_patch_sandbox(
-                root,
-                proposal.standard_fix,
-                proposal.rollback.payload,
-                test_command=command,
-                timeout_seconds=60,
-            )
-            if not (outcome.patch_applied and outcome.compile_ok and outcome.rollback_verified):
-                sandbox_failures.append(f"{proposal.proposal_id}: {'/'.join(outcome.failures) or 'UNKNOWN'}")
-            sandbox_notes.append(
-                f"{proposal.proposal_id}: applied={outcome.patch_applied} compile={outcome.compile_ok} "
-                f"tests={outcome.tests_passed} rollback={outcome.rollback_verified}"
-            )
-
-    # -- 多 Agent 编排（可选） --------------------------------------------
-    orchestration: dict[str, Any] = {}
-    if run_agents:
-        orchestration = _run_agent_orchestration(
-            registry,
-            [app_asset, k8s_asset] if result.inventory.k8s_manifests else [app_asset],
-            repo_root=root,
-            workflow_run_id=workflow_run_id,
-            with_patch_verifier=run_sandbox_tests,
+    command = _split_command(test_cmd) if test_cmd else None
+    for proposal in proposals:
+        if not proposal.standard_fix.startswith("--- "):
+            continue
+        outcome = run_patch_sandbox(
+            root,
+            proposal.standard_fix,
+            proposal.rollback.payload,
+            test_command=command,
+            timeout_seconds=60,
         )
+        if not (outcome.patch_applied and outcome.compile_ok and outcome.rollback_verified):
+            sandbox_failures.append(
+                f"{proposal.proposal_id}: {'/'.join(outcome.failures) or 'UNKNOWN'}"
+            )
+        sandbox_notes.append(
+            f"{proposal.proposal_id}: applied={outcome.patch_applied} "
+            f"compile={outcome.compile_ok} tests={outcome.tests_passed} "
+            f"rollback={outcome.rollback_verified}"
+        )
+    return sandbox_failures, sandbox_notes
 
+
+def _run_fullstack_review(
+    *,
+    root: Path,
+    changed_only: bool,
+    base_ref: str | None,
+    shadow_mode: bool,
+    fullstack: bool | None,
+    migration_meta: Path | None,
+    bundle_base: Path | None,
+    bundle_head: Path | None,
+    worm_out: Path | None,
+    threshold: str,
+    current_highest: str,
+) -> _FullstackReview:
+    effective_fullstack = shadow_mode if fullstack is None else bool(fullstack)
+    if not effective_fullstack:
+        return _FullstackReview(False, "", "", 0, {}, current_highest, False)
+
+    from core.review.orchestrator import FullStackReviewHarness
+    from core.review.reconciler import REVIEW_INCOMPLETE
+
+    changed_files: list[str] | None = None
+    if changed_only:
+        from core.scanners.repo_scanner import git_changed_paths
+
+        changes, _git_warnings = git_changed_paths(root, base_ref)
+        changed_files = changes
+
+    bundle_stats: dict[str, Any] | None = None
+    if bundle_base is not None or bundle_head is not None:
+        bundle_stats = {
+            "base": str(bundle_base) if bundle_base is not None else {},
+            "head": str(bundle_head) if bundle_head is not None else {},
+        }
+
+    archive = None
+    if worm_out is not None:
+        from core.audit.worm import LocalArchiveSink
+
+        archive = LocalArchiveSink(Path(worm_out))
+
+    verdict = FullStackReviewHarness(archive=archive, shadow_mode=shadow_mode).review(
+        root,
+        changed_files=changed_files,
+        migration_meta=migration_meta,
+        bundle_stats=bundle_stats,
+    )
+    highest = current_highest
+    if verdict.findings:
+        highest = min(
+            (
+                current_highest,
+                min(
+                    (priority_from_cvss(item.base_cvss) for item in verdict.findings),
+                    key=lambda level: PRIORITY_RANK.get(level, 99),
+                ),
+            ),
+            key=lambda level: PRIORITY_RANK.get(level, 99),
+        )
+    # 审查不完整等同于失败：绝不允许“某域崩了但整体 PASS”。
+    blocks = bool(
+        threshold != "none"
+        and (verdict.blocking or verdict.review_completeness == REVIEW_INCOMPLETE)
+    )
+    summary = {
+        "verdict": verdict.verdict,
+        "review_completeness": verdict.review_completeness,
+        "blocking": verdict.blocking,
+        "finding_count": len(verdict.findings),
+        "failed_domains": list(verdict.failed_domains),
+        "activated_domains": list(verdict.metadata.get("activated_domains") or ()),
+        "ignored_files": len(verdict.metadata.get("ignored_files") or ()),
+        "trojan_files": len(verdict.metadata.get("trojan_files") or ()),
+    }
+    return _FullstackReview(
+        True,
+        verdict.verdict,
+        verdict.review_completeness,
+        len(verdict.findings),
+        summary,
+        highest,
+        blocks,
+    )
+
+
+def _gate_verdict_state(
+    *,
+    effective_findings: Sequence[ProbeFinding],
+    threshold: str,
+    sandbox_failures: Sequence[str],
+    shadow_mode: bool,
+    fullstack_blocks: bool,
+    coverage_incomplete: bool,
+    fail_on_incomplete_coverage: bool,
+) -> tuple[bool, str, int, bool | None]:
     highest = min(
         (priority_from_cvss(item.base_cvss) for item in effective_findings),
         key=lambda level: PRIORITY_RANK.get(level, 99),
@@ -513,71 +644,8 @@ def run_gate(
     ) <= PRIORITY_RANK.get(threshold, -1)
     if sandbox_failures:
         blocked = True
-
-    # -- V8.1：全栈代码审查 Harness（--fullstack；shadow-mode 默认启用） ------
-    # 说明：旧门禁只做资产扫描；全栈五域（backend/frontend/contract/iac/
-    # db_migration）必须经由 FullStackReviewHarness 才真正跑起来。
-    fullstack_verdict = ""
-    fullstack_completeness = ""
-    fullstack_finding_count = 0
-    fullstack_summary: dict[str, Any] = {}
-    effective_fullstack = shadow_mode if fullstack is None else bool(fullstack)
-    if effective_fullstack:
-        from core.review.orchestrator import FullStackReviewHarness
-        from core.review.reconciler import REVIEW_INCOMPLETE
-
-        changed_files: list[str] | None = None
-        if changed_only:
-            from core.scanners.repo_scanner import git_changed_paths
-
-            changes, _git_warnings = git_changed_paths(root, base_ref)
-            changed_files = changes
-
-        bundle_stats: dict[str, Any] | None = None
-        if bundle_base is not None or bundle_head is not None:
-            bundle_stats = {
-                "base": str(bundle_base) if bundle_base is not None else {},
-                "head": str(bundle_head) if bundle_head is not None else {},
-            }
-
-        archive = None
-        if worm_out is not None:
-            from core.audit.worm import LocalArchiveSink
-
-            archive = LocalArchiveSink(Path(worm_out))
-
-        verdict = FullStackReviewHarness(archive=archive, shadow_mode=shadow_mode).review(
-            root,
-            changed_files=changed_files,
-            migration_meta=migration_meta,
-            bundle_stats=bundle_stats,
-        )
-        fullstack_verdict = verdict.verdict
-        fullstack_completeness = verdict.review_completeness
-        fullstack_finding_count = len(verdict.findings)
-        if verdict.findings:
-            highest = min(
-                (highest, min(
-                    (priority_from_cvss(item.base_cvss) for item in verdict.findings),
-                    key=lambda level: PRIORITY_RANK.get(level, 99),
-                )),
-                key=lambda level: PRIORITY_RANK.get(level, 99),
-            )
-        # 审查不完整等同于失败：绝不允许“某域崩了但整体 PASS”。
-        if threshold != "none" and (
-            verdict.blocking or verdict.review_completeness == REVIEW_INCOMPLETE
-        ):
-            blocked = True
-        fullstack_summary = {
-            "verdict": fullstack_verdict,
-            "review_completeness": fullstack_completeness,
-            "blocking": verdict.blocking,
-            "finding_count": fullstack_finding_count,
-            "failed_domains": list(verdict.failed_domains),
-            "activated_domains": list(verdict.metadata.get("activated_domains") or ()),
-            "ignored_files": len(verdict.metadata.get("ignored_files") or ()),
-            "trojan_files": len(verdict.metadata.get("trojan_files") or ()),
-        }
+    if fullstack_blocks:
+        blocked = True
 
     shadow_would_block: bool | None = None
     if shadow_mode:
@@ -586,7 +654,6 @@ def run_gate(
         blocked = False
     # SEC-03：扫描被 max_files 截断时，"无发现"不等于"无漏洞"。
     # 默认只披露（coverage_incomplete + warning），显式开启时与 P0 等同阻断。
-    coverage_incomplete = bool(getattr(result.inventory, "truncated", False))
     if coverage_incomplete and fail_on_incomplete_coverage and not shadow_mode:
         blocked = True
     exit_code = EXIT_BLOCKED if blocked else EXIT_PASS
@@ -596,26 +663,113 @@ def run_gate(
         verdict = (
             "SHADOW_MODE_OBSERVED" if shadow_mode else ("BLOCKED" if blocked else "PASS")
         )
+    return blocked, verdict, exit_code, shadow_would_block
+
+
+def run_gate(
+    *,
+    repo_root: Path,
+    fail_on: str = "P0",
+    changed_only: bool = False,
+    base_ref: str | None = None,
+    include_tests: bool = False,
+    baseline_sarif: Path | None = None,
+    sarif_out: Path | None = None,
+    patch_out: Path | None = None,
+    markdown_summary: Path | None = None,
+    run_sandbox_tests: bool = False,
+    test_cmd: str | None = None,
+    run_agents: bool = False,
+    shadow_mode: bool = False,
+    fullstack: bool | None = None,
+    migration_meta: Path | None = None,
+    bundle_base: Path | None = None,
+    bundle_head: Path | None = None,
+    worm_out: Path | None = None,
+    fail_on_incomplete_coverage: bool = False,
+) -> GateOutcome:
+    """执行一次门禁；返回 :class:`GateOutcome`（含退出码）。"""
+    threshold, root = _validate_gate_request(repo_root, fail_on)
+    scan = _scan_gate_inputs(
+        root,
+        changed_only=changed_only,
+        base_ref=base_ref,
+        include_tests=include_tests,
+        baseline_sarif=baseline_sarif,
+    )
+    result = scan.result
+    effective_findings = scan.effective_findings
+    proposals, inventory_paths, app_asset, k8s_asset = _build_gate_proposals(scan)
+    sandbox_failures, sandbox_notes = _run_sandbox_validation(
+        proposals,
+        root=root,
+        run_sandbox_tests=run_sandbox_tests,
+        test_cmd=test_cmd,
+    )
+
+    # -- 多 Agent 编排（可选） --------------------------------------------
+    orchestration: dict[str, Any] = {}
+    if run_agents:
+        orchestration = _run_agent_orchestration(
+            scan.registry,
+            [app_asset, k8s_asset] if result.inventory.k8s_manifests else [app_asset],
+            repo_root=root,
+            workflow_run_id=scan.workflow_run_id,
+            with_patch_verifier=run_sandbox_tests,
+        )
+
+    base_highest = min(
+        (priority_from_cvss(item.base_cvss) for item in effective_findings),
+        key=lambda level: PRIORITY_RANK.get(level, 99),
+        default="P3",
+    )
+    # -- V8.1：全栈代码审查 Harness（--fullstack；shadow-mode 默认启用） ------
+    fullstack_review = _run_fullstack_review(
+        root=root,
+        changed_only=changed_only,
+        base_ref=base_ref,
+        shadow_mode=shadow_mode,
+        fullstack=fullstack,
+        migration_meta=migration_meta,
+        bundle_base=bundle_base,
+        bundle_head=bundle_head,
+        worm_out=worm_out,
+        threshold=threshold,
+        current_highest=base_highest,
+    )
+    highest = fullstack_review.highest_priority
+    coverage_incomplete = bool(getattr(result.inventory, "truncated", False))
+    blocked, verdict, exit_code, shadow_would_block = _gate_verdict_state(
+        effective_findings=effective_findings,
+        threshold=threshold,
+        sandbox_failures=sandbox_failures,
+        shadow_mode=shadow_mode,
+        fullstack_blocks=fullstack_review.blocks,
+        coverage_incomplete=coverage_incomplete,
+        fail_on_incomplete_coverage=fail_on_incomplete_coverage,
+    )
 
     # -- 产物 --------------------------------------------------------------
     sarif_path = str(sarif_out) if sarif_out else ""
     if sarif_out is not None:
-        reporter = CrossStackSarifReporter(tool_version=TOOL_VERSION, tool_name="AegisForge CI Gate")
+        reporter = CrossStackSarifReporter(
+            tool_version=TOOL_VERSION, tool_name="AegisForge CI Gate"
+        )
         payload = reporter.build(
             findings=result.findings,
             proposals={item.finding_id: item for item in proposals},
             run_properties={
-                "workflowRunId": workflow_run_id,
+                "workflowRunId": scan.workflow_run_id,
                 "repoRoot": str(root),
                 "failOn": threshold,
                 "verdict": verdict,
                 "highestPriority": highest,
-                "maskedEvidenceCount": len(masked),
-                "baselineFilteredCount": baseline_filtered_count,
+                "maskedEvidenceCount": len(scan.masked),
+                "baselineFilteredCount": scan.baseline_filtered_count,
                 "newFindingCount": len(effective_findings),
                 "sandboxFailures": sandbox_failures,
-                "fullstackVerdict": fullstack_verdict,
-                "reviewCompleteness": fullstack_completeness,
+                "fullstackVerdict": fullstack_review.verdict,
+                "reviewCompleteness": fullstack_review.completeness,
             },
         )
         serialized = json.dumps(payload, ensure_ascii=False, indent=2)
@@ -643,9 +797,9 @@ def run_gate(
             blocked=blocked,
             proposals=len(proposals),
             sandbox_failures=sandbox_failures,
-            warnings=list(result.warnings) + mask_warnings,
+            warnings=list(result.warnings) + scan.mask_warnings,
             run_agents=run_agents,
-            fullstack_summary=fullstack_summary or None,
+            fullstack_summary=fullstack_review.summary or None,
         )
         _assert_no_plaintext(text, result.findings)
         target = Path(markdown_summary)
@@ -653,14 +807,14 @@ def run_gate(
         target.write_text(text, encoding="utf-8")
         markdown_path = str(target)
 
-    gateway.close(workflow_run_id, reason="GATE_COMPLETED")
+    scan.gateway.close(scan.workflow_run_id, reason="GATE_COMPLETED")
 
     scan_summary = result.to_summary()
     scan_summary["sandbox"] = sandbox_notes
     scan_summary["orchestration"] = orchestration
     scan_summary["baseline"] = {
         "source": str(baseline_sarif) if baseline_sarif is not None else "",
-        "filtered": baseline_filtered_count,
+        "filtered": scan.baseline_filtered_count,
         "new_findings": len(effective_findings),
     }
     if shadow_mode:
@@ -669,8 +823,8 @@ def run_gate(
             "would_block": shadow_would_block,
             "would_block_findings": len(effective_findings),
         }
-    if effective_fullstack:
-        scan_summary["fullstack"] = fullstack_summary
+    if fullstack_review.effective:
+        scan_summary["fullstack"] = fullstack_review.summary
     return GateOutcome(
         exit_code=exit_code,
         verdict=verdict,
@@ -683,21 +837,20 @@ def run_gate(
         patch_path=patch_path,
         markdown_path=markdown_path,
         sandbox_failures=tuple(sandbox_failures),
-        warnings=tuple(result.warnings) + tuple(mask_warnings),
+        warnings=tuple(result.warnings) + tuple(scan.mask_warnings),
         skipped_files=tuple(result.inventory.skipped_files),
         coverage_incomplete=coverage_incomplete,
-        masked_evidence_count=len(masked),
-        baseline_filtered_count=baseline_filtered_count,
+        masked_evidence_count=len(scan.masked),
+        baseline_filtered_count=scan.baseline_filtered_count,
         new_finding_count=len(effective_findings),
         scan=scan_summary,
         shadow_mode=shadow_mode,
         shadow_would_block=shadow_would_block,
         shadow_findings_count=len(effective_findings) if shadow_mode else 0,
-        fullstack_verdict=fullstack_verdict,
-        fullstack_completeness=fullstack_completeness,
-        fullstack_finding_count=fullstack_finding_count,
+        fullstack_verdict=fullstack_review.verdict,
+        fullstack_completeness=fullstack_review.completeness,
+        fullstack_finding_count=fullstack_review.finding_count,
     )
-
 
 def _split_command(raw: str) -> list[str]:
     import shlex

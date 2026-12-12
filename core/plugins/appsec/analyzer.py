@@ -18,7 +18,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 # --------------------------------------------------------------------------- #
 # 数据结构
@@ -973,222 +973,233 @@ def _is_direct_call(node: ast.AST) -> bool:
     return isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
 
 
-def analyze_async_resource_issues(
-    sources: Mapping[str, str],
-) -> list[ControlFlowFinding]:
-    """V8-02B：异步阻塞、未 await 协程、资源泄漏与共享状态竞态。"""
-    findings: list[ControlFlowFinding] = []
-    async_names: set[str] = set()
-    lock_orders: list[tuple[str, str, str, int, str]] = []
-    for source in sources.values():
-        try:
-            tree = ast.parse(source)
-        except (SyntaxError, ValueError):
-            continue
-        async_names.update(
-            node.name for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
-        )
-
-    for path, source in sorted(sources.items()):
-        if not path.endswith(".py"):
-            continue
-        try:
-            tree = ast.parse(source)
-        except (SyntaxError, ValueError):
-            continue
-        parents = _parent_map(tree)
-        # V8.1：共享状态必须同时包含「模块级赋值名」与「函数内 global 声明名」。
-        # 旧实现只取模块级 ast.Global（真实代码不存在），规则因此永不命中。
-        shared_names: set[str] = set()
-        for node in tree.body:
-            if isinstance(node, ast.Global):
-                shared_names.update(node.names)
-            elif isinstance(node, ast.Assign):
-                shared_names.update(
-                    target.id for target in node.targets if isinstance(target, ast.Name)
-                )
-            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(
-                node.target, ast.Name
-            ):
-                shared_names.add(node.target.id)
-        module_globals = shared_names
-        # 已登记的锁变量（模块级或函数内 `x = threading.Lock()`）。
-        known_locks = frozenset(
-            target.id
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _dotted_name(node.value.func).split(".")[-1]
-            in {"Lock", "RLock", "Semaphore", "BoundedSemaphore"}
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        )
-        module_text = source
-        concurrency_signal = bool(
-            re.search(
-                r"^\s*(?:import|from)\s+(?:threading|asyncio|concurrent|multiprocessing)\b",
-                module_text,
-                re.MULTILINE,
+def _shared_module_names(tree: ast.AST) -> set[str]:
+    """模块级赋值名 + 函数内 global 声明名（共享状态候选）。"""
+    shared: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Global):
+            shared.update(node.names)
+        elif isinstance(node, ast.Assign):
+            shared.update(
+                target.id for target in node.targets if isinstance(target, ast.Name)
             )
-            or re.search(r"\b(?:ThreadPoolExecutor|Lock\s*\(|RLock\s*\(|async\s+def)\b", module_text)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(
+            node.target, ast.Name
+        ):
+            shared.add(node.target.id)
+    return shared
+
+
+def _known_lock_names(tree: ast.AST) -> frozenset[str]:
+    return frozenset(
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and _dotted_name(node.value.func).split(".")[-1]
+        in {"Lock", "RLock", "Semaphore", "BoundedSemaphore"}
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    )
+
+
+def _module_concurrency_signal(module_text: str) -> bool:
+    return bool(
+        re.search(
+            r"^\s*(?:import|from)\s+(?:threading|asyncio|concurrent|multiprocessing)\b",
+            module_text,
+            re.MULTILINE,
         )
+        or re.search(
+            r"\b(?:ThreadPoolExecutor|Lock\s*\(|RLock\s*\(|async\s+def)\b",
+            module_text,
+        )
+    )
 
-        for function in _iter_functions(tree):
-            is_async = isinstance(function, ast.AsyncFunctionDef)
-            body_text = "\n".join(ast.unparse(stmt) for stmt in function.body)
-            guarded = "concurrency_guard" in _decorator_auth_context(function)
 
-            # ASYNC_BLOCKING_IO
-            if is_async:
-                for call in ast.walk(function):
-                    if not isinstance(call, ast.Call):
-                        continue
-                    name = _call_name(call)
-                    if name not in _BLOCKING_CALLS:
-                        continue
-                    if _within_safe_wrapper(call, parents):
-                        continue
-                    findings.append(
-                        ControlFlowFinding(
-                            category="ASYNC_BLOCKING_IO",
-                            path=path,
-                            line=getattr(call, "lineno", getattr(function, "lineno", 0)),
-                            function=function.name,
-                            evidence=f"async def 内直接调用同步阻塞操作 {name}",
-                        )
-                    )
+def _async_blocking_io_findings(
+    function: ast.AST,
+    *,
+    path: str,
+    parents: Mapping[ast.AST, ast.AST],
+) -> list[ControlFlowFinding]:
+    if not isinstance(function, ast.AsyncFunctionDef):
+        return []
+    findings: list[ControlFlowFinding] = []
+    for call in ast.walk(function):
+        if not isinstance(call, ast.Call):
+            continue
+        name = _call_name(call)
+        if name not in _BLOCKING_CALLS or _within_safe_wrapper(call, parents):
+            continue
+        findings.append(
+            ControlFlowFinding(
+                category="ASYNC_BLOCKING_IO",
+                path=path,
+                line=getattr(call, "lineno", getattr(function, "lineno", 0)),
+                function=function.name,
+                evidence=f"async def 内直接调用同步阻塞操作 {name}",
+            )
+        )
+    return findings
 
-            # UNAWAITED_COROUTINE：直接表达式调用，或赋值后从未 await/create_task/gather/return。
-            for index, stmt in enumerate(ast.walk(function)):
-                if not isinstance(stmt, ast.Call):
-                    continue
-                name = _dotted_name(stmt.func).split(".")[-1]
-                if name not in async_names or isinstance(parents.get(stmt), ast.Await):
-                    continue
-                if _is_direct_call(parents.get(stmt, stmt)):
-                    findings.append(
-                        ControlFlowFinding(
-                            category="UNAWAITED_COROUTINE",
-                            path=path,
-                            line=getattr(stmt, "lineno", getattr(function, "lineno", 0)),
-                            function=function.name,
-                            evidence=f"协程 {name}() 调用未 await",
-                        )
-                    )
-                    continue
-                assigned = ""
-                parent = parents.get(stmt)
-                if isinstance(parent, (ast.Assign, ast.AnnAssign)):
-                    targets = _assign_targets(parent)  # type: ignore[arg-type]
-                    assigned = targets[0] if targets else ""
-                if not assigned:
-                    continue
-                consumed = re.search(
-                    rf"(?:await\s+{re.escape(assigned)}|create_task\(\s*{re.escape(assigned)}|"
-                    rf"gather\([^)]*{re.escape(assigned)}|return\s+{re.escape(assigned)})",
-                    body_text,
+
+def _unawaited_coroutine_findings(
+    function: ast.AST,
+    *,
+    path: str,
+    parents: Mapping[ast.AST, ast.AST],
+    async_names: set[str],
+    body_text: str,
+) -> list[ControlFlowFinding]:
+    findings: list[ControlFlowFinding] = []
+    for stmt in ast.walk(function):
+        if not isinstance(stmt, ast.Call):
+            continue
+        name = _dotted_name(stmt.func).split(".")[-1]
+        if name not in async_names or isinstance(parents.get(stmt), ast.Await):
+            continue
+        if _is_direct_call(parents.get(stmt, stmt)):
+            findings.append(
+                ControlFlowFinding(
+                    category="UNAWAITED_COROUTINE",
+                    path=path,
+                    line=getattr(stmt, "lineno", getattr(function, "lineno", 0)),
+                    function=function.name,
+                    evidence=f"协程 {name}() 调用未 await",
                 )
-                if consumed is None:
-                    findings.append(
-                        ControlFlowFinding(
-                            category="UNAWAITED_COROUTINE",
-                            path=path,
-                            line=getattr(stmt, "lineno", getattr(function, "lineno", 0)),
-                            function=function.name,
-                            evidence=f"协程 {name}() 结果 {assigned} 未被 await/调度/返回",
-                        )
-                    )
-                del index
-
-            # RESOURCE_LEAK
-            closed_vars: set[str] = set()
-            returned_vars: set[str] = set()
-            for node in ast.walk(function):
-                if isinstance(node, ast.Call):
-                    method = _call_name(node).split(".")[-1]
-                    if method in {"close", "release"} and node.func and isinstance(node.func, ast.Attribute):
-                        closed_vars.add(_dotted_name(node.func.value))
-                if isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
-                    returned_vars.add(node.value.id)
-
-            for node in ast.walk(function):
-                if not isinstance(node, ast.Call):
-                    continue
-                name = _call_name(node)
-                last = name.split(".")[-1]
-                if name not in _RESOURCE_CALLS and last not in _RESOURCE_METHODS:
-                    continue
-                parent = parents.get(node)
-                in_context = False
-                for _ in range(6):
-                    if isinstance(parent, (ast.With, ast.AsyncWith)):
-                        in_context = True
-                        break
-                    if parent is None:
-                        break
-                    parent = parents.get(parent)
-                if in_context:
-                    continue
-                # V8.1：`return open(...)` 是“把句柄交给调用方管理”的合法形态，
-                # 与 `f = open(); return f` 等价，不得报资源泄漏。
-                if isinstance(parents.get(node), ast.Return):
-                    continue
-                holder = ""
-                if isinstance(parents.get(node), (ast.Assign, ast.AnnAssign)):
-                    targets = _assign_targets(parents[node])  # type: ignore[arg-type]
-                    holder = targets[0] if targets else ""
-                if holder in closed_vars or holder in returned_vars:
-                    continue
-                findings.append(
-                    ControlFlowFinding(
-                        category="RESOURCE_LEAK",
-                        path=path,
-                        line=getattr(node, "lineno", getattr(function, "lineno", 0)),
-                        function=function.name,
-                        evidence=f"资源 {name} 未进入 with/async with 且未见 close()/release()",
-                    )
+            )
+            continue
+        assigned = ""
+        parent = parents.get(stmt)
+        if isinstance(parent, (ast.Assign, ast.AnnAssign)):
+            targets = _assign_targets(parent)  # type: ignore[arg-type]
+            assigned = targets[0] if targets else ""
+        if not assigned:
+            continue
+        consumed = re.search(
+            rf"(?:await\s+{re.escape(assigned)}|create_task\(\s*{re.escape(assigned)}|"
+            rf"gather\([^)]*{re.escape(assigned)}|return\s+{re.escape(assigned)})",
+            body_text,
+        )
+        if consumed is None:
+            findings.append(
+                ControlFlowFinding(
+                    category="UNAWAITED_COROUTINE",
+                    path=path,
+                    line=getattr(stmt, "lineno", getattr(function, "lineno", 0)),
+                    function=function.name,
+                    evidence=f"协程 {name}() 结果 {assigned} 未被 await/调度/返回",
                 )
+            )
+    return findings
 
-            # CONCURRENCY_RACE（增强）：共享全局状态读改写且无锁。
-            if concurrency_signal and not guarded:
-                declared = {
-                    name
-                    for node in ast.walk(function)
-                    if isinstance(node, ast.Global)
-                    for name in node.names
-                }
-                for node in ast.walk(function):
-                    if not isinstance(node, (ast.AugAssign, ast.Assign)):
-                        continue
-                    targets = (
-                        [node.target] if isinstance(node, ast.AugAssign) else node.targets
-                    )
-                    hit = [
-                        target.id
-                        for target in targets
-                        if isinstance(target, ast.Name)
-                        and target.id in declared
-                        and target.id in module_globals
-                    ]
-                    if not hit:
-                        continue
-                    if _has_lock_guard(body_text):
-                        continue
-                    findings.append(
-                        ControlFlowFinding(
-                            category="CONCURRENCY_RACE",
-                            path=path,
-                            line=getattr(node, "lineno", getattr(function, "lineno", 0)),
-                            function=function.name,
-                            evidence=f"共享状态 {hit[0]} 读改写未加锁（global 声明）",
-                        )
-                    )
 
-            # 嵌套锁获取顺序：收集 (外层, 内层) 供跨函数死锁检测。
-            for outer, inner, line in _nested_lock_orders(function, known_locks):
-                lock_orders.append((outer, inner, path, line, function.name))
+def _resource_leak_findings(
+    function: ast.AST,
+    *,
+    path: str,
+    parents: Mapping[ast.AST, ast.AST],
+) -> list[ControlFlowFinding]:
+    closed_vars: set[str] = set()
+    returned_vars: set[str] = set()
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            method = _call_name(node).split(".")[-1]
+            if method in {"close", "release"} and node.func and isinstance(node.func, ast.Attribute):
+                closed_vars.add(_dotted_name(node.func.value))
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
+            returned_vars.add(node.value.id)
 
-    # 跨函数/跨文件死锁：同一对锁在不同位置以相反顺序嵌套获取。
+    findings: list[ControlFlowFinding] = []
+    for node in ast.walk(function):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node)
+        last = name.split(".")[-1]
+        if name not in _RESOURCE_CALLS and last not in _RESOURCE_METHODS:
+            continue
+        parent = parents.get(node)
+        in_context = False
+        for _ in range(6):
+            if isinstance(parent, (ast.With, ast.AsyncWith)):
+                in_context = True
+                break
+            if parent is None:
+                break
+            parent = parents.get(parent)
+        if in_context:
+            continue
+        # V8.1：`return open(...)` 是“把句柄交给调用方管理”的合法形态，
+        # 与 `f = open(); return f` 等价，不得报资源泄漏。
+        if isinstance(parents.get(node), ast.Return):
+            continue
+        holder = ""
+        if isinstance(parents.get(node), (ast.Assign, ast.AnnAssign)):
+            targets = _assign_targets(parents[node])  # type: ignore[arg-type]
+            holder = targets[0] if targets else ""
+        if holder in closed_vars or holder in returned_vars:
+            continue
+        findings.append(
+            ControlFlowFinding(
+                category="RESOURCE_LEAK",
+                path=path,
+                line=getattr(node, "lineno", getattr(function, "lineno", 0)),
+                function=function.name,
+                evidence=f"资源 {name} 未进入 with/async with 且未见 close()/release()",
+            )
+        )
+    return findings
+
+
+def _concurrency_race_findings(
+    function: ast.AST,
+    *,
+    path: str,
+    parents: Mapping[ast.AST, ast.AST],
+    module_globals: set[str],
+    concurrency_signal: bool,
+    guarded: bool,
+    body_text: str,
+) -> list[ControlFlowFinding]:
+    if not concurrency_signal or guarded:
+        return []
+    declared = {
+        name
+        for node in ast.walk(function)
+        if isinstance(node, ast.Global)
+        for name in node.names
+    }
+    findings: list[ControlFlowFinding] = []
+    for node in ast.walk(function):
+        if not isinstance(node, (ast.AugAssign, ast.Assign)):
+            continue
+        targets = [node.target] if isinstance(node, ast.AugAssign) else node.targets
+        hit = [
+            target.id
+            for target in targets
+            if isinstance(target, ast.Name)
+            and target.id in declared
+            and target.id in module_globals
+        ]
+        if not hit or _has_lock_guard(body_text):
+            continue
+        findings.append(
+            ControlFlowFinding(
+                category="CONCURRENCY_RACE",
+                path=path,
+                line=getattr(node, "lineno", getattr(function, "lineno", 0)),
+                function=function.name,
+                evidence=f"共享状态 {hit[0]} 读改写未加锁（global 声明）",
+            )
+        )
+    return findings
+
+
+def _deadlock_findings(
+    lock_orders: Sequence[tuple[str, str, str, int, str]],
+) -> list[ControlFlowFinding]:
+    findings: list[ControlFlowFinding] = []
     seen_order: dict[tuple[str, str], tuple[str, str, int, str]] = {}
     for outer, inner, path, line, func in lock_orders:
         key = (outer, inner)
@@ -1200,13 +1211,79 @@ def analyze_async_resource_issues(
                     path=path,
                     line=line,
                     function=func,
-                    evidence=f"锁获取顺序与 {seen_order[reverse][0]} 相反，存在死锁风险（{outer} -> {inner}）",
+                    evidence=(
+                        f"锁获取顺序与 {seen_order[reverse][0]} 相反，"
+                        f"存在死锁风险（{outer} -> {inner}）"
+                    ),
                 )
             )
             continue
         seen_order.setdefault(key, (path, inner, line, func))
     return findings
 
+
+def analyze_async_resource_issues(
+    sources: Mapping[str, str],
+) -> list[ControlFlowFinding]:
+    """V8-02B：异步阻塞、未 await 协程、资源泄漏与共享状态竞态。"""
+    async_names: set[str] = set()
+    for source in sources.values():
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        async_names.update(
+            node.name for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
+        )
+
+    findings: list[ControlFlowFinding] = []
+    lock_orders: list[tuple[str, str, str, int, str]] = []
+    for path, source in sorted(sources.items()):
+        if not path.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        parents = _parent_map(tree)
+        module_globals = _shared_module_names(tree)
+        known_locks = _known_lock_names(tree)
+        concurrency_signal = _module_concurrency_signal(source)
+
+        for function in _iter_functions(tree):
+            body_text = "\n".join(ast.unparse(stmt) for stmt in function.body)
+            guarded = "concurrency_guard" in _decorator_auth_context(function)
+            findings.extend(
+                _async_blocking_io_findings(function, path=path, parents=parents)
+            )
+            findings.extend(
+                _unawaited_coroutine_findings(
+                    function,
+                    path=path,
+                    parents=parents,
+                    async_names=async_names,
+                    body_text=body_text,
+                )
+            )
+            findings.extend(
+                _resource_leak_findings(function, path=path, parents=parents)
+            )
+            findings.extend(
+                _concurrency_race_findings(
+                    function,
+                    path=path,
+                    parents=parents,
+                    module_globals=module_globals,
+                    concurrency_signal=concurrency_signal,
+                    guarded=guarded,
+                    body_text=body_text,
+                )
+            )
+            for outer, inner, line in _nested_lock_orders(function, known_locks):
+                lock_orders.append((outer, inner, path, line, function.name))
+
+    findings.extend(_deadlock_findings(lock_orders))
+    return findings
 
 __all__ = [
     "BasicBlock",

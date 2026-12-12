@@ -564,30 +564,16 @@ class ApprovalService:
             )
         return expired
 
-    # ---- 消费 ----------------------------------------------------------
-    def consume(
-        self,
-        *,
-        approval_id: str,
-        principal: Principal,
-        task: Task,
-        definition: ToolDefinition,
-        params: Mapping[str, Any] | None,
-        environment_row: Mapping[str, Any],
-        policy_version: str,
-        envelope_id: str | None,
-        tool_call_id: str | None,
-    ) -> ApprovalGrant:
-        """九项校验后原子消费；成功返回唯一可用的 `ApprovalGrant`。"""
-        now = utc_now()
-        # 1) 存在且租户匹配（跨租户按不存在处理）
+# ---- 消费 ----------------------------------------------------------
+    def _require_approved(
+        self, approval_id: str, principal: Principal, task: Task
+    ) -> Approval:
+        """步骤 1-2：存在/租户匹配 + APPROVED 状态。"""
         approval = self._repository.get(approval_id, tenant_id=principal.tenant_id)
-        # 2) 状态必须为 APPROVED
         if approval.status is not ApprovalStatus.APPROVED:
             # W09 T03 / W08 KD-1：只在「已消费」这条拒绝路径上补发一条
             # COMPENSATION_DENIED。事件写在抛错**之前**，用 try_emit 拒绝优先，
-            # 审计写失败不改变拒绝判定；不重排、不绕过任何一项 consume() 校验，
-            # 也不进 Gateway。
+            # 审计写失败不改变拒绝判定；不重排、不绕过任何一项 consume() 校验。
             if approval.status is ApprovalStatus.CONSUMED:
                 compensation_approval_id = self._repository.find_compensation_for(
                     approval_id
@@ -600,11 +586,12 @@ class ApprovalService:
                         compensation_approval_id=compensation_approval_id,
                     )
             raise error_for_status(approval.status, approval_id=approval_id)
-        # 3) 未过期（服务端时间；过期即落 EXPIRED 并拒绝）
-        self._ensure_not_expired(approval, principal, action="approval:consume")
+        return approval
 
-        # 3b) 审批记录自洽：展示全文必须能复算出登记的 action_digest（PRD §4 同源）。
-        #     快照被具备 UPDATE 权限的账号改写 → 展示内容与摘要不再同源，必须发现。
+    def _verify_descriptor_snapshot(
+        self, approval: Approval, principal: Principal
+    ) -> None:
+        """步骤 3b：展示全文必须能复算出登记的 action_digest。"""
         try:
             descriptor_digest = canonical_digest(approval.action_descriptor)
         except CanonicalizationError:
@@ -619,7 +606,16 @@ class ApprovalService:
                 reason="DESCRIPTOR_DIGEST_MISMATCH",
             )
 
-        # 4) 任务/环境/引擎一致
+    def _verify_approval_binding(
+        self,
+        approval: Approval,
+        principal: Principal,
+        task: Task,
+        environment_row: Mapping[str, Any],
+        definition: ToolDefinition,
+        policy_version: str,
+    ) -> dict[str, Any]:
+        """步骤 4-7：任务/环境/引擎、环境指纹、策略版本、工具名称+版本。"""
         db_engine = str(environment_row.get("db_engine") or "")
         if (
             approval.task_id != task.task_id
@@ -641,7 +637,6 @@ class ApprovalService:
                     "db_engine": db_engine,
                 },
             )
-        # 5) 重算环境指纹
         fingerprint = environment_fingerprint_from_row(environment_row)
         recomputed_fingerprint = environment_fingerprint_digest(fingerprint)
         if recomputed_fingerprint != approval.environment_fingerprint_digest:
@@ -652,7 +647,6 @@ class ApprovalService:
                 expected=approval.environment_fingerprint_digest,
                 actual=recomputed_fingerprint,
             )
-        # 6) 策略版本
         if policy_version != approval.policy_version:
             raise self._mismatch(
                 "policy_version",
@@ -661,7 +655,6 @@ class ApprovalService:
                 expected=approval.policy_version,
                 actual=policy_version,
             )
-        # 7) 工具名称 + 版本
         if definition.name != approval.tool_name or definition.version != approval.tool_version:
             raise self._mismatch(
                 "tool_version",
@@ -670,10 +663,17 @@ class ApprovalService:
                 expected={"name": approval.tool_name, "version": approval.tool_version},
                 actual={"name": definition.name, "version": definition.version},
             )
+        return fingerprint
 
-        # 8) 重算参数 → 目标对象 → 整体摘要（先分通道定位，再整体门禁）
-        # 规范化/抽取失败（写工具必填字段缺失、契约漂移）不得裸抛 400：
-        # 统一转成带 channel 的摘要不符，保证拒绝落 APPROVAL_CONSUME_DENIED。
+    def _recompute_action_snapshot(
+        self,
+        approval: Approval,
+        principal: Principal,
+        definition: ToolDefinition,
+        params: Mapping[str, Any] | None,
+        fingerprint: Mapping[str, Any],
+    ) -> tuple[Any, Any, str, str, str]:
+        """步骤 8：重算参数 → 目标对象 → 整体摘要，并逐项比对。"""
         try:
             parameters = normalize_tool_parameters(definition, params)
         except CanonicalizationError:
@@ -684,8 +684,6 @@ class ApprovalService:
                 actual="canonicalization_failed",
                 actor=principal,
             ) from None
-        # 目标对象与其余四条摘要一样，在消费时用**当前契约 + 当前参数**重算：
-        # 抽取规则原地漂移（spec 改了但 tool_version 没提升）会让审批失效。
         try:
             extracted_targets = normalize_target_objects(
                 extract_target_objects(definition, parameters)
@@ -699,7 +697,6 @@ class ApprovalService:
                 actor=principal,
             ) from None
         if definition.side_effect == "write" and not extracted_targets:
-            # 写操作抽不出目标对象即无法证明"批准的对象 == 执行的对象"，fail closed。
             raise self._mismatch(
                 "target_objects",
                 approval,
@@ -708,7 +705,6 @@ class ApprovalService:
                 actor=principal,
                 reason="EXTRACTED_TARGETS_EMPTY",
             )
-        # 契约没有声明抽取规则时（读工具/显式目标对象）回落到登记时的目标对象。
         targets = extracted_targets or approval.target_objects
         operation = build_normalized_operation(definition, targets)
         descriptor = build_action_descriptor(
@@ -751,13 +747,20 @@ class ApprovalService:
                 actual=action_digest,
                 actor=principal,
             )
+        return parameters, targets, action_digest, parameters_digest, targets_digest
 
-        # 9) 重算前置条件 → 原子消费
-        # `prepare_required` 工具的目标库观测（threads_running / disk_free / 锁 /
-        # 行签名等）每次探测都会漂移，若整体参与摘要比较则任何审批都无法消费。
-        # 因此消费路径只重算**控制面**事实，目标库观测沿用审批登记值；"目标行是否
-        # 仍是批准时那一行"由 action_digest（含 expected_note 基线）与工具 SQL 的
-        # `WHERE note <=> ?` 双重保证（见 `merge_with_stored_observations` 说明）。
+    def _recompute_prerequisites(
+        self,
+        approval: Approval,
+        principal: Principal,
+        task: Task,
+        environment_row: Mapping[str, Any],
+        definition: ToolDefinition,
+        params: Mapping[str, Any] | None,
+        targets: Any,
+        action_digest: str,
+    ) -> None:
+        """步骤 9：重算前置条件摘要（目标库观测沿用登记值）。"""
         if definition.prepare_required:
             fresh_checks = self._probe.control_plane_checks(
                 definition=definition,
@@ -775,7 +778,7 @@ class ApprovalService:
                 environment=self._environment_context(task, environment_row),
                 target_objects=targets,
                 actor=principal,
-                params=parameters,
+                params=params,
             )
         prerequisites_digest = compute_prerequisites_digest(
             action_digest=approval.action_digest, checks=checks
@@ -789,7 +792,17 @@ class ApprovalService:
                 actual=prerequisites_digest,
             )
 
-        consumed_at = utc_now()
+    def _consume_locked(
+        self,
+        *,
+        approval_id: str,
+        principal: Principal,
+        approval: Approval,
+        consumed_at: datetime,
+        envelope_id: str | None,
+        tool_call_id: str | None,
+    ) -> None:
+        """锁内复核 + 原子消费；锁/事务边界与原实现保持一致。"""
         with transaction(self._repository.client) as conn:
             row = self._repository.lock_row(conn, approval_id, tenant_id=principal.tenant_id)
             if row is None:
@@ -803,13 +816,10 @@ class ApprovalService:
             if isinstance(locked_expires, datetime):
                 expires_at = _as_utc(locked_expires)
                 if consumed_at >= expires_at:
-                    # 行锁内发现的过期：本事务回滚，过期标记由 expire_due 落库。
                     raise ApprovalExpiredError(
                         "审批已过期，禁止消费",
                         details={"approval_id": approval_id, "expires_at": expires_at.isoformat()},
                     )
-            # 锁内复核：get() 与 lock_row() 之间若有主体改写摘要/身份列，
-            # 台账会记旧值而授权对象取新值。逐列比对锁外快照，不一致即阻断。
             for column, expected in (
                 ("tenant_id", approval.tenant_id),
                 ("task_id", approval.task_id),
@@ -821,7 +831,6 @@ class ApprovalService:
                 ("policy_version", approval.policy_version),
                 ("tool_name", approval.tool_name),
                 ("tool_version", approval.tool_version),
-                # W07：披露快照摘要也参与 TOCTOU 比对（批准后、消费前被改写必须发现）。
                 ("disclosure_digest", approval.disclosure_digest),
             ):
                 actual = row.get(column)
@@ -834,8 +843,6 @@ class ApprovalService:
                             "reason": "LOCKED_ROW_DRIFT",
                         },
                     )
-            # W07 L3：用**锁内** JSON 重算 `disclosure_digest` 并与列值比对。
-            # 这一层覆盖"读取之后、加锁之前"被改写的窗口（L2 只覆盖读取时刻）。
             self._verify_locked_disclosure(approval_id, row)
             try:
                 self._repository.insert_consumption(
@@ -854,7 +861,6 @@ class ApprovalService:
                 )
             except DatabaseQueryError as exc:
                 if duplicate_key(exc):
-                    # 双唯一键（approval_id / nonce_hash）撞键 = 已被消费。
                     raise ApprovalAlreadyConsumedError(
                         "审批已被消费，禁止重复消费",
                         details={"approval_id": approval_id, "reason": "CONSUMPTION_EXISTS"},
@@ -874,7 +880,16 @@ class ApprovalService:
                     )
                 raise error_for_status(current, approval_id=approval_id)
 
-        updated = self._repository.get(approval_id, tenant_id=principal.tenant_id)
+    def _emit_consumed(
+        self,
+        updated: Approval,
+        *,
+        principal: Principal,
+        task: Task,
+        consumed_at: datetime,
+        envelope_id: str | None,
+        tool_call_id: str | None,
+    ) -> None:
         self._emit(
             AuditEventType.APPROVAL_CONSUMED,
             updated,
@@ -891,6 +906,10 @@ class ApprovalService:
                 "prerequisites_digest": updated.prerequisites_digest,
             },
         )
+
+    def _issue_consumption_grant(
+        self, updated: Approval, principal: Principal, consumed_at: datetime
+    ) -> ApprovalGrant:
         return issue_grant(
             approval_id=updated.approval_id,
             tenant_id=updated.tenant_id,
@@ -905,6 +924,61 @@ class ApprovalService:
             consumed_by=principal.user_id,
             consumed_at=consumed_at,
         )
+
+    def consume(
+        self,
+        *,
+        approval_id: str,
+        principal: Principal,
+        task: Task,
+        definition: ToolDefinition,
+        params: Mapping[str, Any] | None,
+        environment_row: Mapping[str, Any],
+        policy_version: str,
+        envelope_id: str | None,
+        tool_call_id: str | None,
+    ) -> ApprovalGrant:
+        """九项校验后原子消费；成功返回唯一可用的 `ApprovalGrant`。"""
+        approval = self._require_approved(approval_id, principal, task)
+        self._ensure_not_expired(approval, principal, action="approval:consume")
+        self._verify_descriptor_snapshot(approval, principal)
+        fingerprint = self._verify_approval_binding(
+            approval, principal, task, environment_row, definition, policy_version
+        )
+        parameters, targets, action_digest, _parameters_digest, _targets_digest = (
+            self._recompute_action_snapshot(
+                approval, principal, definition, params, fingerprint
+            )
+        )
+        self._recompute_prerequisites(
+            approval,
+            principal,
+            task,
+            environment_row,
+            definition,
+            params,
+            targets,
+            action_digest,
+        )
+        consumed_at = utc_now()
+        self._consume_locked(
+            approval_id=approval_id,
+            principal=principal,
+            approval=approval,
+            consumed_at=consumed_at,
+            envelope_id=envelope_id,
+            tool_call_id=tool_call_id,
+        )
+        updated = self._repository.get(approval_id, tenant_id=principal.tenant_id)
+        self._emit_consumed(
+            updated,
+            principal=principal,
+            task=task,
+            consumed_at=consumed_at,
+            envelope_id=envelope_id,
+            tool_call_id=tool_call_id,
+        )
+        return self._issue_consumption_grant(updated, principal, consumed_at)
 
     # ---- 状态语义（W07 D4）---------------------------------------------
     def state_of(self, detail: ApprovalDetail) -> dict[str, Any]:

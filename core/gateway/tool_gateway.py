@@ -110,21 +110,24 @@ class ToolGateway:
         self._audit = audit or AuditService(self._events)
 
     # ---- public --------------------------------------------------------
-    def execute(
+    def _verify_signed_envelope(
         self,
         envelope: ExecutionEnvelope,
         params: dict[str, Any],
-        *,
-        now: datetime | None = None,
-    ) -> ToolResult:
-        current = _normalize_utc(now or utc_now())
-
+        current: datetime,
+    ) -> None:
+        """步骤 1-2：签名/有效期/时钟偏差 + nonce 唯一登记。"""
         # 1) 签名、有效期、时钟偏差与 nonce 完整性。
         verify_envelope(envelope, self._settings.gateway_key(), now=current)
-
         # 2) nonce 唯一登记（先占位，重放必然失败）。
         self._record_envelope(envelope, current)
 
+    def _authorize_envelope(
+        self,
+        envelope: ExecutionEnvelope,
+        params: dict[str, Any],
+    ) -> tuple[Any, Task, ToolDefinition, Principal, Principal]:
+        """步骤 3-7：租约/任务/信封/工具/主体校验。"""
         # 3) 租约与 fencing token 由控制库权威校验。
         lease = self._lease_service.verify(
             envelope.lease_id,
@@ -196,8 +199,17 @@ class ToolGateway:
                 "请求者租户与租约租户不一致",
                 details={"actor_user_id": actor.user_id},
             )
+        return lease, task, definition, worker_principal, actor
 
-        # 8) 服务端环境事实与策略决策（环境状态来自控制库，未知失败关闭）。
+    def _resolve_policy(
+        self,
+        envelope: ExecutionEnvelope,
+        task: Task,
+        lease: Any,
+        definition: ToolDefinition,
+        actor: Principal,
+    ) -> tuple[dict[str, Any], EnvironmentContext, PolicyDecision]:
+        """步骤 8：服务端环境事实 + 策略决策 + POLICY_DECISION 审计。"""
         environment_row = self._task_repository.get_environment(
             task.environment_id, tenant_id=lease.tenant_id
         )
@@ -247,148 +259,165 @@ class ToolGateway:
                 "nonce_prefix": envelope.nonce[:8],
             },
         )
+        return dict(environment_row), environment, decision
 
-        # 8a) P2-T3：写操作的 dry-run/爆炸半径守卫。放在审批消费**之前**，
-        # 但只在"审批当前仍可用"时执行：若需要审批但信封缺少 approval_id 或审批服务
-        # 未装配，直接落到 8b 给出权威的 APPROVAL_REQUIRED（未获审批不得先探库）；
-        # 若审批已消费/已撤销，由 _preflight_denial 放行至 8b 给出权威的
-        # APPROVAL_ALREADY_CONSUMED（KD-1 的信号优先）。
-        if not (
-            decision.required_approval
-            and (not envelope.approval_id or self._approval_service is None)
-        ):
-            denial = self._preflight_denial(envelope, definition, params, task, current)
-            if denial is not None:
-                return denial
-
-        grant: ApprovalGrant | None = None
-        if decision.required_approval:
-            # 8b) R2：策略永不放行；必须先消费一次性审批，失败即拒绝且不调用工具。
-            approval_id = envelope.approval_id
-            if not approval_id:
-                return self._denied(
-                    envelope,
-                    task,
-                    environment,
-                    current,
-                    deny_code="APPROVAL_REQUIRED",
-                    message="该操作需要人工审批：执行信封缺少 approval_id",
-                    details={
-                        "tool_name": envelope.tool_name,
-                        "required_approval": True,
-                        "policy_version": decision.policy_version,
-                    },
-                )
-            if self._approval_service is None:
-                return self._denied(
-                    envelope,
-                    task,
-                    environment,
-                    current,
-                    deny_code="APPROVAL_REQUIRED",
-                    message="审批服务未装配，拒绝执行需审批的操作",
-                    details={
-                        "tool_name": envelope.tool_name,
-                        "approval_id": approval_id,
-                    },
-                )
-            try:
-                grant = self._approval_service.consume(
-                    approval_id=approval_id,
-                    principal=worker_principal,
-                    task=task,
-                    definition=definition,
-                    params=params,
-                    environment_row=environment_row,
-                    policy_version=decision.policy_version,
-                    envelope_id=envelope.envelope_id,
-                    tool_call_id=None,
-                )
-            except AuditUnavailableError:
-                # 审计不可用必须向上传播（需告警且必须阻断）。
-                raise
-            except DBGuardianError as exc:
-                return self._denied(
-                    envelope,
-                    task,
-                    environment,
-                    current,
-                    deny_code=exc.code.value,
-                    message=exc.message,
-                    details={
-                        "tool_name": envelope.tool_name,
-                        "approval_id": approval_id,
-                        **exc.details,
-                    },
-                )
-
-            # 8c) STEP_PREPARED 审计门禁：写不进去就不得执行（fail closed）。
-            self._audit.emit_required(
-                make_event(
-                    AuditEventType.STEP_PREPARED,
-                    task_id=task.task_id,
-                    run_id=task.run_id,
-                    payload={
-                        "approval_id": grant.approval_id,
-                        "action_digest": grant.action_digest,
-                        "prerequisites_digest": grant.prerequisites_digest,
-                        "tool_name": definition.name,
-                        "tool_version": definition.version,
-                        "environment_id": environment.environment_id,
-                        "policy_version": grant.policy_version,
-                        "envelope_id": envelope.envelope_id,
-                        "worker_id": envelope.worker_id,
-                        "lease_id": lease.lease_id,
-                        "fencing_token": lease.fencing_token,
-                        "state_version": envelope.state_version,
-                        "tenant_id": lease.tenant_id,
-                        "actor_user_id": envelope.actor_user_id,
-                    },
-                )
-            )
-        elif not decision.allowed:
-            deny_code = decision.deny_code or "POLICY_DENIED"
-            details = {
-                "effective_risk": decision.effective_risk,
-                "required_approval": decision.required_approval,
-                "policy_version": decision.policy_version,
-                "tool_name": envelope.tool_name,
-                "reason": decision.reason,
-            }
-            self._emit(
-                AuditEventType.GATEWAY_EXECUTION_DENIED,
+    def _consume_approval_or_deny(
+        self,
+        *,
+        envelope: ExecutionEnvelope,
+        task: Task,
+        environment: EnvironmentContext,
+        definition: ToolDefinition,
+        params: dict[str, Any],
+        environment_row: dict[str, Any],
+        worker_principal: Principal,
+        decision: PolicyDecision,
+        lease: Any,
+        current: datetime,
+    ) -> tuple[ApprovalGrant | None, ToolResult | None]:
+        """步骤 8b-8c：消费一次性审批并写 STEP_PREPARED；失败返回权威拒绝。"""
+        approval_id = envelope.approval_id
+        if not approval_id:
+            return None, self._denied(
                 envelope,
                 task,
-                {
-                    "deny_code": deny_code,
-                    "worker_id": envelope.worker_id,
-                    "envelope_id": envelope.envelope_id,
+                environment,
+                current,
+                deny_code="APPROVAL_REQUIRED",
+                message="该操作需要人工审批：执行信封缺少 approval_id",
+                details={
                     "tool_name": envelope.tool_name,
-                    "actor_user_id": envelope.actor_user_id,
-                    "nonce_prefix": envelope.nonce[:8],
-                    **details,
+                    "required_approval": True,
+                    "policy_version": decision.policy_version,
                 },
             )
-            return ToolResult(
-                tool_name=envelope.tool_name,
-                status=ToolStatus.DENIED,
-                task_id=task.task_id,
-                run_id=task.run_id,
+        if self._approval_service is None:
+            return None, self._denied(
+                envelope,
+                task,
+                environment,
+                current,
+                deny_code="APPROVAL_REQUIRED",
+                message="审批服务未装配，拒绝执行需审批的操作",
+                details={
+                    "tool_name": envelope.tool_name,
+                    "approval_id": approval_id,
+                },
+            )
+        try:
+            grant = self._approval_service.consume(
+                approval_id=approval_id,
+                principal=worker_principal,
+                task=task,
+                definition=definition,
+                params=params,
+                environment_row=environment_row,
+                policy_version=decision.policy_version,
+                envelope_id=envelope.envelope_id,
                 tool_call_id=None,
-                started_at=current.isoformat(),
-                duration_ms=0.0,
-                data={},
-                warnings=[],
-                error=ToolError(code=deny_code, message=decision.reason, details=details),
-                source=ToolSource(
-                    database_id=environment.environment_id,
-                    engine=environment.db_engine,
-                    db_version=environment.db_version or "unknown",
-                    collected_at=current.isoformat(),
-                ),
+            )
+        except AuditUnavailableError:
+            # 审计不可用必须向上传播（需告警且必须阻断）。
+            raise
+        except DBGuardianError as exc:
+            return None, self._denied(
+                envelope,
+                task,
+                environment,
+                current,
+                deny_code=exc.code.value,
+                message=exc.message,
+                details={
+                    "tool_name": envelope.tool_name,
+                    "approval_id": approval_id,
+                    **exc.details,
+                },
             )
 
-        # 9) 允许后写审计事件，再由 Executor 执行（唯一的工具执行路径）。
+        # 8c) STEP_PREPARED 审计门禁：写不进去就不得执行（fail closed）。
+        self._audit.emit_required(
+            make_event(
+                AuditEventType.STEP_PREPARED,
+                task_id=task.task_id,
+                run_id=task.run_id,
+                payload={
+                    "approval_id": grant.approval_id,
+                    "action_digest": grant.action_digest,
+                    "prerequisites_digest": grant.prerequisites_digest,
+                    "tool_name": definition.name,
+                    "tool_version": definition.version,
+                    "environment_id": environment.environment_id,
+                    "policy_version": grant.policy_version,
+                    "envelope_id": envelope.envelope_id,
+                    "worker_id": envelope.worker_id,
+                    "lease_id": lease.lease_id,
+                    "fencing_token": lease.fencing_token,
+                    "state_version": envelope.state_version,
+                    "tenant_id": worker_principal.tenant_id,
+                    "actor_user_id": envelope.actor_user_id,
+                },
+            )
+        )
+        return grant, None
+
+    def _policy_denied_result(
+        self,
+        *,
+        envelope: ExecutionEnvelope,
+        task: Task,
+        environment: EnvironmentContext,
+        decision: PolicyDecision,
+        current: datetime,
+    ) -> ToolResult:
+        """策略明确拒绝时的结构化响应与审计。"""
+        deny_code = decision.deny_code or "POLICY_DENIED"
+        details = {
+            "effective_risk": decision.effective_risk,
+            "required_approval": decision.required_approval,
+            "policy_version": decision.policy_version,
+            "tool_name": envelope.tool_name,
+            "reason": decision.reason,
+        }
+        self._emit(
+            AuditEventType.GATEWAY_EXECUTION_DENIED,
+            envelope,
+            task,
+            {
+                "deny_code": deny_code,
+                "worker_id": envelope.worker_id,
+                "envelope_id": envelope.envelope_id,
+                "tool_name": envelope.tool_name,
+                "actor_user_id": envelope.actor_user_id,
+                "nonce_prefix": envelope.nonce[:8],
+                **details,
+            },
+        )
+        return ToolResult(
+            tool_name=envelope.tool_name,
+            status=ToolStatus.DENIED,
+            task_id=task.task_id,
+            run_id=task.run_id,
+            tool_call_id=None,
+            started_at=current.isoformat(),
+            duration_ms=0.0,
+            data={},
+            warnings=[],
+            error=ToolError(code=deny_code, message=decision.reason, details=details),
+            source=ToolSource(
+                database_id=environment.environment_id,
+                engine=environment.db_engine,
+                db_version=environment.db_version or "unknown",
+                collected_at=current.isoformat(),
+            ),
+        )
+
+    def _emit_execution_allowed(
+        self,
+        envelope: ExecutionEnvelope,
+        lease: Any,
+        task: Task,
+        decision: PolicyDecision,
+    ) -> None:
         self._emit(
             AuditEventType.GATEWAY_EXECUTION_ALLOWED,
             envelope,
@@ -408,6 +437,15 @@ class ToolGateway:
                 "nonce_prefix": envelope.nonce[:8],
             },
         )
+
+    def _execute_tool(
+        self,
+        envelope: ExecutionEnvelope,
+        params: dict[str, Any],
+        task: Task,
+        grant: ApprovalGrant | None,
+    ) -> ToolResult:
+        """步骤 9：唯一执行路径 + 未知结果即时收敛。"""
         result = self._executor.execute(
             envelope.tool_name,
             params,
@@ -423,6 +461,66 @@ class ToolGateway:
         # 结果未知不得等待外部 sweep：唯一执行链上立即收敛，且绝不重试工具。
         self._converge_unknown_outcome(task, result, envelope)
         return result
+
+    def execute(
+        self,
+        envelope: ExecutionEnvelope,
+        params: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> ToolResult:
+        current = _normalize_utc(now or utc_now())
+
+        self._verify_signed_envelope(envelope, params, current)
+        lease, task, definition, worker_principal, actor = self._authorize_envelope(
+            envelope, params
+        )
+        environment_row, environment, decision = self._resolve_policy(
+            envelope, task, lease, definition, actor
+        )
+
+        # 8a) P2-T3：写操作的 dry-run/爆炸半径守卫。放在审批消费**之前**，
+        # 但只在"审批当前仍可用"时执行：若需要审批但信封缺少 approval_id 或审批服务
+        # 未装配，直接落到 8b 给出权威的 APPROVAL_REQUIRED（未获审批不得先探库）；
+        # 若审批已消费/已撤销，由 _preflight_denial 放行至 8b 给出权威的
+        # APPROVAL_ALREADY_CONSUMED（KD-1 的信号优先）。
+        if not (
+            decision.required_approval
+            and (not envelope.approval_id or self._approval_service is None)
+        ):
+            denial = self._preflight_denial(envelope, definition, params, task, current)
+            if denial is not None:
+                return denial
+
+        grant: ApprovalGrant | None = None
+        if decision.required_approval:
+            # 8b) R2：策略永不放行；必须先消费一次性审批，失败即拒绝且不调用工具。
+            grant, denial = self._consume_approval_or_deny(
+                envelope=envelope,
+                task=task,
+                environment=environment,
+                definition=definition,
+                params=params,
+                environment_row=environment_row,
+                worker_principal=worker_principal,
+                decision=decision,
+                lease=lease,
+                current=current,
+            )
+            if denial is not None:
+                return denial
+        elif not decision.allowed:
+            return self._policy_denied_result(
+                envelope=envelope,
+                task=task,
+                environment=environment,
+                decision=decision,
+                current=current,
+            )
+
+        # 9) 允许后写审计事件，再由 Executor 执行（唯一的工具执行路径）。
+        self._emit_execution_allowed(envelope, lease, task, decision)
+        return self._execute_tool(envelope, params, task, grant)
 
     def _converge_unknown_outcome(
         self, task: Task, result: ToolResult, envelope: ExecutionEnvelope
