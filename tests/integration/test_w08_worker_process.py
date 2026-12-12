@@ -101,7 +101,7 @@ def _scheduler_max_seq(client: Any) -> int:
         (SCHEDULER_TASK_ID,),
     )
     value = rows[0]["max_seq"] if rows else None
-    return 0 if value is None else int(value)
+    return -1 if value is None else int(value)
 
 
 def _note(client: Any) -> str | None:

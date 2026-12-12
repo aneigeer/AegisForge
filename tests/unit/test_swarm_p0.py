@@ -94,7 +94,10 @@ def test_agent_runtime_refuses_execution_role_with_model_enabled() -> None:
     from core.errors import RequestInvalidError
     from core.swarm.runtime import AgentRuntime
 
-    settings = Settings()
+    settings = Settings(
+        ro_dsn="mysql://dg_ro:p@127.0.0.1:3306/dg_lab",
+        rw_dsn="mysql://dg_rw:p@127.0.0.1:3306/dg_lab",
+    )
     with pytest.raises(RequestInvalidError):
         AgentRuntime(
             settings=settings,

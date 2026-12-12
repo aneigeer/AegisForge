@@ -63,8 +63,13 @@ def test_pick_port_returns_valid_tcp_port() -> None:
     assert running is False
 
 
-def test_cli_prepare_only_exits_zero() -> None:
+def test_cli_prepare_only_exits_zero(tmp_path: Path, monkeypatch) -> None:
+    import apps.desktop.launcher as desktop_launcher
+
+    (tmp_path / ".env.example").write_text("DG_ENV=dev\nDG_SECRET_MASTER_KEY=\n", encoding="utf-8")
+    monkeypatch.setattr(desktop_launcher, "ROOT", tmp_path)
     assert main(["--prepare-only"]) == 0
+    assert (tmp_path / ".env").is_file()
 
 
 def test_save_local_byok_config_encrypts_api_key_without_plaintext(tmp_path: Path) -> None:

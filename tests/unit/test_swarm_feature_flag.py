@@ -28,7 +28,9 @@ def _mount_paths(app: FastAPI) -> set[str]:
     }
 
 
-def test_swarm_enabled_by_default() -> None:
+def test_swarm_enabled_by_default(monkeypatch) -> None:
+    monkeypatch.setenv("DG_RO_DSN", "mysql://dg_ro:p@127.0.0.1:3306/dg_lab")
+    monkeypatch.setenv("DG_RW_DSN", "mysql://dg_rw:p@127.0.0.1:3306/dg_lab")
     _reset_settings()
     try:
         app = create_app()
@@ -39,6 +41,8 @@ def test_swarm_enabled_by_default() -> None:
 
 
 def test_swarm_disabled_hides_api_and_canvas(monkeypatch) -> None:
+    monkeypatch.setenv("DG_RO_DSN", "mysql://dg_ro:p@127.0.0.1:3306/dg_lab")
+    monkeypatch.setenv("DG_RW_DSN", "mysql://dg_rw:p@127.0.0.1:3306/dg_lab")
     monkeypatch.setenv("DG_SWARM_ENABLED", "false")
     _reset_settings()
     try:

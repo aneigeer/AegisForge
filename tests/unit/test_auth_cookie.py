@@ -28,6 +28,8 @@ def _fake_result() -> LoginResult:
 
 
 def _app_with_fake(monkeypatch):
+    monkeypatch.setenv("DG_RO_DSN", "mysql://dg_ro:p@127.0.0.1:3306/dg_lab")
+    monkeypatch.setenv("DG_RW_DSN", "mysql://dg_rw:p@127.0.0.1:3306/dg_lab")
     monkeypatch.setenv("DG_AUTH_MODE", "token")
     monkeypatch.setenv("DG_AUTH_COOKIE_ENABLED", "true")
     get_settings.cache_clear()

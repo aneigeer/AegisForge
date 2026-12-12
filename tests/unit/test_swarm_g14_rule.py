@@ -284,6 +284,8 @@ def test_g14_diagnosis_propose_route_enforces_run_and_returns_no_action(
     from apps.api.main import create_app
     from core.config import get_settings
 
+    monkeypatch.setenv("DG_RO_DSN", "mysql://dg_ro:p@127.0.0.1:3306/dg_lab")
+    monkeypatch.setenv("DG_RW_DSN", "mysql://dg_rw:p@127.0.0.1:3306/dg_lab")
     monkeypatch.setenv("DG_RECOVER_ON_STARTUP", "false")
     monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
     get_settings.cache_clear()

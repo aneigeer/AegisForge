@@ -7,18 +7,18 @@ from __future__ import annotations
 
 import json
 
-from core.config import get_settings
+from core.config import Settings
 from core.models.contracts import ModelMessage
 from core.models.factory import build_model_gateway
 
 
 def _fake_settings():
-    return get_settings().model_copy(
-        update={
-            "model_provider": "fake",
-            "model_name": "fake-diagnostic-1",
-            "model_role_models": {},
-        }
+    return Settings(
+        ro_dsn="mysql://dg_ro:p@127.0.0.1:3306/dg_lab",
+        rw_dsn="mysql://dg_rw:p@127.0.0.1:3306/dg_lab",
+        model_provider="fake",
+        model_name="fake-diagnostic-1",
+        model_role_models={},
     )
 
 

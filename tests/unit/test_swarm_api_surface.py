@@ -8,7 +8,10 @@ from fastapi.testclient import TestClient
 
 from apps.api.deps import get_control_client
 from apps.api.main import create_app
+from apps.api.security import get_principal
 from core.config import get_settings
+from core.security.models import Principal
+from core.security.roles import Role
 
 
 class _EmptyControlClient:
@@ -22,12 +25,18 @@ class _EmptyControlClient:
 
 
 def _client_with_fake_db(monkeypatch) -> TestClient:
+    monkeypatch.setenv("DG_RO_DSN", "mysql://dg_ro:p@127.0.0.1:3306/dg_lab")
+    monkeypatch.setenv("DG_RW_DSN", "mysql://dg_rw:p@127.0.0.1:3306/dg_lab")
+    monkeypatch.setenv("DG_CONTROL_DSN", "mysql://dg_ctl:p@127.0.0.1:3306/dg_system")
     monkeypatch.setenv("DG_RECOVER_ON_STARTUP", "false")
     monkeypatch.setenv("DG_AUTH_MODE", "dev_local")
     get_settings.cache_clear()
     app = create_app()
     fake = _EmptyControlClient()
     app.dependency_overrides[get_control_client] = lambda: fake
+    app.dependency_overrides[get_principal] = lambda: Principal(
+        user_id="dev_local", tenant_id="tenant_local", roles=(Role.ADMINISTRATOR,)
+    )
     return TestClient(app)
 
 

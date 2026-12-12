@@ -614,7 +614,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--rsi-max-generations", type=int, default=3, help="RSI 最大代数（硬上限 5）")
     args = parser.parse_args(argv)
 
-    ensure_env_and_master_key(ROOT)
+    if (
+        args.prepare_only
+        or args.save_byok
+        or args.run_diagnose
+        or args.web
+        or args.no_browser
+        or not (
+            args.scan_repo is not None
+            or args.run_rsi_cycle
+            or args.run_guardrail_eval
+            or args.eval_summary
+            or args.export_golden
+            or args.run_full_pipeline
+            or args.export_sarif
+        )
+    ):
+        ensure_env_and_master_key(ROOT)
     if args.prepare_only:
         return 0
 

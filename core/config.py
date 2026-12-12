@@ -172,10 +172,19 @@ class Settings(BaseSettings):
     model_output_price_per_1k: float | None = Field(default=None, ge=0)
     # 结构化输出是否下发 `json_schema`（严格模式）。端点不支持时置 false 退回
     # `json_object`；Pydantic 校验在两种模式下都生效。
-    @field_validator("secret_master_key", mode="before")
+    @field_validator(
+        "secret_master_key",
+        "model_base_url",
+        "model_api_key",
+        "model_input_price_per_1k",
+        "model_output_price_per_1k",
+        "byok_max_calls_per_task",
+        "byok_max_tokens_per_task",
+        mode="before",
+    )
     @classmethod
     def _blank_master_key_is_none(cls, value: object) -> object:
-        """空串视为"未配置"：避免 BYOK 路径以空主密钥启动（fail closed 更早）。"""
+        """空串视为"未配置"：兼容直接复制 `.env.example` 的空值行并避免整型/密钥校验报错。"""
         if isinstance(value, str) and not value.strip():
             return None
         return value
