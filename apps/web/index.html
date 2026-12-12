@@ -803,6 +803,47 @@
 
   .muted { color: var(--text-muted); font-size: 11px; }
 
+  /* ==================== COOKIE 会话登录状态栏 ==================== */
+  .auth-badge {
+    padding: 4px 8px;
+    border: 1px solid var(--border-dim);
+    border-radius: 3px;
+    font-size: 10px;
+    letter-spacing: 0.6px;
+    color: var(--text-muted);
+    background: var(--bg-panel);
+    white-space: nowrap;
+  }
+  .auth-badge.online {
+    color: var(--accent-emerald);
+    border-color: var(--accent-emerald);
+  }
+  .auth-panel {
+    position: absolute;
+    top: 62px;
+    right: 16px;
+    z-index: 40;
+    width: 302px;
+    padding: 12px 14px;
+    background: var(--bg-panel-solid);
+    border: 1px solid var(--border-bright);
+    border-radius: 4px;
+    box-shadow: var(--shadow-card);
+  }
+  .auth-panel[hidden] { display: none; }
+  .auth-panel-title {
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: var(--accent-cyan);
+    margin-bottom: 4px;
+  }
+  .auth-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .cyber-btn[hidden] { display: none; }
+
   /* ==================== HOLD-TO-CONFIRM / HOLD-TO-DELETE BUTTON ==================== */
   .hold-btn {
     position: relative;
@@ -1018,6 +1059,9 @@
 
       <!-- Top-Right Controls + Theme Toggle -->
       <div class="hud-top-right">
+        <span class="auth-badge" id="auth-state">AUTH · CHECKING</span>
+        <button class="cyber-btn" id="auth-open" type="button">登录</button>
+        <button class="cyber-btn" id="auth-logout" type="button" hidden>登出</button>
         <button class="cyber-btn active" id="btn-resume" type="button">恢复</button>
         <button class="cyber-btn" id="btn-pause" type="button">暂停</button>
         <button class="cyber-btn" id="btn-refresh-all" type="button">同步数据</button>
@@ -1051,6 +1095,24 @@
           </span>
         </button>
       </div>
+
+      <!-- Cookie-only 登录面板：仅依赖 HttpOnly Cookie，绝不持久化 token -->
+      <form class="auth-panel" id="auth-panel" hidden autocomplete="on">
+        <div class="auth-panel-title">COOKIE SESSION · 登录</div>
+        <label for="auth-username">用户名</label>
+        <input id="auth-username" type="text" autocomplete="username" required />
+        <label for="auth-password">密码</label>
+        <input id="auth-password" type="password" autocomplete="current-password" required />
+        <label for="auth-tenant">租户 ID（可选）</label>
+        <input id="auth-tenant" type="text" autocomplete="organization" />
+        <label for="auth-otp">OTP 动态码（可选）</label>
+        <input id="auth-otp" type="text" autocomplete="one-time-code" inputmode="numeric" />
+        <div class="auth-actions">
+          <button class="cyber-btn primary" id="auth-submit" type="submit">登录</button>
+          <button class="cyber-btn" id="auth-cancel" type="button">取消</button>
+        </div>
+        <p class="muted" id="auth-msg">HttpOnly Cookie 会话；不会把 token 写入 localStorage / sessionStorage。</p>
+      </form>
 
       <!-- Bottom-Right HUD -->
       <div class="hud-bottom-right">
@@ -1309,17 +1371,135 @@ function toast(msg, kind = "info") {
 async function api(path, options = {}) {
   try {
     const response = await fetch(path, {
+      // SEC-01：认证默认 fail-closed 的 token/Cookie 会话，统一携带同源 Cookie。
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       ...options,
     });
     const text = await response.text();
     let body;
     try { body = JSON.parse(text); } catch { body = text; }
+    if (response.status === 401) {
+      notifyAuthRequired();
+    }
     return { ok: response.ok, status: response.status, body };
   } catch (err) {
     return { ok: false, status: 0, body: { error: String(err) } };
   }
 }
+
+/* ============================================================================
+   AUTH: HttpOnly Cookie 会话（响应 token 不写入 localStorage/sessionStorage）
+   ============================================================================ */
+let authPromptAt = 0;
+
+function setAuthState(label, online) {
+  const badge = $("auth-state");
+  if (!badge) return;
+  badge.textContent = label;
+  badge.classList.toggle("online", Boolean(online));
+}
+
+function openAuthPanel() {
+  const panel = $("auth-panel");
+  if (!panel) return;
+  panel.hidden = false;
+  $("auth-msg").textContent =
+    "HttpOnly Cookie 会话；不会把 token 写入 localStorage / sessionStorage。";
+  const username = $("auth-username");
+  if (username && !username.value.trim()) username.focus();
+}
+
+function closeAuthPanel() {
+  const panel = $("auth-panel");
+  if (panel) panel.hidden = true;
+}
+
+function notifyAuthRequired() {
+  setAuthState("AUTH · REQUIRED", false);
+  const now = Date.now();
+  if (now - authPromptAt < 4000) return;
+  authPromptAt = now;
+  openAuthPanel();
+  toast("会话未登录或已过期，请登录后重试", "err");
+}
+
+async function refreshAuthState() {
+  try {
+    const response = await fetch("/v1/auth/me", { credentials: "include" });
+    if (response.ok) {
+      const principal = await response.json();
+      const who = principal && principal.user_id ? principal.user_id : "OK";
+      setAuthState(`AUTH · ${who}`, true);
+      $("auth-open").hidden = true;
+      $("auth-logout").hidden = false;
+      return;
+    }
+  } catch {}
+  setAuthState("AUTH · ANONYMOUS", false);
+  $("auth-open").hidden = false;
+  $("auth-logout").hidden = true;
+}
+
+async function loginConsole(event) {
+  if (event) event.preventDefault();
+  const username = $("auth-username").value.trim();
+  const password = $("auth-password").value;
+  const tenantId = $("auth-tenant").value.trim();
+  const otp = $("auth-otp").value.trim();
+  if (!username || !password) {
+    $("auth-msg").textContent = "请输入用户名和密码";
+    return;
+  }
+  const payload = { username, password };
+  if (tenantId) payload.tenant_id = tenantId;
+  if (otp) payload.otp = otp;
+  try {
+    const response = await fetch("/v1/auth/login", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    let body = {};
+    try { body = await response.json(); } catch {}
+    if (!response.ok) {
+      $("auth-msg").textContent =
+        body?.error?.message || `登录失败（HTTP ${response.status}）`;
+      toast("登录失败，请检查凭据/OTP", "err");
+      return;
+    }
+    // 仅依赖服务端 Set-Cookie；响应体中的 token 有意忽略、绝不持久化。
+    $("auth-password").value = "";
+    $("auth-otp").value = "";
+    const principal = body?.principal || {};
+    closeAuthPanel();
+    setAuthState(`AUTH · ${principal.user_id || "OK"}`, true);
+    $("auth-open").hidden = true;
+    $("auth-logout").hidden = false;
+    toast("已通过 HttpOnly Cookie 登录", "ok");
+    refreshAll();
+  } catch (err) {
+    $("auth-msg").textContent = String(err);
+    toast("登录请求异常", "err");
+  }
+}
+
+async function logoutConsole() {
+  try {
+    await fetch("/v1/auth/logout", { method: "POST", credentials: "include" });
+  } catch {}
+  setAuthState("AUTH · ANONYMOUS", false);
+  $("auth-open").hidden = false;
+  $("auth-logout").hidden = true;
+  toast("已退出登录");
+  refreshAll();
+}
+
+$("auth-open").addEventListener("click", openAuthPanel);
+$("auth-cancel").addEventListener("click", closeAuthPanel);
+$("auth-panel").addEventListener("submit", loginConsole);
+$("auth-logout").addEventListener("click", logoutConsole);
 
 /* ============================================================================
    THEME TOGGLE: SUN <-> MOON MORPH + RADIAL CIRCLE DIFFUSION
@@ -2598,6 +2778,7 @@ resizeAdvCanvas();
 renderWorkspaceCode();
 renderAgentsGrid();
 mountSandboxHoldControls();
+refreshAuthState();
 refreshAll();
 requestAnimationFrame(loop);
 </script>

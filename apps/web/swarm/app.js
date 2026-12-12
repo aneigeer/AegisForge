@@ -120,9 +120,14 @@ function renderGraph(graph) {
   canvasEl.appendChild(svg);
 }
 
-async function decideApproval(approvalId, action) {
-  const reason = action === "reject" ? prompt("拒绝原因") : "";
-  if (action === "reject" && !reason) return;
+async function decideApproval(approvalId, action, reasonInput) {
+  const reason =
+    action === "reject" && reasonInput ? reasonInput.value.trim() : "";
+  if (action === "reject" && !reason) {
+    setStatus("请输入拒绝原因");
+    reasonInput?.focus();
+    return;
+  }
   try {
     await api(`/v1/approvals/${approvalId}/${action}`, {
       method: "POST",
@@ -162,8 +167,14 @@ async function loadApprovals() {
       reject.type = "button";
       reject.textContent = "拒绝";
       reject.className = "danger";
-      reject.addEventListener("click", () => decideApproval(item.approval_id, "reject"));
-      row.append(title, sub, disclosure, approve, reject);
+      const reasonInput = document.createElement("input");
+      reasonInput.type = "text";
+      reasonInput.placeholder = "拒绝原因（拒绝时必填）";
+      reasonInput.maxLength = 512;
+      reject.addEventListener("click", () =>
+        decideApproval(item.approval_id, "reject", reasonInput)
+      );
+      row.append(title, sub, disclosure, reasonInput, approve, reject);
       approvalsEl.appendChild(row);
     }
   } catch (error) {
@@ -548,10 +559,19 @@ $("export").addEventListener("click", async () => {
   }
 });
 
-$("mission").addEventListener("click", async () => {
-  const name = prompt("巡检 Mission 名称");
-  if (!name) return;
-  const interval = Number(prompt("巡检间隔（秒，最小 60）", "300") || "300");
+$("mission-create").addEventListener("click", async () => {
+  const name = $("mission-name").value.trim();
+  const interval = Number($("mission-interval").value || "300");
+  if (!name) {
+    setStatus("请输入巡检 Mission 名称");
+    $("mission-name").focus();
+    return;
+  }
+  if (!Number.isFinite(interval) || interval < 60) {
+    setStatus("巡检间隔必须是不小于 60 秒的数字");
+    $("mission-interval").focus();
+    return;
+  }
   try {
     const mission = await api("/v1/swarm/missions", {
       method: "POST",
@@ -568,6 +588,7 @@ $("mission").addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
+    $("mission-name").value = "";
     await load();
     setStatus(`Mission ${name} 已创建并触发`);
   } catch (error) {
@@ -575,16 +596,24 @@ $("mission").addEventListener("click", async () => {
   }
 });
 
-$("kill").addEventListener("click", async () => {
-  if (!state.runId) return;
-  const reason = prompt("终止原因");
-  if (!reason) return;
+$("kill-run").addEventListener("click", async () => {
+  if (!state.runId) {
+    setStatus("请先选择一个 Run");
+    return;
+  }
+  const reason = $("kill-reason").value.trim();
+  if (!reason) {
+    setStatus("请输入终止原因");
+    $("kill-reason").focus();
+    return;
+  }
   try {
     await api(`/v1/swarm/runs/${state.runId}/kill`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason }),
     });
+    $("kill-reason").value = "";
     setStatus(`Run ${state.runId} 已请求终止`);
   } catch (error) {
     setStatus(String(error.message || error));

@@ -40,6 +40,17 @@ input, button {
 }
 button { cursor: pointer; }
 button.danger { border-color: var(--red); color: var(--red); }
+.action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.action-row input { width: 170px; }
+.action-row .muted { color: var(--muted); font-size: 12px; }
+.action-row a { color: var(--blue); }
 main {
   display: grid;
   grid-template-columns: 280px minmax(360px, 1fr) 300px;

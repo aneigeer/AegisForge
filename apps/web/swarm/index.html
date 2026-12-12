@@ -22,10 +22,18 @@
       <button id="reload" type="button">加载</button>
       <button id="pause" type="button">暂停</button>
       <button id="resume" type="button">恢复</button>
-      <button id="mission" type="button">新建巡检</button>
-      <button id="kill" type="button" class="danger">终止 Run</button>
+
     </div>
   </header>
+  <!-- 轻表单替代 window.prompt()；旧画布保留，新版入口显式提示 -->
+  <div class="action-row">
+    <input id="mission-name" type="text" placeholder="巡检名称" maxlength="128">
+    <input id="mission-interval" type="number" min="60" step="60" value="300" title="巡检间隔（秒，最小 60）">
+    <button id="mission-create" type="button">创建并触发巡检</button>
+    <input id="kill-reason" type="text" placeholder="终止原因" maxlength="512">
+    <button id="kill-run" type="button" class="danger">终止当前 Run</button>
+    <span class="muted">新版 React 画布：<a href="/swarm-next">/swarm-next</a></span>
+  </div>
   <main>
     <section class="panel">
       <h2>Mission / Run</h2>
