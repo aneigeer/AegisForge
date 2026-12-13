@@ -21,7 +21,7 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install dependencies
         run: |
@@ -156,10 +156,41 @@ jobs:
       - name: Bootstrap PostgreSQL lab
         run: python scripts/bootstrap_pg_lab.py
       - name: Run PostgreSQL integration tests
-        run: python -m pytest tests/integration/test_pg_connection.py tests/integration/test_postgres_mcp.py -q
+        run: |
+          python -m pytest tests/integration/test_pg_connection.py tests/integration/test_postgres_mcp.py -q
+          python -m pytest tests/integration/test_adapter_registry.py -k postgres -q
+          python -m pytest tests/integration/test_api_health.py -k test_healthz_pg_returns_ok_without_fingerprint -q
+
+  frontend-build-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/web/swarm-react/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/web/swarm-react
+        run: npm ci
+
+      - name: TypeScript type check
+        working-directory: apps/web/swarm-react
+        run: npx tsc --noEmit
+
+      - name: Vite production build
+        working-directory: apps/web/swarm-react
+        run: npm run build
+
+      - name: Verify committed dist matches rebuild
+        run: git diff --exit-code apps/web/swarm-react/dist
 
   # 跨版本兼容性：仓库声明 requires-python >=3.12（供其他项目 pip install -e 复用），
-  # 因此必须在下界解释器上真跑一遍全量单测，而不是只在 3.14 上验证。
+  # 因此必须在下界解释器上真跑一遍全量单测，而不是只在 3.13/3.14 上验证。
   unit-python-floor:
     runs-on: ubuntu-latest
     steps:

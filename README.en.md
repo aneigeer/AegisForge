@@ -141,7 +141,7 @@ Interaction details (hold-the-border approval, 1.4 s SmoothStep theme transition
 powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
 ```
 
-GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers Python **3.12 (floor) / 3.14**, MySQL integration, PostgreSQL integration, and `core-minimal-smoke` (zero-extra install, four CLI entries, invariant self-test).
+GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers Python **3.12 (floor) / 3.13**, `swarm-react` TypeScript/Vite `dist` sync, MySQL & PostgreSQL integration, `core-minimal-smoke`, and `sca-and-sbom`.
 
 ---
 

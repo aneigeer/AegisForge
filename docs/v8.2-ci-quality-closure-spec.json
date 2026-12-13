@@ -1,0 +1,199 @@
+{
+  "task_id": "feat_ci_quality_gates_and_pg_matrix",
+  "version": "1.0",
+  "priority": "P0",
+  "goal": "消除 CI 中 Python 3.12 重复单测配置、补全 React 前端构建与类型校验门禁、扩展 PostgreSQL 集成测试覆盖面、收敛本地检查脚本一致性，并新增工作流契约单测实现自证闭环。",
+  "scope": {
+    "create_files": [
+      "tests/unit/test_ci_workflow_contract.py"
+    ],
+    "modify_files": [
+      ".github/workflows/ci.yml",
+      "scripts/ci_check.ps1",
+      "scripts/check_python_env.py"
+    ],
+    "read_only_refs": [
+      "pyproject.toml",
+      "tests/unit/test_dependency_contract.py",
+      "tests/unit/test_w12_doc_inventory.py",
+      "tests/integration/test_pg_connection.py",
+      "tests/integration/test_postgres_mcp.py",
+      "tests/integration/test_adapter_registry.py",
+      "tests/integration/test_api_health.py",
+      "apps/web/swarm-react/package.json",
+      "apps/web/swarm-react/tsconfig.json",
+      "apps/api/main.py"
+    ],
+    "forbidden_paths": [
+      "docs/w12/",
+      "core/",
+      "database/migrations/",
+      "pyproject.toml",
+      ".env",
+      ".env.example",
+      "apps/web/swarm-react/src/"
+    ]
+  },
+  "interface_contract": {
+    "exposed_apis": [
+      {
+        "name": "scripts/check_python_env.py::evaluate",
+        "signature": "def evaluate(version: tuple[int, int, int]) -> dict[str, object]",
+        "idempotent": true,
+        "description": "评估 Python (major, minor, micro) 运行时版本对 CI 与 property 测试的兼容性；3.12 返回 status=OK，3.13 返回 status=NOTE 并标明 CI 已覆盖 3.13 验证，3.14+ 返回 status=WARN 且 property_tests=at_risk，<3.12 返回 status=ERROR。"
+      },
+      {
+        "name": "scripts/ci_check.ps1",
+        "signature": "powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1 -> exit_code: int",
+        "idempotent": true,
+        "description": "在原有 python env、compileall、unit tests、docker compose config、secret scan 基础上新增 swarm-react 前端构建与类型校验阶段；Node/npm 不可用时标记 SKIPPED 不误报失败，产物失配或编译失败时汇总阶段失败并退出非零。"
+      },
+      {
+        "name": "tests/unit/test_ci_workflow_contract.py::load_ci_workflow",
+        "signature": "def load_ci_workflow() -> dict[str, Any]",
+        "idempotent": true,
+        "description": "纯只读解析 .github/workflows/ci.yml（yaml.safe_load），供工作流契约断言函数校验各 job 的 Python 版本、步骤命令、零依赖安装门禁与密钥扫描范围。"
+      }
+    ],
+    "data_structures": [
+      {
+        "name": "CiWorkflowJobsContract (.github/workflows/ci.yml)",
+        "fields": [
+          "jobs.unit-and-config.steps[].with.python-version: string - 必须设为 3.13，与 unit-python-floor 区分版本覆盖",
+          "jobs.unit-python-floor.steps[].with.python-version: string - 必须保持 3.12，验证 pyproject.toml requires-python>=3.12 下界",
+          "jobs.frontend-build-check: object - 使用 Node 20 在 apps/web/swarm-react 执行 npm ci、npx tsc --noEmit、npm run build 并校验 git diff --exit-code apps/web/swarm-react/dist",
+          "jobs.postgres-integration.steps[-1].run: string - 除 test_pg_connection.py 与 test_postgres_mcp.py 外，须同时执行 test_adapter_registry.py -k postgres 与 test_api_health.py -k test_healthz_pg_returns_ok_without_fingerprint",
+          "jobs.core-minimal-smoke.steps[install].run: string - 必须保留 pip install --no-deps . 零核心依赖安装门禁"
+        ],
+        "serialization": "YAML (GitHub Actions Workflow schema)"
+      },
+      {
+        "name": "PythonEnvEvaluation (scripts/check_python_env.py)",
+        "fields": [
+          "python_version: str - 形如 X.Y.Z 的版本字符串",
+          "recommended: str - 固定为 3.12",
+          "status: Literal['OK', 'NOTE', 'WARN', 'ERROR'] - 兼容性等级",
+          "message: str - 面向开发者的明确提示文本，不得伪造 3.14 全量安全",
+          "property_tests: Literal['ok', 'at_risk'] - 3.14+ 必须为 at_risk，其余 >=3.12 为 ok"
+        ],
+        "serialization": "JSON (UTF-8, ensure_ascii=False)"
+      }
+    ],
+    "error_codes": [
+      {
+        "code": "EXIT_CODE_2_PYTHON_BELOW_FLOOR",
+        "trigger_condition": "scripts/check_python_env.py 检测到解释器版本低于 (3, 12) 时固定返回退出码 2。"
+      },
+      {
+        "code": "EXIT_CODE_1_STRICT_NON_RECOMMENDED",
+        "trigger_condition": "scripts/check_python_env.py 在传入 --strict 且 status != 'OK'（例如 3.13 或 3.14+）时返回退出码 1。"
+      },
+      {
+        "code": "EXIT_CODE_1_CI_CHECK_FAILED",
+        "trigger_condition": "scripts/ci_check.ps1 中 compileall、pytest tests/unit、swarm-react TypeScript/Vite 校验、docker compose config（daemon 可达时）或 secret scan 任一阶段失败时返回退出码 1。"
+      }
+    ]
+  },
+  "state_and_flow": [
+    "步骤 1：更新 .github/workflows/ci.yml，将 unit-and-config 的 python-version 从 3.12 调整为 3.13（与 3.12 的 unit-python-floor 形成真实双版本覆盖），并保留 unit-and-config 的 compileall、Unit tests、Compose config validation 与 Secret scan。",
+    "步骤 2：在 .github/workflows/ci.yml 的 postgres-integration 中把运行命令扩展为同时覆盖 test_pg_connection.py、test_postgres_mcp.py、test_adapter_registry.py（-k postgres）以及 test_api_health.py（-k test_healthz_pg_returns_ok_without_fingerprint），不依赖 MySQL 服务即可完整运行。",
+    "步骤 3：在 .github/workflows/ci.yml 新增 frontend-build-check job，使用 actions/setup-node@v4（node-version: 20，cache: npm，cache-dependency-path: apps/web/swarm-react/package-lock.json）在 working-directory: apps/web/swarm-react 下执行 npm ci、npx tsc --noEmit、npm run build，随后在仓库根目录校验 git diff --exit-code apps/web/swarm-react/dist 防止源码与 dist 产物漂移。",
+    "步骤 4：同步更新 scripts/check_python_env.py 中对 3.13 的提示文案（反映 CI 已由 unit-and-config 覆盖 3.13、关键收口与 property 全量仍推荐 3.12），并在 scripts/ci_check.ps1 中增加 swarm-react 前端构建/类型检查阶段（自动探测 npm，缺失时标记 SKIPPED，存在 node_modules 或执行 build 时若 dist 产生未提交变更须明确提示/失败；默认先跑 npx tsc --noEmit，避免无 node_modules 时阻塞本地开发）。",
+    "步骤 5：创建 tests/unit/test_ci_workflow_contract.py，从结构与契约层断言 .github/workflows/ci.yml 的所有关键约束与 scripts/check_python_env.py 各分支行为，全部离线自洽且不触碰外网或真实数据库。"
+  ],
+  "constraints": {
+    "concurrency_and_sync": [
+      "保持 .github/workflows/ci.yml 顶层 concurrency.group 与 cancel-in-progress: true，避免同分支连续提交浪费 Runner 配额。",
+      "本地测试在 Windows 下不得引入未隔离的多进程并发抢占 .pytest_cache，test_ci_workflow_contract.py 必须纯只读无共享可变状态。"
+    ],
+    "performance_and_memory": [
+      "tests/unit/test_ci_workflow_contract.py 执行耗时须控制在 1 秒以内，不得在单元测试中启动 subprocess 跑 docker 或 npm。",
+      "frontend-build-check 必须配置 npm 依赖缓存以缩短 GitHub Actions 运行时间。"
+    ],
+    "security_and_data": [
+      "禁止触碰 docs/w12/ 下任何文件（openapi.json 等单源契约不得发生字节级变化）。",
+      "禁止修改 pyproject.toml（必须保持 dependencies = [] 与 requires-python = '>=3.12' 无上限符，确保 test_dependency_contract.py 全部通过）。",
+      "禁止在 .github/workflows/ci.yml 或测试夹具中写入任何真实口令或触发 Secret scan 正则（所有 CI 测试密码须使用 CHANGE_ME* 或非生产占位）。",
+      "CI 作业 permissions 必须维持最小权限 contents: read。"
+    ],
+    "coding_style": [
+      "严格遵循现有中文文档字符串与清晰报错风格，所有改动仅限 Python 标准库 + 现有 [dev] 依赖（PyYAML / pytest），不得新增第三方依赖。",
+      "修改后的 scripts/ci_check.ps1 必须兼容 Windows PowerShell 5.1 语法（不得使用 pwsh 专属语法或 POSIX &&）。",
+      "禁止在脚本中使用与 .env 耦合的硬编码路径（禁止 D:\\DBGuaredian 等本机绝对路径）。"
+    ]
+  },
+  "subtasks": [
+    {
+      "step": 1,
+      "title": "重构 CI 工作流矩阵、PG 覆盖与前端构建 Job",
+      "target_files": [
+        ".github/workflows/ci.yml"
+      ],
+      "done_criteria": "ci.yml 通过 yaml.safe_load 解析，unit-and-config 使用 3.13，unit-python-floor 使用 3.12，postgres-integration 纳入 PG 适配器与健康检查用例，frontend-build-check 含 tsc --noEmit、npm run build 与 dist 一致性校验。"
+    },
+    {
+      "step": 2,
+      "title": "对齐本地 Python 环境提示与 PowerShell 校验脚本",
+      "target_files": [
+        "scripts/check_python_env.py",
+        "scripts/ci_check.ps1"
+      ],
+      "done_criteria": "check_python_env.py --json 输出 schema 不变且 3.13 文案准确；ci_check.ps1 在 PowerShell 5.1 下无语法错误并包含前端校验环节与原 Secret scan 全量检查。"
+    },
+    {
+      "step": 3,
+      "title": "补齐工作流契约与环境自检单元测试",
+      "target_files": [
+        "tests/unit/test_ci_workflow_contract.py"
+      ],
+      "done_criteria": "tests/unit/test_ci_workflow_contract.py 覆盖工作流 YAML 结构、版本差异、PG 用例、前端 dist 一致性命令及 check_python_env.py 全版本分支断言并全部通过。"
+    }
+  ],
+  "verification": {
+    "build_commands": [
+      ".venv/Scripts/python.exe -m compileall -q apps core database scripts tests",
+      ".venv/Scripts/python.exe -c \"import yaml, pathlib; data = yaml.safe_load(pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')); assert 'frontend-build-check' in data['jobs']\"",
+      "powershell -NoProfile -Command \"$null = [System.Management.Automation.Language.Parser]::ParseFile('scripts/ci_check.ps1', [ref]$null, [ref]$errs); if ($errs) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }\""
+    ],
+    "test_commands": [
+      ".venv/Scripts/python.exe -m pytest tests/unit/test_ci_workflow_contract.py tests/unit/test_dependency_contract.py tests/unit/test_w12_doc_inventory.py -o addopts=\"\" -q -p no:cacheprovider",
+      ".venv/Scripts/python.exe scripts/check_python_env.py --json",
+      ".venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json"
+    ],
+    "required_test_cases": [
+      {
+        "name": "test_ci_unit_jobs_cover_distinct_python_versions",
+        "scenario": "解析 .github/workflows/ci.yml 中 unit-and-config 与 unit-python-floor 的 setup-python 步骤",
+        "expected": "unit-python-floor 固定为 3.12，unit-and-config 使用 3.13（与 floor 不同），二者均执行 pytest tests/unit 与 docker compose config"
+      },
+      {
+        "name": "test_ci_postgres_job_covers_pg_adapter_and_health_checks",
+        "scenario": "检查 .github/workflows/ci.yml 中 postgres-integration job 的测试执行命令",
+        "expected": "命令包含 test_pg_connection.py、test_postgres_mcp.py、test_adapter_registry.py 以及 test_api_health.py 的 PG 用例筛选参数"
+      },
+      {
+        "name": "test_ci_frontend_build_check_guards_dist_sync",
+        "scenario": "检查 .github/workflows/ci.yml 中 frontend-build-check job 的步骤定义",
+        "expected": "包含 apps/web/swarm-react 工作目录下的 npm ci、npx tsc --noEmit、npm run build 及 git diff --exit-code apps/web/swarm-react/dist"
+      },
+      {
+        "name": "test_ci_core_minimal_smoke_preserves_zero_deps",
+        "scenario": "检查 core-minimal-smoke 安装命令与 pyproject.toml dependencies",
+        "expected": "core-minimal-smoke 包含 pip install --no-deps .，且未放宽为可编辑全量安装"
+      },
+      {
+        "name": "test_check_python_env_evaluate_all_branches",
+        "scenario": "分别传入 (3, 11, 9)、(3, 12, 10)、(3, 13, 2)、(3, 14, 7) 调用 scripts.check_python_env.evaluate",
+        "expected": "依次返回 status 为 ERROR、OK、NOTE、WARN；仅 3.14+ 的 property_tests 为 at_risk，其余字段结构完整"
+      }
+    ],
+    "max_self_fix_retries": 5
+  },
+  "review_checklist": [
+    "确认 git diff --name-only docs/w12 与 git diff --name-only pyproject.toml 均为空，且 verify_invariants.py --self-test --json 保持 6/6 + 5/5 全绿。",
+    "确认 .github/workflows/ci.yml 中 mysql-integration 既有 host datadir 挂载逻辑未被回退或破坏，且所有口令均为占位值通过 Secret scan。",
+    "确认 frontend-build-check 使用了 git diff --exit-code apps/web/swarm-react/dist 校验产物同步，而非跳过或忽略构建差异。",
+    "确认 scripts/ci_check.ps1 在 PowerShell 5.1 语法解析下零错误，且在无 npm 或无 docker 的开发机上合理标记 SKIPPED 而非误报阻断。",
+    "确认未在任何修改文件中引入本地磁盘路径或新第三方依赖。"
+  ]
+}

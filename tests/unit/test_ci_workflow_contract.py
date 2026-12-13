@@ -1,0 +1,146 @@
+"""V8.2 CI 质量收口契约：工作流结构、双版本矩阵、PG 覆盖、前端 dist 一致性与环境自检分支。
+
+全部断言纯只读（yaml.safe_load / tomllib / evaluate 纯函数），不启动 subprocess、
+不触碰网络或真实数据库，保证离线自洽且单文件执行耗时远低于 1 秒。
+"""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from scripts.check_python_env import evaluate
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_ci_workflow() -> dict[str, Any]:
+    """纯只读解析 .github/workflows/ci.yml，供各契约断言复用。"""
+    return yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+
+
+def _steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(job["steps"])
+
+
+def _run_text(job: dict[str, Any]) -> str:
+    return "\n".join(str(step.get("run", "")) for step in _steps(job))
+
+
+def _setup_python_version(job: dict[str, Any]) -> str:
+    for step in _steps(job):
+        if str(step.get("uses", "")).startswith("actions/setup-python@"):
+            return str(step["with"]["python-version"])
+    raise AssertionError("job 缺少 actions/setup-python 步骤")
+
+
+def test_ci_unit_jobs_cover_distinct_python_versions() -> None:
+    """unit-and-config 用 3.13、unit-python-floor 固定 3.12，二者均跑单测与 compose 校验。"""
+    jobs = load_ci_workflow()["jobs"]
+    main_job = jobs["unit-and-config"]
+    floor_job = jobs["unit-python-floor"]
+    assert _setup_python_version(floor_job) == "3.12", "下界 job 必须固定 requires-python 下界 3.12"
+    main_version = _setup_python_version(main_job)
+    assert main_version == "3.13", f"主力单测 job 应使用 3.13 形成双版本覆盖: {main_version}"
+    assert main_version != _setup_python_version(floor_job)
+    for name, job in (("unit-and-config", main_job), ("unit-python-floor", floor_job)):
+        text = _run_text(job)
+        assert "pytest tests/unit" in text, f"{name} 必须执行全量单测"
+        assert "docker compose config" in text, f"{name} 必须保留 compose 静态校验"
+
+
+def test_ci_postgres_job_covers_pg_adapter_and_health_checks() -> None:
+    """postgres-integration 末步须同时覆盖 PG 连接/MCP/适配器注册表/健康检查四类用例。"""
+    job = load_ci_workflow()["jobs"]["postgres-integration"]
+    run = str(_steps(job)[-1]["run"])
+    for expected in (
+        "tests/integration/test_pg_connection.py",
+        "tests/integration/test_postgres_mcp.py",
+        "tests/integration/test_adapter_registry.py",
+        "tests/integration/test_api_health.py",
+        "-k postgres",
+        "-k test_healthz_pg_returns_ok_without_fingerprint",
+    ):
+        assert expected in run, f"postgres-integration 测试命令缺少: {expected}"
+
+
+def test_ci_frontend_build_check_guards_dist_sync() -> None:
+    """frontend-build-check 须在 Node 20 + npm 缓存下执行 tsc/build 并校验 dist 不漂移。"""
+    job = load_ci_workflow()["jobs"]["frontend-build-check"]
+    steps = _steps(job)
+    node_steps = [s for s in steps if str(s.get("uses", "")).startswith("actions/setup-node@")]
+    assert node_steps, "缺少 actions/setup-node 步骤"
+    with_ = node_steps[0]["with"]
+    assert str(with_["node-version"]) == "20"
+    assert with_["cache"] == "npm", "必须启用 npm 依赖缓存缩短 Runner 时间"
+    assert with_["cache-dependency-path"] == "apps/web/swarm-react/package-lock.json"
+    frontend_steps = [s for s in steps if s.get("working-directory") == "apps/web/swarm-react"]
+    frontend_run = "\n".join(str(s.get("run", "")) for s in frontend_steps)
+    for expected in ("npm ci", "npx tsc --noEmit", "npm run build"):
+        assert expected in frontend_run, f"apps/web/swarm-react 下缺少命令: {expected}"
+    assert any(
+        "git diff --exit-code apps/web/swarm-react/dist" in str(s.get("run", ""))
+        and s.get("working-directory") in (None, ".")
+        for s in steps
+    ), "必须在仓库根目录校验 dist 与已提交产物一致，不得跳过"
+
+
+def test_ci_core_minimal_smoke_preserves_zero_deps() -> None:
+    """core-minimal-smoke 保留 pip install --no-deps . 零依赖门禁，且核心 dependencies 为空。"""
+    job = load_ci_workflow()["jobs"]["core-minimal-smoke"]
+    text = _run_text(job)
+    assert "pip install --no-deps ." in text, "零核心依赖安装门禁不得移除"
+    assert "pip install -e" not in text, "不得放宽为可编辑全量安装"
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["dependencies"] == [], "核心 dependencies 必须保持为空"
+
+
+def test_check_python_env_evaluate_all_branches() -> None:
+    """evaluate 四个版本分支的 status/property_tests 与字段结构必须与契约一致。"""
+    cases = [
+        ((3, 11, 9), "ERROR", "ok"),
+        ((3, 12, 10), "OK", "ok"),
+        ((3, 13, 2), "NOTE", "ok"),
+        ((3, 14, 7), "WARN", "at_risk"),
+    ]
+    expected_keys = {"python_version", "recommended", "status", "message", "property_tests"}
+    for version, status, property_tests in cases:
+        result = evaluate(version)
+        assert set(result) == expected_keys, f"字段结构不完整: {result}"
+        assert result["python_version"] == ".".join(str(part) for part in version)
+        assert result["recommended"] == "3.12"
+        assert result["status"] == status, f"{version} 应返回 {status}: {result}"
+        assert result["property_tests"] == property_tests
+        assert isinstance(result["message"], str) and result["message"]
+    note = evaluate((3, 13, 2))
+    assert "CI" in str(note["message"]) and "3.12" in str(note["message"]), (
+        "3.13 文案须说明 CI 已覆盖 3.13 验证且关键收口仍推荐 3.12"
+    )
+    warn = evaluate((3, 14, 7))
+    assert "3.12" in str(warn["message"]), "3.14+ 提示不得伪造全量安全，须引导回 3.12"
+
+
+def test_ci_workflow_keeps_minimal_permissions_and_concurrency() -> None:
+    """顶层最小权限与同分支并发取消防护不得回退。"""
+    data = load_ci_workflow()
+    assert data["permissions"] == {"contents": "read"}
+    assert data["concurrency"]["cancel-in-progress"] is True
+    assert "github.ref" in str(data["concurrency"]["group"])
+
+
+def test_ci_unit_and_config_keeps_compile_and_secret_scan() -> None:
+    """主力单测 job 的 compileall 与 Secret scan 门禁不得被裁剪。"""
+    text = _run_text(load_ci_workflow()["jobs"]["unit-and-config"])
+    assert "python -m compileall" in text
+    assert "Secret scan failed" in text and "PRIVATE KEY" in text
+
+
+def test_ci_mysql_integration_keeps_host_datadir_mount() -> None:
+    """mysql-integration 的 host datadir 挂载与占位口令口径不得回退。"""
+    job = load_ci_workflow()["jobs"]["mysql-integration"]
+    text = _run_text(job)
+    assert "-v /var/lib/mysql:/var/lib/mysql" in text, "host datadir 挂载逻辑不得破坏"
+    assert "MYSQL_ROOT_PASSWORD=CHANGE_ME_CI_ROOT" in text, "CI 口令必须使用 CHANGE_ME* 占位"

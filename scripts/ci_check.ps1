@@ -1,6 +1,7 @@
-﻿# W01 本地 CI 检查：编译、单元测试、Compose 静态校验、密钥扫描。
+﻿# W01 本地 CI 检查：编译、单元测试、swarm-react 前端类型/构建校验、Compose 静态校验、密钥扫描。
 # 用法： powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
-# Docker 不可用时 Compose 校验标记 SKIPPED，不影响其他检查。
+# Docker 不可用时 Compose 校验标记 SKIPPED；npm 或 node_modules 缺失时前端校验标记 SKIPPED，
+# 均不影响其他检查，也不误报失败。
 
 $ErrorActionPreference = 'Continue'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -9,21 +10,57 @@ if (-not (Test-Path $Python)) { $Python = 'python' }
 $Failures = @()
 $Skipped = @()
 
-Write-Host '== 1/5 python env =='
+Write-Host '== 1/6 python env =='
 & $Python (Join-Path $Root 'scripts\check_python_env.py') --json
 if ($LASTEXITCODE -ne 0) { $Failures += 'python env check' }
 
-Write-Host '== 2/5 compileall =='
+Write-Host '== 2/6 compileall =='
 & $Python -m compileall -q (Join-Path $Root 'apps'), (Join-Path $Root 'core'), (Join-Path $Root 'database'), (Join-Path $Root 'scripts')
 if ($LASTEXITCODE -ne 0) { $Failures += 'compileall' }
 
-Write-Host '== 3/5 unit tests =='
+Write-Host '== 3/6 unit tests =='
 Push-Location $Root
 & $Python -m pytest tests/unit -q
 if ($LASTEXITCODE -ne 0) { $Failures += 'pytest tests/unit' }
 Pop-Location
 
-Write-Host '== 4/5 docker compose config =='
+Write-Host '== 4/6 swarm-react 前端类型检查/构建 =='
+$Npm = Get-Command npm -ErrorAction SilentlyContinue
+$FrontendDir = Join-Path $Root 'apps\web\swarm-react'
+if ($null -eq $Npm) {
+    $Skipped += 'swarm-react 前端校验（未安装 npm）'
+    Write-Host 'SKIPPED: npm not installed'
+} elseif (-not (Test-Path (Join-Path $FrontendDir 'node_modules'))) {
+    # 避免无 node_modules 时 npx 联网拉包阻塞本地开发；先手动 npm ci 再跑本脚本。
+    $Skipped += 'swarm-react 前端校验（缺少 node_modules，请先在 apps/web/swarm-react 执行 npm ci）'
+    Write-Host 'SKIPPED: node_modules missing (run npm ci in apps/web/swarm-react first)'
+} else {
+    Push-Location $FrontendDir
+    & npx tsc --noEmit
+    if ($LASTEXITCODE -ne 0) { $Failures += 'swarm-react tsc --noEmit' }
+    & npm run build
+    if ($LASTEXITCODE -ne 0) { $Failures += 'swarm-react npm run build' }
+    Pop-Location
+    $Git = Get-Command git -ErrorAction SilentlyContinue
+    if ($null -eq $Git) {
+        $Skipped += 'swarm-react dist 一致性校验（未安装 git）'
+        Write-Host 'SKIPPED: git not installed'
+    } else {
+        Push-Location $Root
+        # porcelain 同时覆盖已跟踪文件改动与新增未跟踪产物（哈希文件名变化）。
+        $DistChanges = & git status --porcelain -- apps/web/swarm-react/dist
+        Pop-Location
+        if ($DistChanges) {
+            $Failures += 'swarm-react dist 漂移（构建产物与已提交版本不一致，请提交最新 dist）'
+            Write-Host 'FAIL: apps/web/swarm-react/dist 存在未提交变更：'
+            $DistChanges | ForEach-Object { Write-Host "  $_" }
+        } else {
+            Write-Host 'PASS: dist 与已提交产物一致'
+        }
+    }
+}
+
+Write-Host '== 5/6 docker compose config =='
 $Docker = Get-Command docker -ErrorAction SilentlyContinue
 if ($null -eq $Docker) {
     $Skipped += 'docker compose config（未安装 docker）'
@@ -60,7 +97,7 @@ if ($null -eq $Docker) {
     }
 }
 
-Write-Host '== 5/5 secret scan =='
+Write-Host '== 6/6 secret scan =='
 $Extensions = @('.py', '.toml', '.yml', '.yaml', '.json', '.md', '.ps1', '.sql', '.txt', '.example', '.cfg', '.ini')
 $ExcludedPrefixes = @(
     (Join-Path $Root '.venv'),

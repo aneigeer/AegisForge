@@ -4,8 +4,8 @@
 
 [中文](README.md) | [English](README.en.md)
 
-[![AegisForge](https://img.shields.io/badge/AegisForge-V8.1-8b5cf6.svg)](docs/v8.1-optimization-and-closure-spec.json)
-[![Python](https://img.shields.io/badge/Python-3.12%2B_%7C_3.14-38bdf8.svg)](#六测试与-ci-验证)
+[![AegisForge](https://img.shields.io/badge/AegisForge-V8.2-8b5cf6.svg)](docs/v8.2-ci-quality-closure-spec.json)
+[![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13%2B-38bdf8.svg)](#六测试与-ci-验证)
 [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#三六大核心能力矩阵)
 [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -101,7 +101,7 @@ pip install -e .          # 纯标准库核心（可选扩展：.[crypto] / .[ap
 ## 六、测试与 CI 验证
 
 ```powershell
-# 1. Python 环境自检（推荐 3.12）与本地全套 CI（compileall + 全量单测 + Compose + 密钥扫描）
+# 1. Python 环境自检（推荐 3.12）与本地 6 阶段 CI（含前端 tsc/build + dist 校验 + Compose + 密钥扫描）
 .\.venv\Scripts\python.exe scripts/check_python_env.py --json
 powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
 
@@ -110,7 +110,7 @@ powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
 .\.venv\Scripts\python.exe scripts/soak_swarm.py --iterations 15
 ```
 
-GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：全量单测固定 **Python 3.12**（规避 3.14 AST 收集崩溃）；另含 MySQL / PostgreSQL 集成与 `core-minimal-smoke`。
+GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：覆盖 **Python 3.12 + 3.13 双版本单测矩阵**、**`swarm-react` 前端 `tsc` + `vite build` + `dist` 一致性校验**、MySQL / PostgreSQL（含适配器与 `/healthz/pg`）集成、`core-minimal-smoke` 与 `sca-and-sbom`。
 
 ---
 
@@ -126,7 +126,7 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：全量
 | 蜂群 soak（15 轮，批量写库优化后） | **15/15 · 0 失败** | P95 创建 **585ms → 214ms** / 图 **224ms → 105ms** / Kill **471ms → 140ms**（[scripts/soak_swarm.py](scripts/soak_swarm.py)） |
 | 真实模型多步诊断（G23） | **云端通过 · 本地 7B 未达标** | 修复 `Planner.assess()` 后 `deepseek-flash` 通过；本地 7B 仅 1 次调用如实保留（[记录](docs/experiments/2026-12-09/g23-real-model.md)） |
 
-未实测指标保留 `null`；详细文档与边界见 [docs/architecture-and-specs.md](docs/architecture-and-specs.md)、[docs/capability-matrix.md](docs/capability-matrix.md)、[docs/migrations.md](docs/migrations.md)、[docs/w12/known-limitations.md](docs/w12/known-limitations.md)、[v8.1 规范](docs/v8.1-optimization-and-closure-spec.json) 与 [实验报告](docs/experiments/2026-12-09/experiment-2026-12-09.md)。
+未实测指标保留 `null`；详细文档与边界见 [docs/architecture-and-specs.md](docs/architecture-and-specs.md)、[docs/capability-matrix.md](docs/capability-matrix.md)、[docs/migrations.md](docs/migrations.md)、[docs/w12/known-limitations.md](docs/w12/known-limitations.md)、[v8.1 规范](docs/v8.1-optimization-and-closure-spec.json)、[v8.2 规范](docs/v8.2-ci-quality-closure-spec.json) 与 [实验报告](docs/experiments/2026-12-09/experiment-2026-12-09.md)。
 
 ## 八、核心安全红线与许可证
 

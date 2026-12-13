@@ -1,8 +1,9 @@
 """开发者 Python 环境自检（P2-02）。
 
-默认推荐 Python 3.12：CI 主力单测 job 固定 3.12；3.14 在 AST 收集/属性测试上
-存在解释器级风险（已知 `ast.iter_child_nodes` segfault）。本脚本只提示，不自行
-修改环境；`--strict` 时非推荐版本返回非零，便于发布件/CI 自检显式拦截。
+默认推荐 Python 3.12：CI 由 unit-and-config（3.13）与 unit-python-floor（3.12）
+形成双版本单测覆盖，关键收口与 property 全量仍以 3.12 为基准；3.14 在 AST 收集/
+属性测试上存在解释器级风险（已知 `ast.iter_child_nodes` segfault）。本脚本只提示，
+不自行修改环境；`--strict` 时非推荐版本返回非零，便于发布件/CI 自检显式拦截。
 """
 
 from __future__ import annotations
@@ -25,7 +26,10 @@ def evaluate(version: tuple[int, int, int]) -> dict[str, object]:
         message = "当前为推荐版本 Python 3.12，CI 口径一致。"
     elif (major, minor) == (3, 13):
         status = "NOTE"
-        message = "Python 3.13 未在 CI 主力 job 固定；建议关键收口使用 3.12。"
+        message = (
+            "Python 3.13 已由 CI unit-and-config job 覆盖单测验证；"
+            "关键收口与 property 全量测试仍推荐使用 3.12。"
+        )
     else:
         status = "WARN"
         message = (
