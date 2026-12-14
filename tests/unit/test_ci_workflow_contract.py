@@ -197,3 +197,46 @@ def test_ci_frontend_runs_npm_test_and_dockerignore_protects_secrets() -> None:
         if "swarm-react/dist" in pattern or pattern.rstrip("/") == "dist"
     ]
     assert dist_rules == [], f".dockerignore 不得排除 dist: {dist_rules}"
+
+
+def test_ci_unifies_python_versions_and_runs_property_tests() -> None:
+    """CI 所有 job 的 Python 版本须收敛为 3.12/3.13 双版本，且下界 job 执行 tests/property。"""
+    jobs = load_ci_workflow()["jobs"]
+    seen_versions: set[str] = set()
+    for job_name, job in jobs.items():
+        for step in _steps(job):
+            if str(step.get("uses", "")).startswith("actions/setup-python@"):
+                version = str(step["with"]["python-version"])
+                seen_versions.add(version)
+                assert version in {"3.12", "3.13"}, (
+                    f"{job_name} 使用了未约定的 Python 版本: {version}"
+                )
+    assert seen_versions == {"3.12", "3.13"}, f"CI Python 版本矩阵漂移: {seen_versions}"
+
+    floor_run = _run_text(jobs["unit-python-floor"])
+    assert "pytest tests/property" in floor_run, "unit-python-floor 必须执行 tests/property"
+
+
+def test_ci_builds_docker_images_and_asserts_dist_and_secret_boundaries() -> None:
+    """docker-image-build 须真实构建 API/Worker 镜像并断言 dist 存在、密钥与依赖不入镜像。"""
+    job = load_ci_workflow()["jobs"]["docker-image-build"]
+    text = _run_text(job)
+    for expected in (
+        "docker build -f deploy/Dockerfile.api",
+        "docker build -f deploy/Dockerfile.worker",
+        "/app/apps/web/swarm-react/dist/index.html",
+        "test ! -e /app/.env",
+        "test ! -d /app/apps/web/swarm-react/node_modules",
+    ):
+        assert expected in text, f"docker-image-build 缺少断言/命令: {expected}"
+
+
+def test_ci_postgres_job_expands_pg_only_coverage() -> None:
+    """postgres-integration 须覆盖 PG-only 适配器 API 与故障注入用例，且不引入 MySQL-only 用例。"""
+    job = load_ci_workflow()["jobs"]["postgres-integration"]
+    run = str(_steps(job)[-1]["run"])
+    for expected in (
+        "tests/integration/test_adapter_api.py -k postgres",
+        "tests/integration/test_fault_injection.py -k pg_slow_query",
+    ):
+        assert expected in run, f"postgres-integration 缺少新增 PG-only 覆盖: {expected}"

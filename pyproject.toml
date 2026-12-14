@@ -39,6 +39,8 @@ sast = [
     "tree-sitter-java>=0.23",
 ]
 # V7-04：企业级可选能力（实现均为纯标准库 CLI/HTTP；extras 保留给未来 SDK 适配）。
+# 以下四个 extra 当前为空列表，仅作**纯标准库兼容别名**：
+# `pip install -e ".[sandbox|otel|worm|kms]"` 与 `pip install -e .` 等价，不引入任何第三方依赖。
 sandbox = []
 otel = []
 worm = []

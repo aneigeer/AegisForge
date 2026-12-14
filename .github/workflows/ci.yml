@@ -86,7 +86,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.14"
+          python-version: "3.12"
       - name: Start MySQL 8.0 with host-accessible datadir
         run: |
           sudo rm -rf /var/lib/mysql
@@ -148,7 +148,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.14"
+          python-version: "3.12"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -159,6 +159,8 @@ jobs:
         run: |
           python -m pytest tests/integration/test_pg_connection.py tests/integration/test_postgres_mcp.py -q
           python -m pytest tests/integration/test_adapter_registry.py -k postgres -q
+          python -m pytest tests/integration/test_adapter_api.py -k postgres -q
+          python -m pytest tests/integration/test_fault_injection.py -k pg_slow_query -q
           python -m pytest tests/integration/test_api_health.py -k test_healthz_pg_returns_ok_without_fingerprint -q
 
   frontend-build-check:
@@ -193,6 +195,31 @@ jobs:
       - name: Verify committed dist matches rebuild
         run: git diff --exit-code apps/web/swarm-react/dist
 
+  docker-image-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Build API image
+        run: docker build -f deploy/Dockerfile.api -t aegisforge-api:ci .
+
+      - name: Build Worker image
+        run: docker build -f deploy/Dockerfile.worker -t aegisforge-worker:ci .
+
+      - name: Verify image contents and build-context boundaries
+        run: |
+          set -e
+          # /swarm-next 静态产物必须随 API 镜像发布
+          docker run --rm aegisforge-api:ci test -f /app/apps/web/swarm-react/dist/index.html
+          # 本机密钥与依赖目录不得进入镜像（.dockerignore 实效）
+          docker run --rm aegisforge-api:ci test ! -e /app/.env
+          docker run --rm aegisforge-api:ci test ! -d /app/apps/web/swarm-react/node_modules
+          docker run --rm aegisforge-worker:ci test ! -d /app/apps/web/swarm-react/node_modules
+          # 体积如实披露（仅记录，不设硬阈值）
+          docker image inspect --format '{{.RepoTags}} size={{.Size}}' aegisforge-api:ci aegisforge-worker:ci
+
   # 跨版本兼容性：仓库声明 requires-python >=3.12（供其他项目 pip install -e 复用），
   # 因此必须在下界解释器上真跑一遍全量单测，而不是只在 3.13/3.14 上验证。
   unit-python-floor:
@@ -213,6 +240,9 @@ jobs:
 
       - name: Unit tests on declared floor (3.12)
         run: python -m pytest tests/unit -q
+
+      - name: Property tests on declared floor (3.12)
+        run: python -m pytest tests/property -q
 
       - name: Compose config validation
         env:
