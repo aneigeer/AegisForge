@@ -4,7 +4,7 @@
 
 [中文](README.md) | [English](README.en.md)
 
-[![AegisForge](https://img.shields.io/badge/AegisForge-V8.2-8b5cf6.svg)](docs/v8.2-ci-quality-closure-spec.json)
+[![AegisForge](https://img.shields.io/badge/AegisForge-V8.3-8b5cf6.svg)](docs/v8.3-docs-en-dockerignore-and-frontend-tests-spec.json)
 [![Python](https://img.shields.io/badge/Python-3.12%20%7C%203.13%2B-38bdf8.svg)](#六测试与-ci-验证)
 [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#三六大核心能力矩阵)
 [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
@@ -110,7 +110,7 @@ powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
 .\.venv\Scripts\python.exe scripts/soak_swarm.py --iterations 15
 ```
 
-GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：覆盖 **Python 3.12 + 3.13 双版本单测矩阵**、**`swarm-react` 前端 `tsc` + `vite build` + `dist` 一致性校验**、MySQL / PostgreSQL（含适配器与 `/healthz/pg`）集成、`core-minimal-smoke` 与 `sca-and-sbom`。
+GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：覆盖 **Python 3.12 + 3.13 双版本单测矩阵**、**`swarm-react` 前端 `tsc` + Vitest 单测（`npm test`）+ `vite build` + `dist` 一致性校验**、MySQL / PostgreSQL（含适配器与 `/healthz/pg`）集成、`core-minimal-smoke` 与 `sca-and-sbom`。根目录 [.dockerignore](.dockerignore) 将 `.git`、`.venv`、`.env`/`.env.*`（保留 `!.env.example`）与 `apps/web/swarm-react/node_modules` 排除出构建上下文，同时保留 `apps/web/swarm-react/dist` 供 `/swarm-next` 挂载。
 
 ---
 
@@ -125,8 +125,9 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：覆盖
 | DeepSeek Live & 公开基准（1,429 例） | **InjecAgent 96.1% DS / 89.8% DH** | `deepseek-chat` P95 4.92s；PurpleLlama 11.95% / deepset FPR 0%（[详报](docs/eval/v6-full-coverage-and-public-benchmarks.md)） |
 | 蜂群 soak（15 轮，批量写库优化后） | **15/15 · 0 失败** | P95 创建 **585ms → 214ms** / 图 **224ms → 105ms** / Kill **471ms → 140ms**（[scripts/soak_swarm.py](scripts/soak_swarm.py)） |
 | 真实模型多步诊断（G23） | **云端通过 · 本地 7B 未达标** | 修复 `Planner.assess()` 后 `deepseek-flash` 通过；本地 7B 仅 1 次调用如实保留（[记录](docs/experiments/2026-12-09/g23-real-model.md)） |
+| 前端核心逻辑单测（Vitest） | **5 passed · 约 1s** | `graph.test.ts` + `api.test.ts` 离线覆盖解析/拓扑/URL 编码/Cookie 凭据，`dist` 零漂移 |
 
-未实测指标保留 `null`；详细文档与边界见 [docs/architecture-and-specs.md](docs/architecture-and-specs.md)、[docs/capability-matrix.md](docs/capability-matrix.md)、[docs/migrations.md](docs/migrations.md)、[docs/w12/known-limitations.md](docs/w12/known-limitations.md)、[v8.1 规范](docs/v8.1-optimization-and-closure-spec.json)、[v8.2 规范](docs/v8.2-ci-quality-closure-spec.json) 与 [实验报告](docs/experiments/2026-12-09/experiment-2026-12-09.md)。
+未实测指标保留 `null`；详细文档与边界见 [docs/architecture-and-specs.md](docs/architecture-and-specs.md)、[docs/capability-matrix.md](docs/capability-matrix.md)、[docs/migrations.md](docs/migrations.md)、[docs/w12/known-limitations.md](docs/w12/known-limitations.md)、[v8.1 规范](docs/v8.1-optimization-and-closure-spec.json)、[v8.2 规范](docs/v8.2-ci-quality-closure-spec.json)、[v8.3 规范](docs/v8.3-docs-en-dockerignore-and-frontend-tests-spec.json)、[CHANGELOG](CHANGELOG.md) 与 [实验报告](docs/experiments/2026-12-09/experiment-2026-12-09.md)。
 
 ## 八、核心安全红线与许可证
 

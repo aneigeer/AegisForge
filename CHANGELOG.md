@@ -1,8 +1,59 @@
 # Changelog
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
+自 V8.x 起按里程碑版本归档（V8.3 → V8.0）；更早版本保留语义化版本号（3.0.0、2.0.0）。
 
 ## [Unreleased]
+
+（暂无待归档变更）
+
+## [V8.3] - 2026-12-15
+
+### Added
+
+- 根目录新增 `.dockerignore`：排除 `.git`、`.venv`、`.env`、`.env.*`（保留 `!.env.example`）、`__pycache__`、`*.pyc`、`.pytest_cache`、`runs/`、`项目规划/`、`apps/web/swarm-react/node_modules` 等，且不排除 `apps/web/swarm-react/dist`（API 镜像需挂载 `/swarm-next`）。
+- 前端单测：`apps/web/swarm-react/src/graph.test.ts`、`api.test.ts`（Vitest 2.1.9，5 个用例，离线运行约 1s），覆盖 `parseStringList` / `buildAgentLookup` / `buildFlowGraph` / `fetchJson` / `fetchOptional` / `getRuns` / `getGraph`。
+- `README.en.md` 同步至 V8.2 能力集（Swarm 控制面、K8s/Host 只读观测、httpOnly Cookie、2,570+ 基线、v8.1/v8.2/v8.3 规范链接），控制在 171 行（≤185）。
+- `docs/v8.3-docs-en-dockerignore-and-frontend-tests-spec.json` 规范文档。
+
+### Changed
+
+- `apps/web/swarm-react/package.json` 新增 `"test": "vitest run"` 与 `vitest ^2.1.9`，`package-lock.json` 同步锁定。
+- `.github/workflows/ci.yml` 的 `frontend-build-check` 在 `tsc --noEmit` 后增加 `npm test` 步骤。
+- `scripts/ci_check.ps1` 的 4/6 阶段接入 `npm test` 并归集失败。
+- `tests/unit/test_ci_workflow_contract.py` 新增 `test_ci_frontend_runs_npm_test_and_dockerignore_protects_secrets`。
+
+## [V8.2] - 2026-12-13
+
+### Added
+
+- `tests/unit/test_ci_workflow_contract.py`：CI 工作流契约单测（双版本矩阵、PG 覆盖、前端构建、secret 扫描、并发与最小权限）。
+- `docs/v8.2-ci-quality-closure-spec.json` 规范文档。
+
+### Changed
+
+- CI 单测双版本矩阵：`unit-and-config` 升至 Python 3.13，`unit-python-floor` 固定 3.12。
+- `postgres-integration` 扩面：新增 `test_adapter_registry.py -k postgres` 与 `test_api_health.py -k test_healthz_pg_returns_ok_without_fingerprint`。
+- 新增 `frontend-build-check` job：Node 20 + npm 缓存，执行 `npm ci`、`npx tsc --noEmit`、`npm run build` 与 `git diff --exit-code apps/web/swarm-react/dist`。
+- `scripts/check_python_env.py` 的 3.13 文案同步为"CI 已覆盖 3.13，关键收口仍推荐 3.12"。
+- `scripts/ci_check.ps1` 与 CI 口径对齐；`README.md` / `README.en.md` 同步。
+
+## [V8.1] - 2026-12-12
+
+### Added
+
+- K8s / Host 只读观察器接入，G14 诊断→提案路由与 G23 小模型观测提示。
+- `/console` 增加 httpOnly Cookie 登录闭环；`/swarm` 去除 `prompt()` 并解耦单测。
+- 隔离 Docker 集成栈（MySQL control/lab + PG 16 自动启停）与 Python 环境自检 `scripts/check_python_env.py`。
+- `docs/v8.1-optimization-and-closure-spec.json` 规范文档。
+
+### Changed
+
+- 修复 SwarmDAG 迭代器消费缺陷，控制面批量落盘降低延迟。
+- 拆解高复杂度热点函数并保持外部行为等价。
+- 单元测试对 `.env` 无依赖，MySQL datadir 挂载到宿主机；集成 API 测试显式设置 `DG_AUTH_MODE=dev_local`。
+
+## [V8.0] - 2026-12-09
 
 ### Added
 
@@ -23,9 +74,6 @@
 - **SEC-07 OIDC 时钟一致性**：`JwksCache` 缓存时间统一为 epoch 秒，修复传入 `now` 时每次验签重拉 JWKS。
 - **SEC-08 生产限流强制**：`DG_ENV=prod` 且 `rate_limit_per_minute <= 0` 时启动失败（配置校验）。
 - **SEC-09 测试夹具**：`admin_client` 在 `DG_ADMIN_DSN` 认证失败或缺少 DELETE 权限时跳过而非报错，并给出所需权限说明。
-
-### Security
-
 - **上线前核查整改（2026-12-07，依据 37 项清单）**：
   - **H-1 默认部署**：compose/.env.example 默认 `token`，新增 `docker-compose.dev.yml` 隔离 `dev_local`；`dev_local+allow_remote` 启动按 ERROR 级告警；非 `dev_local` 携带 `allow_remote` 拒绝启动。
   - **H-2 认证审计**：新增 `security_events`（018）与全局哈希链；登录成功/失败/锁定、登出、刷新、MFA 注册/关闭、账号停用/删除/角色变更、配置快照、审计读取均落审计；`GET /v1/audit/security-events` 与完整性校验接口；生产默认 fail-closed。
@@ -48,7 +96,6 @@
 - `tests/integration/test_p2_status_repair.py` → `test_p2_status_repair_integration.py`；`tests/integration/test_w09_sweep_task_scope.py` → `test_w09_sweep_task_scope_integration.py`。与 `tests/unit` 同名模块曾导致根目录 `pytest` 收集期 `import file mismatch` 中断。
 - AppSec 规则精度：`APP-SQLI-01` 不再把"仅由模块级字符串常量拼接"的 SQL 计为注入；`APP-SEC-01` 跳过枚举成员与同名符号常量。全仓自扫发现数从 169 降至 78（同一扫描范围）。
 - `docs/w12/openapi.json` 随评测端点默认值同步重新导出（仅 1 行差异）。
-
 
 ## [3.0.0] - 2026-11-23
 
