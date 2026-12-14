@@ -44,6 +44,8 @@ deploy/environment-manifest.*.json
 # Frontend & Desktop binaries
 node_modules/
 dist/
+# 前端构建产物需随仓库提交以通过 CI dist 一致性校验（其余 dist/ 仍忽略）
+!apps/web/swarm-react/dist/
 .vite/
 *.exe
 

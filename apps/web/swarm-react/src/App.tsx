@@ -46,6 +46,14 @@ import {
   formatPct,
 } from "./components/TelemetryWidgets";
 import { buildFlowGraph } from "./graph";
+import Topbar from "./components/Topbar";
+import {
+  countPendingApprovals,
+  countTasksByDomain,
+  disclosureSummary,
+  maxEventSeq,
+  pipelineProgress,
+} from "./lib/derive";
 
 const GRAPH_REFRESH_EVENTS = new Set([
   "agent.spawned",
@@ -60,37 +68,6 @@ const GRAPH_REFRESH_EVENTS = new Set([
   "run.killed",
   "resync.required",
 ]);
-
-function disclosureSummary(detail: Row | null, section: string): string {
-  if (!detail) return "未选择审批项";
-  const d = (detail.disclosure as Row | undefined) ?? detail;
-  const block = d[section];
-  if (!block || typeof block !== "object") return "未提供";
-  const obj = block as Row;
-  if (obj.provided === false) {
-    return obj.reason ? `未提供（${String(obj.reason)}）` : "未提供";
-  }
-  switch (section) {
-    case "操作":
-      return String(obj.tool_name ?? "未提供");
-    case "目标对象": {
-      const items = Array.isArray(obj.items) ? obj.items : [];
-      return items.length
-        ? items.map((item) => JSON.stringify(item)).join("; ")
-        : `${String(obj.object_count ?? 0)} targets`;
-    }
-    case "风险等级":
-      return String(obj.effective_risk ?? "未提供");
-    case "补偿方案":
-      return obj.action
-        ? `${String(obj.action)}${obj.description ? " · " + String(obj.description) : ""}`
-        : "未提供";
-    case "验证计划":
-      return `assertions=${String(obj.assertion_count ?? 0)}/${String(obj.min_assertions ?? "-")}`;
-    default:
-      return JSON.stringify(obj);
-  }
-}
 
 export default function App() {
   const [principal, setPrincipal] = useState<Row | null>(null);
@@ -289,10 +266,7 @@ export default function App() {
     };
   }, [selectedRun, replaySeq, loadGraph, loadEvents, loadWorkspace]);
 
-  const maxSeq = useMemo(() => {
-    if (!events.length) return 0;
-    return Math.max(...events.map((event) => Number(event.seq ?? 0)));
-  }, [events]);
+  const maxSeq = useMemo(() => maxEventSeq(events), [events]);
 
   const { nodes, edges } = useMemo(
     () => buildFlowGraph(graph, collapsed, selectedNodeKey),
@@ -300,23 +274,9 @@ export default function App() {
   );
 
   const tasksList = useMemo(() => (graph?.tasks ?? []) as Row[], [graph]);
-  const domainCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const task of tasksList) {
-      const d = String(task.domain || task.role || "control");
-      counts.set(d, (counts.get(d) ?? 0) + 1);
-    }
-    return [...counts.entries()];
-  }, [tasksList]);
+  const domainCounts = useMemo(() => countTasksByDomain(tasksList), [tasksList]);
 
-  const pipelineStats = useMemo(() => {
-    const total = tasksList.length;
-    const succeeded = tasksList.filter(
-      (t) => String(t.status ?? "") === "SUCCEEDED"
-    ).length;
-    const pct = total ? Math.round((succeeded / total) * 100) : 0;
-    return { total, succeeded, pct };
-  }, [tasksList]);
+  const pipelineStats = useMemo(() => pipelineProgress(tasksList), [tasksList]);
 
   const billingItems = useMemo(
     () => (billing.items ?? []) as Row[],
@@ -327,10 +287,7 @@ export default function App() {
     [billing]
   );
 
-  const pendingCount = useMemo(
-    () => approvals.filter((a) => String(a.status ?? "") === "PENDING").length,
-    [approvals]
-  );
+  const pendingCount = useMemo(() => countPendingApprovals(approvals), [approvals]);
 
   function toggleCollapse(id: string) {
     setCollapsed((prev) => {
@@ -460,85 +417,16 @@ export default function App() {
 
   return (
     <div className="cockpit">
-      <header className="topbar">
-        <div className="brand-block">
-          <div className="brand-title">
-            AEGISFORGE · DBGUARDIAN SWARM · LIVE TELEMETRY
-          </div>
-          <nav className="brand-sub">
-            <span>topology</span>
-            <span>constellation</span>
-            <span>pipeline</span>
-            <span>plugins</span>
-            <span>billing</span>
-            <span>approvals</span>
-            <span>sla</span>
-          </nav>
-        </div>
-
-        <div className="kpi-strip">
-          <div className="kpi-cell">
-            <span className="kpi-label">MISSIONS</span>
-            <span className="kpi-val">{missions.length}</span>
-            <span className="kpi-sub">
-              {missions.filter((m) => String(m.status) === "ACTIVE").length} active
-            </span>
-          </div>
-          <div className="kpi-cell">
-            <span className="kpi-label">RUNS (30D)</span>
-            <span className="kpi-val">{formatCompact(billingTotals.runs ?? runs.length)}</span>
-            <span className="kpi-sub">{runs.length} recent</span>
-          </div>
-          <div className="kpi-cell">
-            <span className="kpi-label">TOKENS (30D)</span>
-            <span className="kpi-val">{formatCompact(billingTotals.tokens_used ?? 0)}</span>
-            <span className="kpi-sub">real metered</span>
-          </div>
-          <div className="kpi-cell">
-            <span className="kpi-label">TOOL CALLS</span>
-            <span className="kpi-val">
-              {formatCompact(billingTotals.tool_calls_used ?? 0)}
-            </span>
-            <span className="kpi-sub">read/write</span>
-          </div>
-          <div className="kpi-cell">
-            <span className="kpi-label">APPROVALS</span>
-            <span className="kpi-val">{pendingCount}</span>
-            <span className="kpi-sub">{approvals.length} total</span>
-          </div>
-        </div>
-
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => void loadWorkspace()}
-          >
-            SYNC
-          </button>
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => setModalMode("auth")}
-          >
-            {principal
-              ? `${String(principal.user_id ?? "user")}@${String(
-                  principal.tenant_id ?? "-"
-                )}`
-              : "LOGIN"}
-          </button>
-          <button
-            type="button"
-            className="btn-cta"
-            onClick={() => setModalMode("mission")}
-          >
-            <span className="cta-main">SWARM CONSOLE</span>
-            <span className="cta-sub">
-              {missions.length} MISSIONS · + LAUNCH
-            </span>
-          </button>
-        </div>
-      </header>
+      <Topbar
+        missions={missions}
+        runs={runs}
+        billingTotals={billingTotals}
+        approvals={approvals}
+        pendingCount={pendingCount}
+        principal={principal}
+        onSync={() => void loadWorkspace()}
+        onOpenModal={setModalMode}
+      />
 
       {error && (
         <div className="alert-bar">
