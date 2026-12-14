@@ -72,6 +72,35 @@ def compute_cost(
     )
 
 
+#: 只读诊断支持的四域 + 数据库引擎分支（未知域 fail closed）。
+_SUPPORTED_DOMAINS = ("database", "postgresql", "appsec", "k8s", "host")
+
+
+def _domain_unavailable_outcome(domain: str) -> AgentOutcome:
+    return AgentOutcome(
+        status="FAILED",
+        error_code="SWARM_DOMAIN_UNAVAILABLE",
+        error_message=f"域 {domain} 的只读探针尚未接入派发队列",
+        summary=f"{domain} 域诊断未接入，未发起任何调用",
+    )
+
+
+def _domain_observers(domain: str, input_payload: dict[str, Any]) -> tuple[str, Any]:
+    """按资产域选择观测工具注册表；未知域由调用方先行拦截。"""
+    if domain == "appsec":
+        return "appsec", build_appsec_observer_registry()
+    if domain == "k8s":
+        return "kubernetes", build_k8s_observer_registry()
+    if domain == "host":
+        return "host", build_host_observer_registry()
+    engine = (
+        "postgresql"
+        if domain == "postgresql"
+        else str(input_payload.get("engine") or "mysql")
+    )
+    return engine, build_observer_registry()
+
+
 class _IdentityOnlyClient:
     """只携带"环境身份"的哑客户端：供远端模式下的上下文与合成结果使用。
 
@@ -291,29 +320,9 @@ class AgentRuntime:
         # 集群/主机不可达时由观察工具返回结构化降级（FACTS_UNAVAILABLE）。
         input_payload = task.get("input") if isinstance(task.get("input"), dict) else {}
         domain = str(task.get("domain") or input_payload.get("domain") or "database")
-        if domain not in ("database", "postgresql", "appsec", "k8s", "host"):
-            return AgentOutcome(
-                status="FAILED",
-                error_code="SWARM_DOMAIN_UNAVAILABLE",
-                error_message=f"域 {domain} 的只读探针尚未接入派发队列",
-                summary=f"{domain} 域诊断未接入，未发起任何调用",
-            )
-        if domain == "appsec":
-            engine = "appsec"
-            base = build_appsec_observer_registry()
-        elif domain == "k8s":
-            engine = "kubernetes"
-            base = build_k8s_observer_registry()
-        elif domain == "host":
-            engine = "host"
-            base = build_host_observer_registry()
-        else:
-            engine = (
-                "postgresql"
-                if domain == "postgresql"
-                else str(input_payload.get("engine") or "mysql")
-            )
-            base = build_observer_registry()
+        if domain not in _SUPPORTED_DOMAINS:
+            return _domain_unavailable_outcome(domain)
+        engine, base = _domain_observers(domain, input_payload)
         queue = ReadonlyDispatchQueue(self._client)
         remote = build_remote_readonly_registry(
             queue,
@@ -325,6 +334,61 @@ class AgentRuntime:
         )
         repository = TaskRepository(self._client)
         service = TaskService(repository, remote)
+        linked_task_id, linked_early = self._ensure_linked_task(
+            tenant_id=tenant_id,
+            run_id=run_id,
+            swarm_task_id=task_id,
+            agent_id=agent_id,
+            task=task,
+            linked_task_id=linked_task_id,
+            repository=repository,
+            service=service,
+        )
+        if linked_early is not None:
+            return linked_early
+        budget = self._remaining_budget(tenant_id, run_id, state)
+        if budget is None:
+            # G02：Run 预算已耗尽，立即终止，且不再发起任何模型/工具调用。
+            return AgentOutcome(
+                status="FAILED",
+                error_code="BUDGET_EXCEEDED",
+                error_message="Run 预算已耗尽",
+                summary="预算越限，未发起诊断",
+            )
+        loop = self._build_agent_loop(
+            tenant_id=tenant_id,
+            run_id=run_id,
+            domain=domain,
+            remote=remote,
+            service=service,
+            budget=budget,
+            task=task,
+            lease_lost=lease_lost,
+        )
+        try:
+            result = loop.run(str(linked_task_id))
+        finally:
+            loop.close()
+        return self._outcome_from_result(
+            result,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            lease_lost=lease_lost,
+        )
+
+    def _ensure_linked_task(
+        self,
+        *,
+        tenant_id: str,
+        run_id: str,
+        swarm_task_id: str,
+        agent_id: str,
+        task: dict[str, Any],
+        linked_task_id: str | None,
+        repository: TaskRepository,
+        service: TaskService,
+    ) -> tuple[str | None, AgentOutcome | None]:
+        """复用可用的关联 dg 任务，或在缺失/已终态时新建 attempt 并回链。"""
         if linked_task_id:
             # G04 重试：上一次尝试的 dg 任务可能已终态，绝不能复用它再跑 AgentLoop
             # （会抛 "任务已结束"）。终态则本轮新建一个 attempt 级任务并重新关联。
@@ -342,7 +406,7 @@ class AgentRuntime:
                 or self._settings.default_environment_id
             )
             if repository.get_environment(environment_id, tenant_id=tenant_id) is None:
-                return AgentOutcome(
+                return None, AgentOutcome(
                     status="FAILED",
                     error_code="STATE_INVALID",
                     error_message="蜂群任务环境不存在",
@@ -361,18 +425,24 @@ class AgentRuntime:
             self._orchestrator.link_task(
                 tenant_id=tenant_id,
                 run_id=run_id,
-                task_id=task_id,
+                task_id=swarm_task_id,
                 linked_task_id=linked_task_id,
             )
-        budget = self._remaining_budget(tenant_id, run_id, state)
-        if budget is None:
-            # G02：Run 预算已耗尽，立即终止，且不再发起任何模型/工具调用。
-            return AgentOutcome(
-                status="FAILED",
-                error_code="BUDGET_EXCEEDED",
-                error_message="Run 预算已耗尽",
-                summary="预算越限，未发起诊断",
-            )
+        return linked_task_id, None
+
+    def _build_agent_loop(
+        self,
+        *,
+        tenant_id: str,
+        run_id: str,
+        domain: str,
+        remote: Any,
+        service: TaskService,
+        budget: AgentBudget,
+        task: dict[str, Any],
+        lease_lost: Callable[[], bool] | None,
+    ) -> AgentLoop:
+        """装配推理侧 AgentLoop（模型网关、规划器、上下文与脱敏门控）。"""
         gateway = build_model_gateway(
             self._settings, quota=self._daily_quota(tenant_id)
         )
@@ -401,7 +471,7 @@ class AgentRuntime:
         def _lease_lost() -> bool:
             return lease_lost() if lease_lost is not None else False
 
-        loop = AgentLoop(
+        return AgentLoop(
             service,
             remote,
             gateway,
@@ -417,14 +487,21 @@ class AgentRuntime:
             # Wave 1 / HB-05：Pause 独立于 Kill，只挂起不取消。
             pause_check=lambda: self._pause_requested(tenant_id, run_id),
         )
-        try:
-            result = loop.run(str(linked_task_id))
-        finally:
-            loop.close()
+
+    def _outcome_from_result(
+        self,
+        result: Any,
+        *,
+        tenant_id: str,
+        run_id: str,
+        lease_lost: Callable[[], bool] | None,
+    ) -> AgentOutcome:
+        """把 AgentLoop 结果映射为蜂群 AgentOutcome（租约/暂停/完成/终止/失败）。"""
         tokens, tool_calls, cost = self._usage_of(result)
         task_status = getattr(result.task, "status", None)
         status_value = getattr(task_status, "value", str(task_status))
-        if _lease_lost():
+        lease_is_lost = lease_lost() if lease_lost is not None else False
+        if lease_is_lost:
             return AgentOutcome(
                 status="FAILED",
                 summary="租约丢失，任务交回调度器重派",

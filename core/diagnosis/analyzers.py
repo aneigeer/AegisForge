@@ -289,132 +289,169 @@ def _table_looks_unindexed(table: dict[str, Any]) -> bool:
     return False
 
 
-def analyze_slow_query(
-    evidences: Sequence[Evidence], *, scenario_id: str
-) -> AnalysisOutcome:
-    scenario = FaultScenario.SLOW_QUERY
-    query_stats = [item for item in evidences if item.source_tool == "get_query_stats"]
-    explains = [item for item in evidences if item.source_tool == "explain_query"]
-    table_stats = [item for item in evidences if item.source_tool == "get_table_stats"]
+@dataclass
+class _ExplainSignals:
+    """EXPLAIN 执行计划扫描结果。"""
 
-    missing: list[str] = []
-    supporting: list[str] = []
-    contradicting: list[str] = []
-    assumptions = [CUMULATIVE_STATS_ASSUMPTION]
-    degraded = False
-
+    supporting: list[str] = field(default_factory=list)
+    contradicting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
+    plan_unknown: bool = False
+    index_plan_confirmed: bool = False
     full_scan_evidence: Evidence | None = None
-    plan_unknown = False
-    index_plan_confirmed = False
-    # KD-W12-02：``unindexed`` 原先只在「存在 table_stats 证据」的 else 分支内
-    # 赋值，但下方决策树在任何全表扫描路径都会读取它；无 table_stats 证据时会
-    # 触发 UnboundLocalError。函数入口给确定初值，保证所有路径都有定义；
-    # 「无 table_stats 证据」另走显式降级结论（见下方 UNKNOWN 分支）。
-    unindexed: bool = False
 
+
+@dataclass
+class _QueryStatsSignals:
+    """query_stats 摘要统计扫描结果。"""
+
+    matched_statements: list[dict[str, Any]] = field(default_factory=list)
+    stats_evidence_ids: list[str] = field(default_factory=list)
+    supporting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
+    plan_unknown: bool = False
+
+
+@dataclass
+class _TableStatsSignals:
+    """table_stats 表规模/索引信息扫描结果。"""
+
+    supporting: list[str] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
+    unindexed: bool = False
+    found_sandbox: bool = False
+
+
+def _collect_explain_signals(explains: Sequence[Evidence]) -> _ExplainSignals:
+    """逐条 EXPLAIN 证据判定全表扫描/索引访问/截断，并累积 missing 与降级标记。"""
+    sig = _ExplainSignals()
     for evidence in explains:
         if not _usable(evidence):
-            missing.append(
+            sig.missing.append(
                 f"EXPLAIN 不可用（{evidence.collection_status.value}）：无法确认当前执行计划"
             )
-            degraded = True
+            sig.degraded = True
             continue
         data = _data(evidence)
         plan = data.get("plan")
         truncated = _truncated(evidence)
         if not plan:
-            missing.append("EXPLAIN 未返回可用执行计划")
-            plan_unknown = True
+            sig.missing.append("EXPLAIN 未返回可用执行计划")
+            sig.plan_unknown = True
             continue
         signal = _detect_full_scan(plan, evidence.db_engine)
         if signal is True:
-            supporting.append(evidence.evidence_id)
+            sig.supporting.append(evidence.evidence_id)
             if truncated:
-                missing.append("执行计划被截断：全表扫描结论不完整")
-                plan_unknown = True
-                degraded = True
+                sig.missing.append("执行计划被截断：全表扫描结论不完整")
+                sig.plan_unknown = True
+                sig.degraded = True
             else:
-                full_scan_evidence = evidence
+                sig.full_scan_evidence = evidence
         elif signal is False:
-            contradicting.append(evidence.evidence_id)
+            sig.contradicting.append(evidence.evidence_id)
             if not truncated:
-                index_plan_confirmed = True
+                sig.index_plan_confirmed = True
             else:
-                missing.append("执行计划被截断：索引访问结论不完整")
-                degraded = True
+                sig.missing.append("执行计划被截断：索引访问结论不完整")
+                sig.degraded = True
         else:
             if truncated:
-                missing.append("执行计划被截断：无法判断全表扫描")
+                sig.missing.append("执行计划被截断：无法判断全表扫描")
             else:
-                missing.append("执行计划格式无法识别或能力缺失，未能判断全表扫描")
-            plan_unknown = True
-            degraded = True
+                sig.missing.append("执行计划格式无法识别或能力缺失，未能判断全表扫描")
+            sig.plan_unknown = True
+            sig.degraded = True
 
     if not explains:
-        missing.append("未获得 EXPLAIN 执行计划（工具未执行或失败）")
-        plan_unknown = True
+        sig.missing.append("未获得 EXPLAIN 执行计划（工具未执行或失败）")
+        sig.plan_unknown = True
+    return sig
 
-    matched_statements: list[dict[str, Any]] = []
-    stats_evidence_ids: list[str] = []
+
+def _collect_query_stats_signals(query_stats: Sequence[Evidence]) -> _QueryStatsSignals:
+    """逐条 query_stats 证据提取与慢查询场景匹配的语句摘要。"""
+    sig = _QueryStatsSignals()
     if not query_stats:
-        missing.append("未获得 query_stats 摘要统计")
-        plan_unknown = True
-    else:
-        for evidence in query_stats:
-            if not _usable(evidence):
-                missing.append(
-                    "query_stats 能力不可用"
-                    f"（{evidence.collection_status.value}）：无法用摘要统计印证全表扫描"
-                )
-                degraded = True
-                continue
-            data = _data(evidence)
-            statements = data.get("statements")
-            if not isinstance(statements, list) or not statements:
-                missing.append("query_stats 采样不足（无可用语句摘要）")
-                degraded = True
-                continue
-            stats_evidence_ids.append(evidence.evidence_id)
-            if _truncated(evidence):
-                missing.append("query_stats 结果被截断，摘要不完整")
-                degraded = True
-            matched_statements.extend(
-                item
-                for item in statements
-                if isinstance(item, dict) and _statement_matches_slow(item)
+        sig.missing.append("未获得 query_stats 摘要统计")
+        sig.plan_unknown = True
+        return sig
+    for evidence in query_stats:
+        if not _usable(evidence):
+            sig.missing.append(
+                "query_stats 能力不可用"
+                f"（{evidence.collection_status.value}）：无法用摘要统计印证全表扫描"
             )
-        if stats_evidence_ids and not matched_statements:
-            missing.append("query_stats 未观察到与场景沙箱表/高扫描量匹配的 digest")
-        if matched_statements:
-            supporting.extend(stats_evidence_ids)
+            sig.degraded = True
+            continue
+        data = _data(evidence)
+        statements = data.get("statements")
+        if not isinstance(statements, list) or not statements:
+            sig.missing.append("query_stats 采样不足（无可用语句摘要）")
+            sig.degraded = True
+            continue
+        sig.stats_evidence_ids.append(evidence.evidence_id)
+        if _truncated(evidence):
+            sig.missing.append("query_stats 结果被截断，摘要不完整")
+            sig.degraded = True
+        sig.matched_statements.extend(
+            item
+            for item in statements
+            if isinstance(item, dict) and _statement_matches_slow(item)
+        )
+    if sig.stats_evidence_ids and not sig.matched_statements:
+        sig.missing.append("query_stats 未观察到与场景沙箱表/高扫描量匹配的 digest")
+    if sig.matched_statements:
+        sig.supporting.extend(sig.stats_evidence_ids)
+    return sig
 
+
+def _collect_table_stats_signals(table_stats: Sequence[Evidence]) -> _TableStatsSignals:
+    """逐条 table_stats 证据核对沙箱表规模、索引信号与统计口径限制。"""
+    sig = _TableStatsSignals()
     if not table_stats:
-        missing.append("未获得 table_stats 表规模/索引信息")
-    else:
-        found_sandbox = False
-        for evidence in table_stats:
-            if not _usable(evidence):
-                missing.append(
-                    f"table_stats 不可用（{evidence.collection_status.value}）：表规模与索引信息缺失"
-                )
-                degraded = True
-                continue
-            if _truncated(evidence):
-                missing.append("table_stats 结果被截断，表/索引信息不完整")
-                degraded = True
-            facts = _sandbox_table_facts(evidence)
-            if facts:
-                found_sandbox = True
-                supporting.append(evidence.evidence_id)
-                unindexed = unindexed or any(_table_looks_unindexed(item) for item in facts)
-            for warning in _warnings(evidence):
-                if "估算" in warning or "滞后" in warning:
-                    assumptions.append(f"table_stats 限制：{warning}")
-        if not found_sandbox:
-            missing.append("table_stats 未覆盖场景沙箱表，无法核对索引/规模")
+        sig.missing.append("未获得 table_stats 表规模/索引信息")
+        return sig
+    for evidence in table_stats:
+        if not _usable(evidence):
+            sig.missing.append(
+                f"table_stats 不可用（{evidence.collection_status.value}）：表规模与索引信息缺失"
+            )
+            sig.degraded = True
+            continue
+        if _truncated(evidence):
+            sig.missing.append("table_stats 结果被截断，表/索引信息不完整")
+            sig.degraded = True
+        facts = _sandbox_table_facts(evidence)
+        if facts:
+            sig.found_sandbox = True
+            sig.supporting.append(evidence.evidence_id)
+            sig.unindexed = sig.unindexed or any(_table_looks_unindexed(item) for item in facts)
+        for warning in _warnings(evidence):
+            if "估算" in warning or "滞后" in warning:
+                sig.assumptions.append(f"table_stats 限制：{warning}")
+    if not sig.found_sandbox:
+        sig.missing.append("table_stats 未覆盖场景沙箱表，无法核对索引/规模")
+    return sig
 
-    usable = any(_material(item) for item in evidences)
 
+def _slow_query_verdict(
+    *,
+    plan_unknown: bool,
+    index_plan_confirmed: bool,
+    degraded: bool,
+    unindexed: bool,
+    full_scan_evidence: Evidence | None,
+    matched_statements: list[dict[str, Any]],
+    supporting: list[str],
+    has_table_stats: bool,
+) -> tuple[str, HypothesisStatus, ConfidenceBand, list[str]]:
+    """慢查询根因假设的决策树：返回 (解释, 状态, 置信度, 追加缺失项)。"""
+    extra_missing: list[str] = []
     if full_scan_evidence is not None:
         explanation = (
             "场景沙箱表上的过滤/聚合查询缺少可用索引，EXPLAIN 显示全表扫描"
@@ -428,7 +465,7 @@ def analyze_slow_query(
             confidence = _cap_confidence(confidence, ConfidenceBand.MEDIUM)
         if unindexed and matched_statements and not plan_unknown and not index_plan_confirmed:
             status = HypothesisStatus.CONFIRMED
-        if not table_stats:
+        if not has_table_stats:
             # KD-W12-02：观察到全表扫描但**完全没有** table_stats 证据时，
             # 证据不足以确认「缺少可用索引」，输出明确降级结论（UNKNOWN），
             # 不抛异常、不判 CONFIRMED；missing_evidence 已登记缺件。
@@ -452,13 +489,60 @@ def analyze_slow_query(
         )
         status = HypothesisStatus.CANDIDATE
         confidence = ConfidenceBand.LOW
-        missing.append("缺少当前窗口执行计划")
+        extra_missing.append("缺少当前窗口执行计划")
     else:
         explanation = (
             "证据不足，无法形成可验证的慢查询根因假设；缺少执行计划与当前窗口采样"
         )
         status = HypothesisStatus.UNKNOWN
         confidence = ConfidenceBand.UNKNOWN
+    return explanation, status, confidence, extra_missing
+
+
+def analyze_slow_query(
+    evidences: Sequence[Evidence], *, scenario_id: str
+) -> AnalysisOutcome:
+    scenario = FaultScenario.SLOW_QUERY
+    query_stats = [item for item in evidences if item.source_tool == "get_query_stats"]
+    explains = [item for item in evidences if item.source_tool == "explain_query"]
+    table_stats = [item for item in evidences if item.source_tool == "get_table_stats"]
+
+    explain_signals = _collect_explain_signals(explains)
+    stats_signals = _collect_query_stats_signals(query_stats)
+    table_signals = _collect_table_stats_signals(table_stats)
+
+    missing: list[str] = [
+        *explain_signals.missing,
+        *stats_signals.missing,
+        *table_signals.missing,
+    ]
+    supporting: list[str] = [
+        *explain_signals.supporting,
+        *stats_signals.supporting,
+        *table_signals.supporting,
+    ]
+    contradicting: list[str] = list(explain_signals.contradicting)
+    assumptions: list[str] = [CUMULATIVE_STATS_ASSUMPTION, *table_signals.assumptions]
+    degraded = explain_signals.degraded or stats_signals.degraded or table_signals.degraded
+    plan_unknown = explain_signals.plan_unknown or stats_signals.plan_unknown
+    index_plan_confirmed = explain_signals.index_plan_confirmed
+    full_scan_evidence = explain_signals.full_scan_evidence
+    unindexed = table_signals.unindexed
+    matched_statements = stats_signals.matched_statements
+
+    usable = any(_material(item) for item in evidences)
+
+    explanation, status, confidence, extra_missing = _slow_query_verdict(
+        plan_unknown=plan_unknown,
+        index_plan_confirmed=index_plan_confirmed,
+        degraded=degraded,
+        unindexed=unindexed,
+        full_scan_evidence=full_scan_evidence,
+        matched_statements=matched_statements,
+        supporting=supporting,
+        has_table_stats=bool(table_stats),
+    )
+    missing.extend(extra_missing)
 
     hypothesis = _build_hypothesis(
         scenario_id=scenario_id,

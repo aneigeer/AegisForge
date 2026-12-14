@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
@@ -107,6 +108,20 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+@dataclass(frozen=True)
+class _CreateEvidence:
+    """create() 时刻生成的不可变证据集合（披露快照 + 动作/前置摘要）。"""
+
+    disclosure: Any
+    snapshot_digest: str
+    descriptor: Any
+    action_digest: str
+    parameters_digest: str
+    targets_digest: str
+    prerequisites_digest: str
+    effective_risk: Any
+
+
 class ApprovalService:
     """审批事实的唯一写入方；对外只暴露只读视图与受控状态迁移。"""
 
@@ -161,7 +176,104 @@ class ApprovalService:
         **不进 `action_digest`**，也不参与任何状态迁移字段集。
         """
         self._require_permission(principal, Permission.APPROVAL_CREATE)
-        task = self._tasks.get_task(task_id, tenant_id=principal.tenant_id)
+        task, environment_row = self._resolve_create_context(
+            task_id=task_id, tenant_id=principal.tenant_id
+        )
+
+        definition = self.resolve_definition(tool_name)
+        db_engine = str(environment_row.get("db_engine") or "")
+        if db_engine not in definition.db_engines:
+            raise RequestInvalidError(
+                "工具不支持当前环境的数据库引擎",
+                details={
+                    "tool_name": definition.name,
+                    "db_engine": db_engine,
+                    "supported": list(definition.db_engines),
+                },
+            )
+
+        normalized_parameters, targets = self._resolve_operation_targets(
+            definition=definition, params=params, target_objects=target_objects
+        )
+
+        fingerprint = environment_fingerprint_from_row(environment_row)
+        fingerprint_digest = environment_fingerprint_digest(fingerprint)
+        environment = self._environment_context(task, environment_row)
+        checks = self._probe_prerequisites(
+            definition=definition,
+            environment=environment,
+            targets=targets,
+            actor=principal,
+            params=normalized_parameters,
+        )
+
+        policy_version = self._settings.policy_version
+        evidence = self._seal_create_evidence(
+            task=task,
+            definition=definition,
+            db_engine=db_engine,
+            fingerprint=fingerprint,
+            normalized_parameters=normalized_parameters,
+            targets=targets,
+            checks=checks,
+            environment=environment,
+            policy_version=policy_version,
+        )
+
+        now = utc_now()
+        ttl = self._resolve_ttl(ttl_s)
+        nonce = secrets.token_urlsafe(32)
+        approval = Approval(
+            approval_id=new_id(APPROVAL_ID_PREFIX),
+            tenant_id=task.tenant_id,
+            task_id=task.task_id,
+            step_id=step_id,
+            environment_id=task.environment_id,
+            db_engine=db_engine,  # type: ignore[arg-type]
+            environment_fingerprint=fingerprint,
+            environment_fingerprint_digest=fingerprint_digest,
+            action_digest=evidence.action_digest,
+            parameters_digest=evidence.parameters_digest,
+            target_objects_digest=evidence.targets_digest,
+            prerequisites_digest=evidence.prerequisites_digest,
+            prerequisites=[PrerequisiteCheck.model_validate(dict(item)) for item in checks],
+            action_descriptor=evidence.descriptor,
+            policy_version=policy_version,
+            tool_name=definition.name,
+            tool_version=definition.version,
+            requested_by=principal.user_id,
+            requested_session_id=principal.session_id,
+            authn_context={
+                "auth_method": principal.auth_method.value,
+                "roles": sorted(role.value for role in principal.roles),
+                "session_bound": principal.session_id is not None,
+            },
+            nonce_hash=sha256_hex(nonce),
+            status=ApprovalStatus.PENDING,
+            operator_note=(operator_note or None),
+            created_at=now,
+            expires_at=now + ttl,
+            disclosure=evidence.disclosure,
+            disclosure_digest=evidence.snapshot_digest,
+            disclosure_version=DISCLOSURE_VERSION,
+            disclosed_at=now,
+        )
+        self._validate_note(approval.operator_note)
+        self._repository.insert(approval, compensation_of=compensation_of)
+        self._emit_approval_requested(
+            approval=approval,
+            principal=principal,
+            run_id=task.run_id,
+            target_count=len(targets),
+            effective_risk=evidence.effective_risk,
+        )
+        return approval.to_detail(now=now)
+
+    def _resolve_create_context(
+        self, *, task_id: str, tenant_id: str
+    ) -> tuple[Task, dict[str, Any]]:
+        """任务/环境校验：终态任务、缺失环境、非 LAB 环境一律拒绝建立审批。"""
+        task = self._tasks.get_task(task_id, tenant_id=tenant_id)
         if task.status in TERMINAL_STATUSES:
             raise StateConflictError(
                 "任务已结束，禁止建立新的审批",
@@ -185,19 +297,16 @@ class ApprovalService:
                     "reason": "ENVIRONMENT_NOT_LAB",
                 },
             )
+        return task, environment_row
 
-        definition = self.resolve_definition(tool_name)
-        db_engine = str(environment_row.get("db_engine") or "")
-        if db_engine not in definition.db_engines:
-            raise RequestInvalidError(
-                "工具不支持当前环境的数据库引擎",
-                details={
-                    "tool_name": definition.name,
-                    "db_engine": db_engine,
-                    "supported": list(definition.db_engines),
-                },
-            )
-
+    def _resolve_operation_targets(
+        self,
+        *,
+        definition: ToolDefinition,
+        params: Mapping[str, Any] | None,
+        target_objects: Sequence[Mapping[str, Any]],
+    ) -> tuple[dict[str, Any], list[Any]]:
+        """规范化工具参数与目标对象；写工具缺目标对象即 fail closed（P0-03b）。"""
         normalized_parameters = normalize_tool_parameters(definition, params)
         # 显式传入的目标对象（测试桩/迁移路径）优先；否则按工具契约声明从已规范化
         # 参数中抽取，保证"参数里的目标"与"摘要里的目标"同源（P0-03b）。
@@ -210,16 +319,24 @@ class ApprovalService:
                 "写操作未声明或未给出 target_objects，禁止建立审批",
                 details={"tool_name": definition.name, "reason": "TARGET_OBJECTS_UNDECLARED"},
             )
+        return normalized_parameters, targets
 
-        fingerprint = environment_fingerprint_from_row(environment_row)
-        fingerprint_digest = environment_fingerprint_digest(fingerprint)
-        environment = self._environment_context(task, environment_row)
+    def _probe_prerequisites(
+        self,
+        *,
+        definition: ToolDefinition,
+        environment: EnvironmentContext,
+        targets: Sequence[Any],
+        actor: Principal,
+        params: Mapping[str, Any],
+    ) -> list[dict[str, Any]]:
+        """执行前置条件探测；任一阻断即携带全量阻断明细拒绝。"""
         checks = self._probe.probe(
             definition=definition,
             environment=environment,
             target_objects=targets,
-            actor=principal,
-            params=normalized_parameters,
+            actor=actor,
+            params=params,
         )
         blocking = blocking_checks(checks)
         if blocking:
@@ -238,8 +355,22 @@ class ApprovalService:
                     ],
                 },
             )
+        return checks
 
-        policy_version = self._settings.policy_version
+    def _seal_create_evidence(
+        self,
+        *,
+        task: Task,
+        definition: ToolDefinition,
+        db_engine: str,
+        fingerprint: str,
+        normalized_parameters: Mapping[str, Any],
+        targets: Sequence[Any],
+        checks: Sequence[Any],
+        environment: EnvironmentContext,
+        policy_version: str,
+    ) -> _CreateEvidence:
+        """生成披露快照并计算动作/参数/目标/前置四类摘要。"""
         now = utc_now()
         # W07：披露三节在 create() 时刻生成快照（不进 action_digest，客户端不可提交）。
         resolution = self._risk.resolve_risk(
@@ -269,52 +400,32 @@ class ApprovalService:
         prerequisites_digest = compute_prerequisites_digest(
             action_digest=action_digest, checks=checks
         )
-
-        now = utc_now()
-        ttl = self._resolve_ttl(ttl_s)
-        nonce = secrets.token_urlsafe(32)
-        approval = Approval(
-            approval_id=new_id(APPROVAL_ID_PREFIX),
-            tenant_id=task.tenant_id,
-            task_id=task.task_id,
-            step_id=step_id,
-            environment_id=task.environment_id,
-            db_engine=db_engine,  # type: ignore[arg-type]
-            environment_fingerprint=fingerprint,
-            environment_fingerprint_digest=fingerprint_digest,
+        return _CreateEvidence(
+            disclosure=disclosure,
+            snapshot_digest=snapshot_digest,
+            descriptor=descriptor,
             action_digest=action_digest,
             parameters_digest=parameters_digest,
-            target_objects_digest=targets_digest,
+            targets_digest=targets_digest,
             prerequisites_digest=prerequisites_digest,
-            prerequisites=[PrerequisiteCheck.model_validate(dict(item)) for item in checks],
-            action_descriptor=descriptor,
-            policy_version=policy_version,
-            tool_name=definition.name,
-            tool_version=definition.version,
-            requested_by=principal.user_id,
-            requested_session_id=principal.session_id,
-            authn_context={
-                "auth_method": principal.auth_method.value,
-                "roles": sorted(role.value for role in principal.roles),
-                "session_bound": principal.session_id is not None,
-            },
-            nonce_hash=sha256_hex(nonce),
-            status=ApprovalStatus.PENDING,
-            operator_note=(operator_note or None),
-            created_at=now,
-            expires_at=now + ttl,
-            disclosure=disclosure,
-            disclosure_digest=snapshot_digest,
-            disclosure_version=DISCLOSURE_VERSION,
-            disclosed_at=now,
+            effective_risk=resolution.effective_risk,
         )
-        self._validate_note(approval.operator_note)
-        self._repository.insert(approval, compensation_of=compensation_of)
+
+    def _emit_approval_requested(
+        self,
+        *,
+        approval: Approval,
+        principal: Principal,
+        run_id: str,
+        target_count: int,
+        effective_risk: Any,
+    ) -> None:
+        """写入 APPROVAL_REQUESTED 审计事件（字段与历史口径逐项一致）。"""
         self._emit(
             AuditEventType.APPROVAL_REQUESTED,
             approval,
             principal=principal,
-            run_id=task.run_id,
+            run_id=run_id,
             payload={
                 "status": approval.status.value,
                 "action_digest": approval.action_digest,
@@ -325,16 +436,15 @@ class ApprovalService:
                 "policy_version": approval.policy_version,
                 "tool_name": approval.tool_name,
                 "tool_version": approval.tool_version,
-                "target_object_count": len(targets),
+                "target_object_count": target_count,
                 "expires_at": approval.expires_at.isoformat(),
                 "step_id": approval.step_id,
                 # W07：披露快照的取证件（只进事件，不进 action_digest）。
                 "disclosure_digest": approval.disclosure_digest,
                 "disclosure_version": approval.disclosure_version,
-                "effective_risk": resolution.effective_risk,
+                "effective_risk": effective_risk,
             },
         )
-        return approval.to_detail(now=now)
 
     # ---- 读取 ----------------------------------------------------------
     def get(self, approval_id: str, *, tenant_id: str) -> ApprovalDetail:

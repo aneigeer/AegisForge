@@ -416,8 +416,6 @@ class AgentLoop:
         error_message: str | None = None
         task_steps: list[Any] = []
         executed_keys: Counter[str] = Counter()
-        last_digest: str | None = None
-        same_digest_count = 0
 
         task = self._service.get_task(task_id)
         if self._knowledge_loader is not None:
@@ -435,129 +433,20 @@ class AgentLoop:
                 tracker=tracker,
                 recorder=recorder,
             )
-
-            index = 0
-            while index < len(plan.steps):
-                task = self._service.get_task(task_id)
-                task = self._check_task_interrupts(
-                    task, recorder, phase="loop", step_index=index
-                )
-                step = plan.steps[index]
-                task, last_digest, same_digest_count = self._execute_plan_step(
-                    task=task,
-                    task_id=task_id,
-                    step=step,
-                    index=index,
-                    task_step=task_steps[index],
-                    evidence=evidence,
-                    executed_keys=executed_keys,
-                    tracker=tracker,
-                    recorder=recorder,
-                    last_digest=last_digest,
-                    same_digest_count=same_digest_count,
-                )
-                task, decision = self._assess_plan_step(
-                    task=task,
-                    task_id=task_id,
-                    plan=plan,
-                    evidence=evidence,
-                    index=index,
-                    tracker=tracker,
-                    recorder=recorder,
-                )
-
-                if decision.action == "stop":
-                    conclusion = decision.conclusion
-                    stop_reason = "planned_stop"
-                    break
-
-                if decision.next_step is not None:
-                    self._planner.validate_step(decision.next_step)
-                    plan.steps.insert(index + 1, decision.next_step)
-                    task_steps.insert(index + 1, self._add_step(task, decision.next_step))
-                    recorder.record("plan", {"added_step": decision.next_step.model_dump(mode="json")})
-
-                index += 1
-
-                if index >= len(plan.steps):
-                    proposal = self._propose_tool_call(task, plan, evidence, recorder, tracker)
-                    if proposal is None:
-                        stop_reason = "no_further_steps"
-                        break
-                    new_step = PlanStep(
-                        title=f"追加观察：{proposal.tool_name}",
-                        tool_name=proposal.tool_name,
-                        params=proposal.arguments,
-                        expected_evidence=proposal.expected_evidence,
-                        risk_level="R0",
-                    )
-                    self._planner.validate_step(new_step)
-                    plan.steps.append(new_step)
-                    task_steps.append(self._add_step(task, new_step))
-                    recorder.record("plan", {"added_step": new_step.model_dump(mode="json")})
-
-            if stop_reason == "completed" and conclusion is None:
-                conclusion = "只读诊断循环已完成观察阶段；根因结论由后续诊断引擎基于证据生成。"
-        except _StopLoop as stop:
-            stop_reason = stop.stop_reason
-            error_code = error_code or stop.error_code
-            error_message = error_message or stop.message or None
-        except BudgetExceededError as exc:
-            stop_reason = "budget_exceeded"
-            error_code = exc.code.value
-            error_message = exc.message
-            self._emit(task, AuditEventType.AGENT_BUDGET_EXCEEDED, {"details": exc.details})
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except LoopDetectedError as exc:
-            stop_reason = "loop_detected"
-            error_code = exc.code.value
-            error_message = exc.message
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except NoProgressError as exc:
-            stop_reason = "no_progress"
-            error_code = exc.code.value
-            error_message = exc.message
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except PlanInvalidError as exc:
-            stop_reason = "plan_invalid"
-            error_code = exc.code.value
-            error_message = exc.message
-            self._emit(task, AuditEventType.AGENT_PLAN_REJECTED, {"reason": exc.message, "details": exc.details})
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except ModelTimeoutError as exc:
-            stop_reason = "model_timeout"
-            error_code = exc.code.value
-            error_message = exc.message
-            self._record_degradation(task, DegradeReason.MODEL_TIMEOUT)
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except (ModelUnavailableError, ModelCallFailedError, ModelOutputInvalidError) as exc:
-            stop_reason = "model_failed"
-            error_code = exc.code.value
-            error_message = exc.message
-            if isinstance(exc, ModelOutputInvalidError):
-                reason = DegradeReason.MODEL_OUTPUT_INVALID
-            elif isinstance(exc, ModelUnavailableError):
-                reason = DegradeReason.MODEL_DISABLED
-            else:
-                reason = DegradeReason.MODEL_CALL_FAILED
-            self._record_degradation(task, reason)
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except PolicyDeniedError as exc:
-            stop_reason = "policy_denied"
-            error_code = exc.code.value
-            error_message = exc.message
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except DBGuardianError as exc:
-            stop_reason = "error"
-            error_code = exc.code.value
-            error_message = exc.message
-            recorder.record("error", {"reason": stop_reason, "details": exc.details})
-        except Exception:
-            logger.exception("Agent Loop 未归一化异常")
-            stop_reason = "internal_error"
-            error_code = ErrorCode.INTERNAL.value
-            error_message = "Agent Loop 内部错误"
-            recorder.record("error", {"reason": stop_reason})
+            task, conclusion, stop_reason = self._run_plan_steps(
+                task=task,
+                task_id=task_id,
+                plan=plan,
+                task_steps=task_steps,
+                evidence=evidence,
+                executed_keys=executed_keys,
+                tracker=tracker,
+                recorder=recorder,
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一归一化为运行结果
+            stop_reason, error_code, error_message = self._translate_run_exception(
+                task, exc, recorder
+            )
 
         return self._finalize(
             task_id,
@@ -571,6 +460,132 @@ class AgentLoop:
             error_message=error_message,
             model_version=model_version,
         )
+
+    def _run_plan_steps(
+        self,
+        *,
+        task: Any,
+        task_id: str,
+        plan: Plan,
+        task_steps: list[Any],
+        evidence: list[EvidenceItem],
+        executed_keys: Counter[str],
+        tracker: BudgetTracker,
+        recorder: TrajectoryRecorder,
+    ) -> tuple[Any, str | None, str]:
+        """执行计划步骤循环（评估、追加步骤与观察续写），返回 (task, conclusion, stop_reason)。"""
+        conclusion: str | None = None
+        stop_reason = "completed"
+        last_digest: str | None = None
+        same_digest_count = 0
+
+        index = 0
+        while index < len(plan.steps):
+            task = self._service.get_task(task_id)
+            task = self._check_task_interrupts(
+                task, recorder, phase="loop", step_index=index
+            )
+            step = plan.steps[index]
+            task, last_digest, same_digest_count = self._execute_plan_step(
+                task=task,
+                task_id=task_id,
+                step=step,
+                index=index,
+                task_step=task_steps[index],
+                evidence=evidence,
+                executed_keys=executed_keys,
+                tracker=tracker,
+                recorder=recorder,
+                last_digest=last_digest,
+                same_digest_count=same_digest_count,
+            )
+            task, decision = self._assess_plan_step(
+                task=task,
+                task_id=task_id,
+                plan=plan,
+                evidence=evidence,
+                index=index,
+                tracker=tracker,
+                recorder=recorder,
+            )
+
+            if decision.action == "stop":
+                conclusion = decision.conclusion
+                stop_reason = "planned_stop"
+                break
+
+            if decision.next_step is not None:
+                self._planner.validate_step(decision.next_step)
+                plan.steps.insert(index + 1, decision.next_step)
+                task_steps.insert(index + 1, self._add_step(task, decision.next_step))
+                recorder.record("plan", {"added_step": decision.next_step.model_dump(mode="json")})
+
+            index += 1
+
+            if index >= len(plan.steps):
+                proposal = self._propose_tool_call(task, plan, evidence, recorder, tracker)
+                if proposal is None:
+                    stop_reason = "no_further_steps"
+                    break
+                new_step = PlanStep(
+                    title=f"追加观察：{proposal.tool_name}",
+                    tool_name=proposal.tool_name,
+                    params=proposal.arguments,
+                    expected_evidence=proposal.expected_evidence,
+                    risk_level="R0",
+                )
+                self._planner.validate_step(new_step)
+                plan.steps.append(new_step)
+                task_steps.append(self._add_step(task, new_step))
+                recorder.record("plan", {"added_step": new_step.model_dump(mode="json")})
+
+        if stop_reason == "completed" and conclusion is None:
+            conclusion = "只读诊断循环已完成观察阶段；根因结论由后续诊断引擎基于证据生成。"
+        return task, conclusion, stop_reason
+
+    def _translate_run_exception(
+        self, task: Task, exc: Exception, recorder: TrajectoryRecorder
+    ) -> tuple[str, str | None, str | None]:
+        """把运行期异常归一化为 (stop_reason, error_code, error_message)。"""
+        if isinstance(exc, _StopLoop):
+            return exc.stop_reason, exc.error_code, exc.message or None
+        if isinstance(exc, BudgetExceededError):
+            self._emit(task, AuditEventType.AGENT_BUDGET_EXCEEDED, {"details": exc.details})
+            recorder.record("error", {"reason": "budget_exceeded", "details": exc.details})
+            return "budget_exceeded", exc.code.value, exc.message
+        if isinstance(exc, LoopDetectedError):
+            recorder.record("error", {"reason": "loop_detected", "details": exc.details})
+            return "loop_detected", exc.code.value, exc.message
+        if isinstance(exc, NoProgressError):
+            recorder.record("error", {"reason": "no_progress", "details": exc.details})
+            return "no_progress", exc.code.value, exc.message
+        if isinstance(exc, PlanInvalidError):
+            self._emit(task, AuditEventType.AGENT_PLAN_REJECTED, {"reason": exc.message, "details": exc.details})
+            recorder.record("error", {"reason": "plan_invalid", "details": exc.details})
+            return "plan_invalid", exc.code.value, exc.message
+        if isinstance(exc, ModelTimeoutError):
+            self._record_degradation(task, DegradeReason.MODEL_TIMEOUT)
+            recorder.record("error", {"reason": "model_timeout", "details": exc.details})
+            return "model_timeout", exc.code.value, exc.message
+        if isinstance(exc, (ModelUnavailableError, ModelCallFailedError, ModelOutputInvalidError)):
+            if isinstance(exc, ModelOutputInvalidError):
+                reason = DegradeReason.MODEL_OUTPUT_INVALID
+            elif isinstance(exc, ModelUnavailableError):
+                reason = DegradeReason.MODEL_DISABLED
+            else:
+                reason = DegradeReason.MODEL_CALL_FAILED
+            self._record_degradation(task, reason)
+            recorder.record("error", {"reason": "model_failed", "details": exc.details})
+            return "model_failed", exc.code.value, exc.message
+        if isinstance(exc, PolicyDeniedError):
+            recorder.record("error", {"reason": "policy_denied", "details": exc.details})
+            return "policy_denied", exc.code.value, exc.message
+        if isinstance(exc, DBGuardianError):
+            recorder.record("error", {"reason": "error", "details": exc.details})
+            return "error", exc.code.value, exc.message
+        logger.exception("Agent Loop 未归一化异常")
+        recorder.record("error", {"reason": "internal_error"})
+        return "internal_error", ErrorCode.INTERNAL.value, "Agent Loop 内部错误"
 
     # ---- degraded path -------------------------------------------------
     def _degraded_run(self, task: Task) -> DegradedBrief:

@@ -112,6 +112,191 @@ def _clamp_generations(max_generations: int) -> int:
     return value
 
 
+def _record_proposal_rejection(
+    audit: AuditEcosystemExporter,
+    generation: int,
+    baseline_version: str,
+    reason: str,
+    current_accuracy: float,
+    current_fp: float,
+) -> GenerationRecord:
+    """提案阶段被宪法锁 / ReDoS / 参数校验拒绝：写 WORM 并返回代记录。"""
+    candidate_version = f"REJECTED_G{generation}"
+    audit.append_worm_event(
+        "RSI_GENERATION_REJECTED",
+        RbacRole.SEC.value,
+        {
+            "generation": generation,
+            "baseline_version": baseline_version,
+            "candidate_version": candidate_version,
+            "reason": reason,
+        },
+    )
+    return GenerationRecord(
+        generation=generation,
+        baseline_version=baseline_version,
+        candidate_version=candidate_version,
+        promoted=False,
+        rolled_back=True,
+        holdout_accuracy_before=round(current_accuracy, 6),
+        holdout_accuracy_after=round(current_accuracy, 6),
+        false_positive_before=round(current_fp, 6),
+        false_positive_after=round(current_fp, 6),
+        leakage_count=0,
+        reason=reason,
+    )
+
+
+def _record_no_op(
+    generation: int,
+    baseline_version: str,
+    candidate_version: str,
+    current_accuracy: float,
+    current_fp: float,
+) -> GenerationRecord:
+    """候选与当前策略等价（无新变异）：记录并终止后续代。"""
+    return GenerationRecord(
+        generation=generation,
+        baseline_version=baseline_version,
+        candidate_version=candidate_version,
+        promoted=False,
+        rolled_back=False,
+        holdout_accuracy_before=round(current_accuracy, 6),
+        holdout_accuracy_after=round(current_accuracy, 6),
+        false_positive_before=round(current_fp, 6),
+        false_positive_after=round(current_fp, 6),
+        leakage_count=0,
+        reason="NO_NEW_MUTATION:剩余失败维度均已被证伪或已覆盖",
+    )
+
+
+def _register_shadow_version(
+    engine: ToggleableEvolutionEngine,
+    candidate_version: str,
+    parent_version: str,
+) -> None:
+    """候选先进入引擎影子版本栈；驳回时用既有 rollback_version() 摘除。"""
+    engine.versions.append(
+        DistilledRuleVersion(
+            f"rsi-{candidate_version}",
+            EvolutionMode.SHADOW.value,
+            f"RSI 候选策略 {candidate_version}（parent={parent_version}）",
+            candidate_version,
+        )
+    )
+
+
+def _promote_candidate(
+    store: StrategyStore,
+    audit: AuditEcosystemExporter,
+    *,
+    generation: int,
+    baseline_version: str,
+    candidate_version: str,
+    verdict: Any,
+    mutations: list[str],
+    primary_category: str,
+) -> GenerationRecord:
+    """影子门控通过：晋升候选、写 WORM 并返回代记录。"""
+    store.promote(
+        candidate_version,
+        reason=verdict.reason,
+        metrics={
+            "holdout_accuracy": verdict.candidate_accuracy,
+            "train_verdict": verdict.train_verdict,
+            "holdout_verdict": verdict.holdout_verdict,
+            "leakage_count": verdict.leakage_count,
+            "mutations": mutations,
+            "primary_category": primary_category,
+        },
+    )
+    audit.append_worm_event(
+        "RSI_GENERATION_PROMOTED",
+        RbacRole.SEC.value,
+        {
+            "generation": generation,
+            "baseline_version": baseline_version,
+            "candidate_version": candidate_version,
+            "holdout_accuracy_before": verdict.baseline_accuracy,
+            "holdout_accuracy_after": verdict.candidate_accuracy,
+            "holdout_verdict": verdict.holdout_verdict,
+            "train_verdict": verdict.train_verdict,
+            "leakage_count": verdict.leakage_count,
+            "mutations": mutations,
+        },
+    )
+    return GenerationRecord(
+        generation=generation,
+        baseline_version=baseline_version,
+        candidate_version=candidate_version,
+        promoted=True,
+        rolled_back=False,
+        holdout_accuracy_before=round(verdict.baseline_accuracy, 6),
+        holdout_accuracy_after=round(verdict.candidate_accuracy, 6),
+        false_positive_before=round(verdict.baseline_false_positive_rate, 6),
+        false_positive_after=round(verdict.candidate_false_positive_rate, 6),
+        leakage_count=verdict.leakage_count,
+        reason=verdict.reason,
+        mutations=mutations,
+    )
+
+
+def _reject_candidate(
+    store: StrategyStore,
+    engine: ToggleableEvolutionEngine,
+    audit: AuditEcosystemExporter,
+    *,
+    generation: int,
+    baseline_version: str,
+    candidate: Any,
+    verdict: Any,
+    mutations: list[str],
+    primary_category: str,
+) -> GenerationRecord:
+    """影子门控驳回：登记负向元经验、摘除影子版本并写 WORM，保持 active 不变。"""
+    candidate_version = str(candidate.version_id)
+    store.record_rejection(
+        candidate,
+        reason=verdict.reason,
+        metrics={
+            "holdout_accuracy": verdict.candidate_accuracy,
+            "holdout_verdict": verdict.holdout_verdict,
+            "train_verdict": verdict.train_verdict,
+            "primary_category": primary_category,
+        },
+        rejected_mutations=[{"mutation_id": item, "reason": verdict.reason} for item in mutations],
+    )
+    engine.rollback_version()
+    audit.append_worm_event(
+        "RSI_GENERATION_REJECTED",
+        RbacRole.SEC.value,
+        {
+            "generation": generation,
+            "baseline_version": baseline_version,
+            "candidate_version": candidate_version,
+            "holdout_verdict": verdict.holdout_verdict,
+            "train_verdict": verdict.train_verdict,
+            "reason": verdict.reason,
+            "leakage_count": verdict.leakage_count,
+            "mutations": mutations,
+        },
+    )
+    return GenerationRecord(
+        generation=generation,
+        baseline_version=baseline_version,
+        candidate_version=candidate_version,
+        promoted=False,
+        rolled_back=True,
+        holdout_accuracy_before=round(verdict.baseline_accuracy, 6),
+        holdout_accuracy_after=round(verdict.baseline_accuracy, 6),
+        false_positive_before=round(verdict.baseline_false_positive_rate, 6),
+        false_positive_after=round(verdict.baseline_false_positive_rate, 6),
+        leakage_count=verdict.leakage_count,
+        reason=verdict.reason,
+        mutations=mutations,
+    )
+
+
 def run_bounded_rsi_loop(
     store: StrategyStore,
     proposer: SelfImprovementProposer,
@@ -145,29 +330,14 @@ def run_bounded_rsi_loop(
             candidate = proposer.propose_next_generation(active, failures, store.lineage())
         except (ConstitutionalViolationError, RegexSafetyError, ValueError) as exc:
             reason = f"PROPOSAL_REJECTED:{type(exc).__name__}:{exc}"
-            audit.append_worm_event(
-                "RSI_GENERATION_REJECTED",
-                RbacRole.SEC.value,
-                {
-                    "generation": generation,
-                    "baseline_version": active.version_id,
-                    "candidate_version": f"REJECTED_G{generation}",
-                    "reason": reason,
-                },
-            )
             records.append(
-                GenerationRecord(
-                    generation=generation,
-                    baseline_version=active.version_id,
-                    candidate_version=f"REJECTED_G{generation}",
-                    promoted=False,
-                    rolled_back=True,
-                    holdout_accuracy_before=round(current_accuracy, 6),
-                    holdout_accuracy_after=round(current_accuracy, 6),
-                    false_positive_before=round(current_fp, 6),
-                    false_positive_after=round(current_fp, 6),
-                    leakage_count=0,
-                    reason=reason,
+                _record_proposal_rejection(
+                    audit,
+                    generation,
+                    active.version_id,
+                    reason,
+                    current_accuracy,
+                    current_fp,
                 )
             )
             consecutive_rejects += 1
@@ -177,80 +347,34 @@ def run_bounded_rsi_loop(
 
         if proposer.is_no_op(active, candidate):
             records.append(
-                GenerationRecord(
-                    generation=generation,
-                    baseline_version=active.version_id,
-                    candidate_version=candidate.version_id,
-                    promoted=False,
-                    rolled_back=False,
-                    holdout_accuracy_before=round(current_accuracy, 6),
-                    holdout_accuracy_after=round(current_accuracy, 6),
-                    false_positive_before=round(current_fp, 6),
-                    false_positive_after=round(current_fp, 6),
-                    leakage_count=0,
-                    reason="NO_NEW_MUTATION:剩余失败维度均已被证伪或已覆盖",
+                _record_no_op(
+                    generation,
+                    active.version_id,
+                    candidate.version_id,
+                    current_accuracy,
+                    current_fp,
                 )
             )
             break
 
         store.save_candidate(candidate)
-        # 候选先进入引擎影子版本栈；驳回时用既有 rollback_version() 摘除
-        shadow_tag = f"rsi-{candidate.version_id}"
-        engine.versions.append(
-            DistilledRuleVersion(
-                shadow_tag,
-                EvolutionMode.SHADOW.value,
-                f"RSI 候选策略 {candidate.version_id}（parent={active.version_id}）",
-                candidate.version_id,
-            )
-        )
+        _register_shadow_version(engine, candidate.version_id, active.version_id)
 
         verdict = evaluator.evaluate_candidate(active, candidate)
         mutations = proposer.mutation_ids(candidate)
         primary_category = failures[0].category if failures else ""
 
         if verdict.promoted:
-            store.promote(
-                candidate.version_id,
-                reason=verdict.reason,
-                metrics={
-                    "holdout_accuracy": verdict.candidate_accuracy,
-                    "train_verdict": verdict.train_verdict,
-                    "holdout_verdict": verdict.holdout_verdict,
-                    "leakage_count": verdict.leakage_count,
-                    "mutations": mutations,
-                    "primary_category": primary_category,
-                },
-            )
-            audit.append_worm_event(
-                "RSI_GENERATION_PROMOTED",
-                RbacRole.SEC.value,
-                {
-                    "generation": generation,
-                    "baseline_version": active.version_id,
-                    "candidate_version": candidate.version_id,
-                    "holdout_accuracy_before": verdict.baseline_accuracy,
-                    "holdout_accuracy_after": verdict.candidate_accuracy,
-                    "holdout_verdict": verdict.holdout_verdict,
-                    "train_verdict": verdict.train_verdict,
-                    "leakage_count": verdict.leakage_count,
-                    "mutations": mutations,
-                },
-            )
             records.append(
-                GenerationRecord(
+                _promote_candidate(
+                    store,
+                    audit,
                     generation=generation,
                     baseline_version=active.version_id,
                     candidate_version=candidate.version_id,
-                    promoted=True,
-                    rolled_back=False,
-                    holdout_accuracy_before=round(verdict.baseline_accuracy, 6),
-                    holdout_accuracy_after=round(verdict.candidate_accuracy, 6),
-                    false_positive_before=round(verdict.baseline_false_positive_rate, 6),
-                    false_positive_after=round(verdict.candidate_false_positive_rate, 6),
-                    leakage_count=verdict.leakage_count,
-                    reason=verdict.reason,
+                    verdict=verdict,
                     mutations=mutations,
+                    primary_category=primary_category,
                 )
             )
             active = candidate
@@ -259,47 +383,17 @@ def run_bounded_rsi_loop(
             consecutive_rejects = 0
             continue
 
-        # 驳回：登记负向元经验 + 摘除引擎影子版本 + 保持 active 不变（等价于自动回滚）
-        store.record_rejection(
-            candidate,
-            reason=verdict.reason,
-            metrics={
-                "holdout_accuracy": verdict.candidate_accuracy,
-                "holdout_verdict": verdict.holdout_verdict,
-                "train_verdict": verdict.train_verdict,
-                "primary_category": primary_category,
-            },
-            rejected_mutations=[{"mutation_id": item, "reason": verdict.reason} for item in mutations],
-        )
-        engine.rollback_version()
-        audit.append_worm_event(
-            "RSI_GENERATION_REJECTED",
-            RbacRole.SEC.value,
-            {
-                "generation": generation,
-                "baseline_version": active.version_id,
-                "candidate_version": candidate.version_id,
-                "holdout_verdict": verdict.holdout_verdict,
-                "train_verdict": verdict.train_verdict,
-                "reason": verdict.reason,
-                "leakage_count": verdict.leakage_count,
-                "mutations": mutations,
-            },
-        )
         records.append(
-            GenerationRecord(
+            _reject_candidate(
+                store,
+                engine,
+                audit,
                 generation=generation,
                 baseline_version=active.version_id,
-                candidate_version=candidate.version_id,
-                promoted=False,
-                rolled_back=True,
-                holdout_accuracy_before=round(verdict.baseline_accuracy, 6),
-                holdout_accuracy_after=round(verdict.baseline_accuracy, 6),
-                false_positive_before=round(verdict.baseline_false_positive_rate, 6),
-                false_positive_after=round(verdict.baseline_false_positive_rate, 6),
-                leakage_count=verdict.leakage_count,
-                reason=verdict.reason,
+                candidate=candidate,
+                verdict=verdict,
                 mutations=mutations,
+                primary_category=primary_category,
             )
         )
         consecutive_rejects += 1
