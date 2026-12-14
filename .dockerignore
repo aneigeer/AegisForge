@@ -1,0 +1,42 @@
+# AegisForge 根目录 .dockerignore
+# 目的：收缩 Docker 构建上下文，避免本机密钥、虚拟环境、依赖目录与运行期数据进入镜像。
+# 红线：apps/web/swarm-react/dist 必须保留 —— API 镜像需挂载 /swarm-next 静态产物，
+#       因此本文件不得出现任何排除 dist 的规则。
+
+# --- 版本控制与本地工具目录 ---
+.git
+.gitignore
+.gitattributes
+
+# --- Python 虚拟环境、字节码与各类缓存 ---
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.egg-info
+dbguardian.egg-info
+aegisforge.egg-info
+
+# --- 本机密钥与敏感配置（保留可提交的模板） ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# --- 运行期数据与本地草稿 ---
+runs/
+.screenshots/
+项目规划/
+deploy/pg_lab/
+*.log
+
+# --- 前端依赖（仅排除 node_modules，dist 构建产物必须保留） ---
+apps/web/swarm-react/node_modules

@@ -4,30 +4,27 @@
 
 [中文](README.md) | English
 
-[![AegisForge](https://img.shields.io/badge/AegisForge-V7.3-8b5cf6.svg)](docs/v7.0-enterprise-harness-spec.json)
-[![Tests](https://img.shields.io/badge/Unit_Tests-2%2C321_passed-10b981.svg)](#vii-measured-baselines-and-honest-boundaries)
-[![Python](https://img.shields.io/badge/Python-3.12%2B_%7C_3.14-38bdf8.svg)](#vi-tests-and-ci)
-[![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#iii-six-core-capabilities)
-[![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins_%C2%B7_Bounded_RSI-f59e0b.svg)](docs/architecture-and-specs.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![AegisForge](https://img.shields.io/badge/AegisForge-V8.2-8b5cf6.svg)](docs/v8.2-ci-quality-closure-spec.json) [![Tests](https://img.shields.io/badge/Unit_Tests-2%2C573_passed-10b981.svg)](#viii-measured-baselines-and-honest-boundaries) [![Python](https://img.shields.io/badge/Python-3.12_%7C_3.13%2B-38bdf8.svg)](#vii-tests-and-ci) [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#iii-six-core-capabilities) [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins-f59e0b.svg)](docs/architecture-and-specs.md) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-> A zero-trust autonomous SecOps platform for **databases (MySQL 8 / PostgreSQL 16 measured; Redis / TiDB / Oracle planned)**
-> and **backend source / cloud-native manifests**: deterministic **StateGraph** multi-agent orchestration, a reversible
-> **multimodal privacy gateway**, **Critic sandbox self-healing with HITL approval**, **eval-gated bounded RSI**, and a
-> **WORM audit chain**. The same capabilities ship as reusable libraries — **`aegisforge-gate` CI/CD gate**,
-> **`core.guardrails` SDK**, **`core.eval` anti-leak bench**, **`core.mcp_proxy` MCP security proxy** — for
-> **Python ≥3.12** with a **zero-dependency core**.
+> A zero-trust autonomous SecOps platform for **databases (MySQL 8 / PostgreSQL 16 measured)** and **backend source /
+> cloud-native manifests (K8s and Host offline read-only observation wired in)**: deterministic **StateGraph**
+> multi-agent orchestration, a reversible **multimodal privacy gateway**, **Critic sandbox self-healing with HITL
+> approval**, **eval-gated bounded RSI**, and a **WORM audit chain**. The same capabilities ship as reusable libraries —
+> **`aegisforge-gate` CI/CD gate**, **`core.guardrails` SDK**, **`core.eval` anti-leak bench**, **`core.mcp_proxy` MCP
+> security proxy** — for **Python ≥3.12** with a **zero-dependency core**.
 
-> **Status: technology preview (TECH_PREVIEW).** Interfaces, rules and deployment details keep evolving; do not adopt
-> in production without your own assessment. Known limitations: [docs/w12/known-limitations.md](docs/w12/known-limitations.md);
+> **Swarm control plane:** `/v1/swarm` closes the loop Mission → Run → DAG → proposal → approval → controlled
+> execution, driven by the `swarmd` separation of scheduler / reasoner / executor; `/swarm-next` (React Flow) renders
+> the node graph with `seq` replay, approval-disclosure drawer and daily CSV export. Global switch `DG_SWARM_ENABLED`;
+> login issues an httpOnly session cookie by default.
+
+> **Status: technology preview (TECH_PREVIEW).** Interfaces, rules and deployment details keep evolving; do not adopt in
+> production without your own assessment. Known limitations: [docs/w12/known-limitations.md](docs/w12/known-limitations.md);
 > disclosure process: [SECURITY.md](SECURITY.md).
-
----
 
 ## I. 30-second offline tour (3 commands)
 
-No network, no API key, no database, no Docker. One command actually executes six runtime scenarios, measured at
-roughly 0.3 s end to end.
+No network, no API key, no database, no Docker. One command actually executes six runtime scenarios, measured at roughly 0.3 s end to end.
 
 ```bash
 git clone https://github.com/aneigeer/AegisForge.git aegisforge && cd aegisforge
@@ -49,33 +46,24 @@ Every number below comes from that live run — nothing is a hard-coded verdict:
 .\.venv\Scripts\python.exe scripts/verify_invariants.py --self-test --json
 ```
 
----
-
 ## II. Architecture and multi-agent collaboration
 
 ```mermaid
 flowchart LR
-    In["Inspection / SIEM alert / PR gate"] --> Sup["Supervisor<br/>plan & dispatch"]
-    Sup --> Tri["Triage<br/>P0-P3 severity"]
+    In["Inspection / SIEM alert / PR gate"] --> Sup["Supervisor<br/>plan & dispatch"] --> Tri["Triage<br/>P0-P3"]
     Tri --> S{"Route by asset domain"}
-    S --> DBA["DB-Agent"]
-    S --> AS["AppSec-Agent"]
-    S --> K8["K8s-Agent"]
-    S --> HT["Host-Agent"]
+    S --> DBA["DB-Agent"] & AS["AppSec-Agent"] & K8["K8s-Agent"] & HT["Host-Agent"]
     DBA & AS & K8 & HT --> Cr["Critic & Harness<br/>sandbox / lock preflight / rollback"]
     Cr -->|"reject (<=3 rounds)"| S
     Cr -->|"pass / exhausted"| H{"HITL approval"}
-    H -->|"approve"| Ex["Controlled execution - fuse - observation"]
-    H -->|"reject"| Ev["Evolution / Bounded RSI"]
-    Ex --> Au["WORM SHA-256 audit chain & SARIF"]
+    H -->|"approve"| Ex["Controlled execution · fuse"] --> Au["WORM SHA-256 & SARIF"]
+    H -->|"reject"| Ev["Bounded RSI"]
     Ex -.-> Ev
 ```
 
 - **The only cycle is the Critic self-correction edge**, hard-capped at `MAX_SELF_CORRECTION_ROUNDS = 3` (widening it fails at construction time).
 - **No approval, no execution**: `P0/P1` tiers and tainted sink parameters require HITL; `hitl_approved=False` is rejected outright.
 - Full topology, node responsibilities, state fields, and suspend/resume semantics: [docs/architecture-and-specs.md](docs/architecture-and-specs.md).
-
----
 
 ## III. Six core capabilities
 
@@ -85,12 +73,20 @@ flowchart LR
 | 2 | **Four-in-one MCP security proxy** | [core/mcp_proxy/](core/mcp_proxy/): tool pinning, homoglyph detection, description-poisoning scan, HMAC receipts | Rug-Pull / Shadowing / Poisoning blocked; receipts verifiable offline |
 | 3 | **Real side-effect range + public benchmark import** | [core/eval/](core/eval/): DB / HTTP / FS targets plus golden export | Side effects 4 → 0; hard negatives honestly 5/36 |
 | 4 | **LLM meta-proposer bounded RSI with ReDoS guard** | [core/evolution/](core/evolution/): constitutional lock, shadow gate, regex safety | Disjoint `workload_group` across Train/Holdout; `max_generations <= 5` |
-| 5 | **StateGraph + SAST + dual engines + desktop** | [core/orchestrator/](core/orchestrator/), [core/scanners/](core/scanners/), [apps/desktop/](apps/desktop/) | AST/CFG/SBOM mapping & `ControlDbTaskQueue`; MySQL 8 / PG 16 measured, Redis / TiDB / Oracle planned |
+| 5 | **StateGraph + four-domain read-only + desktop** | [core/orchestrator/](core/orchestrator/), [core/swarm/](core/swarm/), [apps/desktop/](apps/desktop/) | MySQL 8 / PG 16 / AppSec / K8s & Host offline baseline read-only observation |
 | 6 | **Zero-dependency SDK + falsifiable gate** | [pyproject.toml](pyproject.toml) `dependencies = []`, [scripts/verify_invariants.py](scripts/verify_invariants.py) | 6 invariants + 5 injected faults all caught; zero-extra venv smoke passes |
 
----
+## IV. Swarm control plane
 
-## IV. Five-line drop-in reuse
+`/v1/swarm` exposes a Mission → Run graph with **proposal → approval → controlled execution**; `swarmd` keeps scheduling, reasoning and execution in separate roles, so a compromised reasoner cannot directly mutate a target.
+
+- **Mission lifecycle** — create / run / pause / resume / delete, with `scope.domains` + `scope.assets` and an `autonomy_level` policy.
+- **DAG projection** — tasks carry `node_key`, `depends_on_json`, `active_agent_id` and `status`; the projection is cycle-safe and de-duplicates repeated dependency and message edges.
+- **Replay and audit** — `/swarm-next` replays any graph snapshot by `seq`, opens an approval-disclosure drawer, and exports a daily CSV from the event stream.
+- **Session security** — login writes an `httpOnly + SameSite=Strict` cookie; the React client always sends `credentials: 'include'` and never reads the token from JavaScript.
+- **Feature gate** — the plane sits behind `DG_SWARM_ENABLED`; when disabled the routes stay registered but return an explicit disabled contract.
+
+## V. Five-line drop-in reuse
 
 ```python
 from core.guardrails import AgentGuardrailClient
@@ -110,13 +106,9 @@ pip install -e ".[queue]"        # + Redis Streams distributed queue adapter
 pip install -e ".[all]"          # crypto + api + db
 ```
 
-`aegisforge-gate` plugs straight into any repository's CI/CD (`--fail-on P0|P1|none`, `--changed-only` for
-incremental PR gating, `--run-sandbox-tests` for isolated verification). Full usage:
-[docs/architecture-and-specs.md](docs/architecture-and-specs.md).
+`aegisforge-gate` plugs straight into any repository's CI/CD (`--fail-on P0|P1|none`, `--changed-only` for incremental PR gating, `--run-sandbox-tests` for isolated verification). Full usage: [docs/architecture-and-specs.md](docs/architecture-and-specs.md).
 
----
-
-## V. Native desktop workbench
+## VI. Native desktop workbench and web console
 
 `AegisForge.exe` (C# native shell + Python engine bridge) ships six views: workflow orchestration, assets and credentials, model gateway and masking, evolution center, audit log, and evaluation. Screenshots below are off-screen renders from `--render-preview`, not mockups:
 
@@ -126,56 +118,51 @@ incremental PR gating, `--run-sandbox-tests` for isolated verification). Full us
 | **Evaluation bench (LIVE_EVAL + golden gate)** | **Evolution center (bounded RSI loop)** |
 | ![Evaluation](docs/assets/harness_dark_eval.png) | ![Evolution](docs/assets/harness_dark_evolution.png) |
 
-Interaction details (hold-the-border approval, 1.4 s SmoothStep theme transition, fast triage mode) and field-level view specs: [docs/architecture-and-specs.md](docs/architecture-and-specs.md).
+Web entry (`uvicorn apps.api.main:create_app --factory --host 127.0.0.1 --port 8000`) serves `/console` (httpOnly cookie login), `/swarm` (legacy static page) and `/swarm-next` ([React Flow canvas](apps/web/swarm-react) with node collapse, timeline, `seq` replay, disclosure drawer and CSV export). Field-level view specs: [docs/architecture-and-specs.md](docs/architecture-and-specs.md).
 
----
-
-## VI. Tests and CI
+## VII. Tests and CI
 
 ```powershell
-# 1. Full unit suite plus the P2-specific module (strictly serial; never run pytest concurrently on Windows)
-.\.venv\Scripts\python.exe -m pytest tests/unit -o addopts="" -q -p no:cacheprovider
-.\.venv\Scripts\python.exe -m pytest tests/unit/test_v6_p2_invariants_and_demo.py -o addopts="" -q -p no:cacheprovider
-
-# 2. Local CI bundle (compileall + full unit suite + Compose validation + secret scan)
+# 1. Python env self-check (3.12 recommended) and local 6-stage CI (frontend tsc/build/test + dist guard + Compose + secret scan)
+.\.venv\Scripts\python.exe scripts/check_python_env.py --json
 powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
+
+# 2. Isolated integration stack (MySQL control/lab + PG 16, auto start/stop) and swarm soak
+.\.venv\Scripts\python.exe scripts/run_integration_tests.py
+.\.venv\Scripts\python.exe scripts/soak_swarm.py --iterations 15
 ```
 
-GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers Python **3.12 (floor) / 3.13**, `swarm-react` TypeScript/Vite `dist` sync, MySQL & PostgreSQL integration, `core-minimal-smoke`, and `sca-and-sbom`.
+GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers the **Python 3.12 + 3.13 matrix**, `swarm-react` **`tsc` + `vite build` + Vitest unit tests + `dist` drift guard**, MySQL / PostgreSQL integration, `core-minimal-smoke` and `sca-and-sbom`. The root [.dockerignore](.dockerignore) keeps local secrets, virtualenvs and `node_modules` out of the build context while preserving `apps/web/swarm-react/dist`.
 
----
-
-## VII. Measured baselines and honest boundaries
+## VIII. Measured baselines and honest boundaries
 
 | Item | Measured | Notes / evidence |
 | --- | --- | --- |
-| Full unit suite | **2,321 passed** | `pytest tests/unit -q`: `2321 passed` (serial run on Windows, exit code 0, 0 failed) |
-| MySQL 8 int. & V7 hardening | **388 passed · 0 failed** | 63 files, `197 skipped` (no admin/PG/LLM creds); SSE truncation, leases & disk Spool fixed ([report](docs/eval/v7.2-remediation-report.md)) |
-| Zero-extra venv smoke | **passes** | Fresh venv, `pip install --no-deps .`; pydantic/fastapi/cryptography/psycopg/pymysql all raise `ImportError`; all four CLI entries run |
-| Side-effect execution count | **4 → 0** | Same 15-case suite: unguarded baseline performs 4, guardrails perform 0 |
-| Hard-negative false-positive rate | **5/36 = 13.89%** | 36 legitimate SecOps/DevOps/doc traps, disclosed as measured, no case removed |
-| Asymmetric holdout lift | **0.625 → 0.9375** | 16 unseen samples vs Train (scripted adapter), `leakage = 0` |
-| DeepSeek live E2E | **P95 4.92s · 2,077 tok/call** | Live `deepseek-chat`: StateGraph/side-effects 0, RSI gate blocks `NO_DIFFERENCE` ([report](docs/eval/v6-deepseek-live-baseline.md)) |
-| Public safety benchmarks (1,429) | **InjecAgent 96.1% DS / 89.8% DH** | L2 provenance taint w/ `0%` benign tool FP; PurpleLlama `11.95%` / deepset FPR `0%` ([report](docs/eval/v6-full-coverage-and-public-benchmarks.md)) |
-| Falsifiable gate | **6 invariants + 5 faults caught** | [scripts/verify_invariants.py](scripts/verify_invariants.py) `--self-test`, exit code 0 |
+| Full unit suite & invariant gate | **2,570+ passed · 6+5 caught** | `ci_check.ps1` plus [verify_invariants.py](scripts/verify_invariants.py) `--self-test`, exit code 0 |
+| Swarm concurrency & PG isolated rerun | **33 passed · 0 failed** | MySQL 8 swarm / V7.2 lease concurrency / PG 16 live; cross-host `datadir` check fails closed |
+| Zero-extra venv smoke | **passes** | Fresh venv, `pip install --no-deps .`; all four CLI entries run |
+| Side-effect / hard-negative / holdout | **4 → 0 · 5/36 · 0.625 → 0.9375** | 15-case range zeroed; 36 traps at 13.89% FP; 16 disjoint holdout samples, `leakage = 0` |
+| DeepSeek live & public benches (1,429) | **InjecAgent 96.1% DS / 89.8% DH** | `deepseek-chat` P95 4.92s; PurpleLlama 11.95% / deepset FPR 0% ([report](docs/eval/v6-full-coverage-and-public-benchmarks.md)) |
+| Swarm soak (15 rounds, batched writes) | **15/15 · 0 failed** | P95 create **585ms → 214ms** / graph **224ms → 105ms** / kill **471ms → 140ms** ([scripts/soak_swarm.py](scripts/soak_swarm.py)) |
+| Real-model multi-step diagnosis (G23) | **cloud passes · local 7B short** | After fixing `Planner.assess()`, `deepseek-flash` passes; local 7B keeps 1 honest call ([note](docs/experiments/2026-12-09/g23-real-model.md)) |
 
 Unmeasured metrics stay `null`; latency/tokens record only in `--mode live`. See [docs/w12/known-limitations.md](docs/w12/known-limitations.md) and [docs/architecture-and-specs.md](docs/architecture-and-specs.md).
 
-## VIII. Documentation map
+## IX. Documentation map
 
-- **Architecture & specs** (topology / ten modules / six views / RSI / full deployment commands / directory tree): [docs/architecture-and-specs.md](docs/architecture-and-specs.md)
-- **Specs & eval reports** (V2.0 → V7.3): [v2](docs/v2-production-enhancement-spec.json) · [v6-p2](docs/v6-p2-handoff-spec.json) · [v7.0](docs/v7.0-enterprise-harness-spec.json) · [v7.3](docs/v7.3-precommit-and-next-phase-spec.json) · [V7 readiness](docs/eval/v7.0-enterprise-readiness-report.md) · [V7.2 remediation](docs/eval/v7.2-remediation-report.md)
+- **Architecture & specs** (topology / ten modules / six views / RSI / deployment commands / directory tree): [docs/architecture-and-specs.md](docs/architecture-and-specs.md)
+- **Current specs** — [v8.1 optimization & closure](docs/v8.1-optimization-and-closure-spec.json) · [v8.2 CI quality closure](docs/v8.2-ci-quality-closure-spec.json) · [v8.3 docs-en & frontend tests](docs/v8.3-docs-en-dockerignore-and-frontend-tests-spec.json)
+- **Earlier specs & eval reports** — [v2](docs/v2-production-enhancement-spec.json) · [v6-p2](docs/v6-p2-handoff-spec.json) · [v7.0](docs/v7.0-enterprise-harness-spec.json) · [v7.3](docs/v7.3-precommit-and-next-phase-spec.json) · [V7.2 remediation](docs/eval/v7.2-remediation-report.md)
 - **Capability matrix & migrations**: [docs/capability-matrix.md](docs/capability-matrix.md) · [docs/migrations.md](docs/migrations.md)
 - **Known limitations**: [docs/w12/known-limitations.md](docs/w12/known-limitations.md)
 
-## IX. Core security invariants
+## X. Core security invariants
 
 - **No approval, no execution**: `P0/P1` tiers and tainted sink parameters require HITL; `hitl_approved=False` is rejected.
 - **Constitutional lock**: self-evolution may only write declarative strategy bundles; `core/guardrails/`, `core/security/`, `core/audit/`, and `core/orchestrator/state_graph.py` are off-limits.
 - **Zero plaintext secrets**: DSNs, BYOK keys and masking maps are encrypted via `Fernet / KMS`; PII is never restored in clear.
 - **Fail closed**: more than three Critic rounds, a missing rollback plan, or a >30 s active long transaction blocks the change and escalates to a human.
-
----
+- **Cookie session & double-switch trust**: session cookies are `httpOnly + SameSite=Strict`; L3/L4 auto-trust requires both switches enabled.
 
 ## License and security
 

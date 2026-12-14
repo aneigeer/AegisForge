@@ -1,0 +1,207 @@
+{
+  "task_id": "feat_v83_readme_en_dockerignore_and_frontend_tests",
+  "version": "1.0",
+  "priority": "P1",
+  "goal": "将英文 README.en.md 同步至 V8.2（严守 185 行上限与全链接有效）、补齐仓库根目录 .dockerignore 防止 .env 与 node_modules 混入镜像构建上下文，并为 apps/web/swarm-react 核心逻辑（graph.ts / api.ts）补齐 Vitest 单元测试并接入 CI 与本地校验脚本。",
+  "scope": {
+    "create_files": [
+      ".dockerignore",
+      "apps/web/swarm-react/src/graph.test.ts",
+      "apps/web/swarm-react/src/api.test.ts"
+    ],
+    "modify_files": [
+      "README.en.md",
+      "apps/web/swarm-react/package.json",
+      "apps/web/swarm-react/package-lock.json",
+      ".github/workflows/ci.yml",
+      "scripts/ci_check.ps1",
+      "tests/unit/test_ci_workflow_contract.py"
+    ],
+    "read_only_refs": [
+      "README.md",
+      "apps/web/swarm-react/src/graph.ts",
+      "apps/web/swarm-react/src/api.ts",
+      "apps/web/swarm-react/tsconfig.json",
+      "apps/web/swarm-react/vite.config.ts",
+      "tests/unit/test_v6_p2_invariants_and_demo.py",
+      "deploy/Dockerfile.api",
+      "deploy/Dockerfile.worker",
+      "pyproject.toml"
+    ],
+    "forbidden_paths": [
+      "docs/w12/",
+      "core/",
+      "database/",
+      "deploy/",
+      "pyproject.toml",
+      ".env",
+      ".env.example",
+      "apps/web/swarm-react/src/App.tsx",
+      "apps/web/swarm-react/src/graph.ts",
+      "apps/web/swarm-react/src/api.ts",
+      "apps/web/swarm-react/dist/"
+    ]
+  },
+  "interface_contract": {
+    "exposed_apis": [
+      {
+        "name": "apps/web/swarm-react npm test",
+        "signature": "npm test -> vitest run (exit_code: 0 on pass, non-zero on failure)",
+        "idempotent": true,
+        "description": "离线运行 apps/web/swarm-react 全部前端单元测试（graph.test.ts 与 api.test.ts），不依赖真实后端服务或网络连接，且不改动 apps/web/swarm-react/dist/。"
+      },
+      {
+        "name": "apps/web/swarm-react/src/graph.ts (tested contract)",
+        "signature": "parseStringList(raw: unknown): string[]; buildAgentLookup(tasks: Row[], agents: Row[]): Map<string, string>; buildFlowGraph(graph: Row | null, collapsed: Set<string>, selectedNodeKey?: string | null): { nodes: Node[]; edges: Edge[] }",
+        "idempotent": true,
+        "description": "纯函数拓扑解析与布局契约：容错解析字符串数组/JSON 串、按 active_agent_id/current_task_id/唯一 role 建立代理节点映射、安全处理空图与环路依赖且对重复边去重。"
+      },
+      {
+        "name": "apps/web/swarm-react/src/api.ts (tested contract)",
+        "signature": "fetchJson<T>(url: string, init?: RequestInit): Promise<T>; fetchOptional<T>(url: string, fallback: T): Promise<{ data: T; error: string | null }>; getRuns(): Promise<Row[]>; getGraph(runId: string, seq?: number | null): Promise<Row>",
+        "idempotent": true,
+        "description": "统一携带 httpOnly Cookie（credentials: 'include'）；非 2xx 响应抛带状态码与截断响应体的 Error；fetchOptional 失败时返回 fallback 与 error 字符串；getRuns 兼容数组与 items/runs 包装体；getGraph 正确 URL 编码 runId 与可选 seq 查询参数。"
+      }
+    ],
+    "data_structures": [
+      {
+        "name": "RootDockerignore (.dockerignore)",
+        "fields": [
+          "secrets_and_env: pattern - 必须排除 .env 与 .env.*，同时保留 !.env.example（或排除所有本机密钥文件）",
+          "vcs_and_venvs: pattern - 必须排除 .git、.venv、__pycache__、.pytest_cache、runs、项目规划",
+          "frontend_deps: pattern - 必须排除 apps/web/swarm-react/node_modules，同时不得排除 apps/web/swarm-react/dist"
+        ],
+        "serialization": "Plain text UTF-8 (.dockerignore glob syntax)"
+      },
+      {
+        "name": "EnglishReadmeContract (README.en.md)",
+        "fields": [
+          "line_count: int - 严格 <= 185 行（受 test_v6_p2_invariants_and_demo.py 校验）",
+          "version_and_links: markdown - 同步 V8.2 徽章、Swarm 控制面（/v1/swarm、/swarm-next、swarmd）、K8s/Host 离线只读观测、httpOnly Cookie、2,570+ 单测基线、v8.1/v8.2/v8.3 规范链接及 [中文](README.md) 互切链接"
+        ],
+        "serialization": "GitHub Flavored Markdown (UTF-8)"
+      }
+    ],
+    "error_codes": [
+      {
+        "code": "EXIT_CODE_NONZERO_VITEST_FAILED",
+        "trigger_condition": "apps/web/swarm-react 执行 npm test 任一前端单测失败时返回非零退出码，阻断 CI frontend-build-check 与本地 scripts/ci_check.ps1。"
+      },
+      {
+        "code": "EXIT_CODE_1_README_CONTRACT_VIOLATION",
+        "trigger_condition": "README.en.md 超过 185 行、包含本机盘符路径、缺少 [中文](README.md) 或存在失效相对链接时，test_v6_p2_invariants_and_demo.py 断言失败。"
+      }
+    ]
+  },
+  "state_and_flow": [
+    "步骤 1：在仓库根目录创建 .dockerignore，明确排除 .git、.venv、.env、.env.*（保留 !.env.example）、__pycache__、.pytest_cache、runs、项目规划、.screenshots、apps/web/swarm-react/node_modules 与 *.pyc，并确保不排除 apps/web/swarm-react/dist（供 API 镜像挂载 /swarm-next）。",
+    "步骤 2：将 README.en.md 同步更新至 V8.2，对齐中文 README.md 的最新能力（Swarm 控制面 /v1/swarm 与 React Flow /swarm-next、swarmd、K8s/Host 只读观测、httpOnly Cookie 会话、3.12+3.13 CI 矩阵与前端构建/单测门禁、实测基线与 docs/v8.1 与 v8.2 链接），同时严格控制在 185 行以内且无本地盘符路径。",
+    "步骤 3：在 apps/web/swarm-react 中以 devDependencies 安装与 Vite 5 兼容的 vitest（^2.1.8），更新 package.json（新增 test: 'vitest run'）与 package-lock.json，不改动 src/App.tsx、src/graph.ts、src/api.ts 与 dist/。",
+    "步骤 4：新增 apps/web/swarm-react/src/graph.test.ts 与 apps/web/swarm-react/src/api.test.ts，使用纯输入与 vi.stubGlobal('fetch', ...) 离线覆盖拓扑构建、边界容错、Cookie 凭据传递与接口包装解析。",
+    "步骤 5：在 .github/workflows/ci.yml 的 frontend-build-check 与 scripts/ci_check.ps1 的 4/6 阶段接入 npm test，并在 tests/unit/test_ci_workflow_contract.py 增加对 frontend-build-check 包含 npm test 及根目录 .dockerignore 关键排除项的契约断言。"
+  ],
+  "constraints": {
+    "concurrency_and_sync": [
+      "前端单测 api.test.ts 必须在 afterEach 中调用 vi.unstubAllGlobals() / vi.restoreAllMocks()，防止全局 fetch mock 跨用例污染。",
+      "本地 pytest 须保持串行执行（-o addopts=\"\" -q -p no:cacheprovider），避免 Windows 缓存争用。"
+    ],
+    "performance_and_memory": [
+      "apps/web/swarm-react 执行 npm test 总耗时控制在 10 秒以内，不启动浏览器或外部进程。",
+      "npm run build 产物 apps/web/swarm-react/dist 必须保持与当前已提交内容完全一致（新增 *.test.ts 不得被打进生产 bundle）。"
+    ],
+    "security_and_data": [
+      "严禁修改 docs/w12/、core/、database/、deploy/ 与 pyproject.toml。",
+      "README.en.md 与测试文件中禁止出现任何真实密钥或本机绝对路径（如盘符路径），所有测试 token/口令仅使用无害虚构占位值。",
+      ".dockerignore 必须同时拦截 .env 泄漏与 node_modules 膨胀，且不得误拦截 apps/web/swarm-react/dist。"
+    ],
+    "coding_style": [
+      "TypeScript 测试代码必须通过现有 apps/web/swarm-react/tsconfig.json 的 strict: true 类型检查（npx tsc --noEmit 零报错）。",
+      "scripts/ci_check.ps1 必须严格保持 Windows PowerShell 5.1 语法兼容（禁止使用 && 或 pwsh 专属语法）。",
+      "新增 Python 测试保持中文注释风格且仅使用标准库与现有 [dev] 依赖。"
+    ]
+  },
+  "subtasks": [
+    {
+      "step": 1,
+      "title": "新增 .dockerignore 并同步英文 README.en.md 至 V8.2",
+      "target_files": [
+        ".dockerignore",
+        "README.en.md"
+      ],
+      "done_criteria": ".dockerignore 排除 .env、.venv、.git 与 apps/web/swarm-react/node_modules；README.en.md <= 185 行且通过 test_v6_p2_invariants_and_demo.py。"
+    },
+    {
+      "step": 2,
+      "title": "为 apps/web/swarm-react 接入 Vitest 并编写 graph/api 单元测试",
+      "target_files": [
+        "apps/web/swarm-react/package.json",
+        "apps/web/swarm-react/package-lock.json",
+        "apps/web/swarm-react/src/graph.test.ts",
+        "apps/web/swarm-react/src/api.test.ts"
+      ],
+      "done_criteria": "apps/web/swarm-react 下 npx tsc --noEmit、npm test、npm run build 全部退出码 0，且 git status --porcelain -- apps/web/swarm-react/dist 为空。"
+    },
+    {
+      "step": 3,
+      "title": "接入 CI / 本地校验脚本并补充 Python 契约测试",
+      "target_files": [
+        ".github/workflows/ci.yml",
+        "scripts/ci_check.ps1",
+        "tests/unit/test_ci_workflow_contract.py"
+      ],
+      "done_criteria": "ci.yml frontend-build-check 与 scripts/ci_check.ps1 均包含 npm test；test_ci_workflow_contract.py 与 verify_invariants.py 全部通过。"
+    }
+  ],
+  "verification": {
+    "build_commands": [
+      ".venv/Scripts/python.exe -m compileall -q apps core database scripts tests",
+      "powershell -NoProfile -Command \"Push-Location apps/web/swarm-react; npx tsc --noEmit; if ($LASTEXITCODE -ne 0) { Pop-Location; exit $LASTEXITCODE }; npm run build; $rc = $LASTEXITCODE; Pop-Location; exit $rc\"",
+      "powershell -NoProfile -Command \"$errs = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile('scripts/ci_check.ps1', [ref]$null, [ref]$errs); if ($errs) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }\""
+    ],
+    "test_commands": [
+      "powershell -NoProfile -Command \"Push-Location apps/web/swarm-react; npm test; $rc = $LASTEXITCODE; Pop-Location; exit $rc\"",
+      ".venv/Scripts/python.exe -m pytest tests/unit/test_ci_workflow_contract.py tests/unit/test_v6_p2_invariants_and_demo.py tests/unit/test_dependency_contract.py tests/unit/test_w12_doc_inventory.py -o addopts=\"\" -q -p no:cacheprovider",
+      ".venv/Scripts/python.exe scripts/verify_invariants.py --self-test --json"
+    ],
+    "required_test_cases": [
+      {
+        "name": "graph.test.ts::parseStringList handles arrays, JSON strings, and invalid inputs",
+        "scenario": "依次传入字符串数组（含空白项）、合法 JSON 数组字符串、非法 JSON 字符串与 null/number",
+        "expected": "去除空白并返回字符串列表，非法输入安全回落为 [] 不抛异常"
+      },
+      {
+        "name": "graph.test.ts::buildAgentLookup resolves active_agent_id, current_task_id, and unique role",
+        "scenario": "构造含 active_agent_id、current_task_id、唯一 role 与重复 role 的 tasks 和 agents 数组",
+        "expected": "优先按 active_agent_id/current_task_id 映射，唯一 role 与 ORCHESTRATOR 正确落位，重复 role 不误映射"
+      },
+      {
+        "name": "graph.test.ts::buildFlowGraph handles empty input, DAG dependencies, cycle safety, and edge dedup",
+        "scenario": "分别传入 null/空图、带 depends_on_json 与 RUNNING 状态的 DAG、互为依赖环路以及重复消息边",
+        "expected": "空图返回空 nodes/edges；合法 DAG 正确生成节点坐标与去重边（RUNNING 边 animated=true）；环路不死循环且正常返回节点"
+      },
+      {
+        "name": "api.test.ts::fetchJson and fetchOptional enforce cookie credentials and error handling",
+        "scenario": "mock globalThis.fetch 分别返回 200 JSON 与 500 长错误文本，以及网络抛错",
+        "expected": "请求 options 必含 credentials='include'；500 时抛含状态码且响应体截断 <=200 字符的 Error；fetchOptional 异常时返回 fallback 与非空 error"
+      },
+      {
+        "name": "api.test.ts::getRuns normalizes payload shapes and getGraph encodes runId and optional seq",
+        "scenario": "mock getRuns 返回裸数组、{items:[...]}、{runs:[...]}；调用 getGraph('run/a b') 与 getGraph('run_1', 7)",
+        "expected": "getRuns 均返回数组；getGraph 对特殊字符 URL 编码且仅在 seq 非空时附加 ?seq=7"
+      },
+      {
+        "name": "test_ci_workflow_contract.py::test_ci_frontend_runs_npm_test_and_dockerignore_protects_secrets",
+        "scenario": "解析 .github/workflows/ci.yml 的 frontend-build-check 与读取根目录 .dockerignore",
+        "expected": "frontend-build-check 在 apps/web/swarm-react 下包含 npm test；.dockerignore 存在且排除 .env、.venv、.git 与 apps/web/swarm-react/node_modules 且未排除 apps/web/swarm-react/dist"
+      }
+    ],
+    "max_self_fix_retries": 5
+  },
+  "review_checklist": [
+    "确认 git diff --name-only docs/w12 core database deploy pyproject.toml apps/web/swarm-react/dist 全部为空，且 verify_invariants.py --self-test --json 保持 6/6 + 5/5 全绿。",
+    "确认 README.en.md 行数 <= 185、不含本机盘符路径、保留 [中文](README.md) 且全部相对链接通过 test_v6_p2_invariants_and_demo.py。",
+    "确认 apps/web/swarm-react 下 npx tsc --noEmit、npm test、npm run build 全通过，且 *.test.ts 未引起 dist 产物变化。",
+    "确认 .dockerignore 正确拦截 .env / .venv / .git / apps/web/swarm-react/node_modules 且不误排除 apps/web/swarm-react/dist。",
+    "确认 scripts/ci_check.ps1 通过 PowerShell 5.1 语法解析，且全库 Secret scan 保持 0 命中。"
+  ]
+}

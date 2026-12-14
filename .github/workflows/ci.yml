@@ -182,6 +182,10 @@ jobs:
         working-directory: apps/web/swarm-react
         run: npx tsc --noEmit
 
+      - name: Vitest unit tests
+        working-directory: apps/web/swarm-react
+        run: npm test
+
       - name: Vite production build
         working-directory: apps/web/swarm-react
         run: npm run build

@@ -1,4 +1,4 @@
-﻿# W01 本地 CI 检查：编译、单元测试、swarm-react 前端类型/构建校验、Compose 静态校验、密钥扫描。
+﻿# W01 本地 CI 检查：编译、单元测试、swarm-react 前端类型检查/单测/构建校验、Compose 静态校验、密钥扫描。
 # 用法： powershell -ExecutionPolicy Bypass -File scripts/ci_check.ps1
 # Docker 不可用时 Compose 校验标记 SKIPPED；npm 或 node_modules 缺失时前端校验标记 SKIPPED，
 # 均不影响其他检查，也不误报失败。
@@ -24,7 +24,7 @@ Push-Location $Root
 if ($LASTEXITCODE -ne 0) { $Failures += 'pytest tests/unit' }
 Pop-Location
 
-Write-Host '== 4/6 swarm-react 前端类型检查/构建 =='
+Write-Host '== 4/6 swarm-react 前端类型检查/单测/构建 =='
 $Npm = Get-Command npm -ErrorAction SilentlyContinue
 $FrontendDir = Join-Path $Root 'apps\web\swarm-react'
 if ($null -eq $Npm) {
@@ -38,6 +38,8 @@ if ($null -eq $Npm) {
     Push-Location $FrontendDir
     & npx tsc --noEmit
     if ($LASTEXITCODE -ne 0) { $Failures += 'swarm-react tsc --noEmit' }
+    & npm test
+    if ($LASTEXITCODE -ne 0) { $Failures += 'swarm-react npm test' }
     & npm run build
     if ($LASTEXITCODE -ne 0) { $Failures += 'swarm-react npm run build' }
     Pop-Location

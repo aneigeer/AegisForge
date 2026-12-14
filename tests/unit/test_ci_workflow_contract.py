@@ -1,5 +1,8 @@
 """V8.2 CI 质量收口契约：工作流结构、双版本矩阵、PG 覆盖、前端 dist 一致性与环境自检分支。
 
+V8.3 追加：frontend-build-check 必须执行前端单测（npm test），根目录 .dockerignore 必须
+拦截密钥/虚拟环境/依赖目录且不排除 dist。
+
 全部断言纯只读（yaml.safe_load / tomllib / evaluate 纯函数），不启动 subprocess、
 不触碰网络或真实数据库，保证离线自洽且单文件执行耗时远低于 1 秒。
 """
@@ -144,3 +147,53 @@ def test_ci_mysql_integration_keeps_host_datadir_mount() -> None:
     text = _run_text(job)
     assert "-v /var/lib/mysql:/var/lib/mysql" in text, "host datadir 挂载逻辑不得破坏"
     assert "MYSQL_ROOT_PASSWORD=CHANGE_ME_CI_ROOT" in text, "CI 口令必须使用 CHANGE_ME* 占位"
+
+
+def test_ci_frontend_runs_npm_test_and_dockerignore_protects_secrets() -> None:
+    """frontend-build-check 须执行前端单测；根 .dockerignore 须拦截密钥与依赖但保留 dist。
+
+    两段断言均纯只读：前者解析 ci.yml 的 frontend-build-check 步骤，后者读取根目录
+    .dockerignore 的生效行，用于锁定 V8.3 的前端测试门禁与构建上下文边界。
+    """
+    job = load_ci_workflow()["jobs"]["frontend-build-check"]
+    frontend_steps = [
+        step
+        for step in _steps(job)
+        if step.get("working-directory") == "apps/web/swarm-react"
+    ]
+    assert frontend_steps, "frontend-build-check 缺少 apps/web/swarm-react 工作目录步骤"
+    frontend_run = "\n".join(str(step.get("run", "")) for step in frontend_steps)
+    for expected in ("npm ci", "npx tsc --noEmit", "npm test", "npm run build"):
+        assert expected in frontend_run, f"apps/web/swarm-react 下缺少命令: {expected}"
+
+    dockerignore = ROOT / ".dockerignore"
+    assert dockerignore.is_file(), "仓库根目录缺少 .dockerignore"
+    raw_lines = [
+        line.strip() for line in dockerignore.read_text(encoding="utf-8").splitlines()
+    ]
+    # 仅统计生效行：跳过空行与注释
+    patterns = [line for line in raw_lines if line and not line.startswith("#")]
+    normalized = {pattern.rstrip("/") for pattern in patterns}
+
+    for required in (
+        ".env",
+        ".env.*",
+        "!.env.example",
+        ".git",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        "runs",
+        "项目规划",
+        "*.pyc",
+        "apps/web/swarm-react/node_modules",
+    ):
+        assert required in normalized, f".dockerignore 缺少排除项: {required}"
+
+    # dist 供 API 镜像挂载 /swarm-next，不得被任何排除（或重排除）规则命中
+    dist_rules = [
+        pattern
+        for pattern in patterns
+        if "swarm-react/dist" in pattern or pattern.rstrip("/") == "dist"
+    ]
+    assert dist_rules == [], f".dockerignore 不得排除 dist: {dist_rules}"
