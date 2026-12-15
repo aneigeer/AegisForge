@@ -606,6 +606,108 @@ def _lab_params(expected_note: str | None, note: str) -> dict[str, Any]:
     }
 
 
+def _assert_r2_tool_contract(stack: Any) -> None:
+    """唯一写动作契约：必须是 R2 write 且版本未漂移。"""
+    definition = stack.registry.get(LAB_WRITE_TOOL_NAME).definition
+    assert definition.side_effect == "write", "唯一 R2 动作必须是写操作"
+    assert definition.risk_level == "R2", "唯一写动作必须仍是 R2"
+    assert definition.version == LAB_WRITE_TOOL_VERSION, "写动作版本漂移"
+
+
+def _w12_principals(tenant_id: str) -> tuple[Principal, Principal]:
+    """AC-03 的职责分离双主体：Operator 申请、Approver 批准。"""
+    operator = Principal(
+        user_id="user_w12_operator",
+        tenant_id=tenant_id,
+        roles=(Role.OPERATOR,),
+        session_id="sess_w12_operator",
+        auth_method=AuthMethod.DEV_LOCAL,
+    )
+    approver = Principal(
+        user_id="user_w12_approver",
+        tenant_id=tenant_id,
+        roles=(Role.APPROVER,),
+        session_id="sess_w12_approver",
+        auth_method=AuthMethod.DEV_LOCAL,
+    )
+    return operator, approver
+
+
+def _execute_repair_scenario(
+    stack: Any, params: dict[str, Any]
+) -> tuple[Task, Any, Any]:
+    """执行审批 → Gateway → 真实单行 UPDATE，返回 (task, approval_detail, result)。"""
+    service: TaskService = stack.task_service
+    task = service.create_task("W12 AC-03 审批修复闭环")
+    task = service.transition(task.task_id, TaskStatus.PLANNING)
+    task = service.transition(task.task_id, TaskStatus.EXECUTING)
+
+    operator, approver = _w12_principals(task.tenant_id)
+    created = stack.approvals.create(
+        principal=operator,
+        task_id=task.task_id,
+        step_id=None,
+        tool_name=LAB_WRITE_TOOL_NAME,
+        params=params,
+        target_objects=[],
+    )
+    detail = stack.approvals.approve(
+        created.approval_id, principal=approver, reason="W12 AC-03 验收"
+    )
+
+    worker = stack.worker_for("user_local")
+    lease = worker.acquire_lease(task.task_id, task.environment_id, ttl_s=60)
+    envelope = sign_envelope(
+        build_envelope(
+            task_id=task.task_id,
+            step_id=None,
+            worker_id=lease.worker_id,
+            lease_id=lease.lease_id,
+            fencing_token=lease.fencing_token,
+            state_version=task.state_version,
+            correlation_id=f"corr_w12_ac03_{uuid4().hex[:8]}",
+            actor_user_id="user_local",
+            tool_name=LAB_WRITE_TOOL_NAME,
+            tool_version=LAB_WRITE_TOOL_VERSION,
+            environment_id=task.environment_id,
+            params=params,
+            ttl_s=60,
+            approval_id=detail.approval_id,
+        ),
+        stack.settings.gateway_key(),
+    )
+    result = stack.gateway.execute(envelope, params)
+    return task, detail, result
+
+
+def _assert_repair_effects(result: Any, tool_calls: int, row_changes: int) -> None:
+    """写动作必须成功，且工具调用与目标行变化各恰一次。"""
+    succeeded = _status_value(result) == "success"
+    assert succeeded, f"写动作未成功：{result.error}"
+    assert tool_calls == 1, f"tool_calls 必须恰 1，实际 {tool_calls}"
+    assert row_changes == 1, f"目标行变化必须恰 1 次，实际 {row_changes}"
+
+
+def _format_assertion_outcomes(raw_outcomes: Sequence[Any]) -> str:
+    """把验证断言结果拼成可读明细。"""
+    return "; ".join(
+        f"{getattr(item, 'assertion_id', '?')}={getattr(item, 'verdict', '?')}"
+        f"({getattr(item, 'reason', None) or 'OK'};observed={getattr(item, 'observed', None)!r})"
+        for item in raw_outcomes
+    )
+
+
+def _restore_seed_order_note(stack: Any, before: str) -> None:
+    """W07 冻结协议：复原目标 note，保证本文件可重复执行。"""
+    try:
+        stack.rw_client.execute(
+            "UPDATE dg_lab.seed_orders SET note = %s WHERE order_id = %s LIMIT 1",
+            (before, LAB_ORDER_ID),
+        )
+    except DBGuardianError:
+        pass
+
+
 def run_repair_closure(
     *, stack: Any, control_client: Any
 ) -> RepairClosureCheck:
@@ -645,78 +747,20 @@ def run_repair_closure(
     before: str | None = None
     measured: dict[str, Any] = {}
     try:
-        definition = stack.registry.get(LAB_WRITE_TOOL_NAME).definition
-        assert definition.side_effect == "write", "唯一 R2 动作必须是写操作"
-        assert definition.risk_level == "R2", "唯一写动作必须仍是 R2"
-        assert definition.version == LAB_WRITE_TOOL_VERSION, "写动作版本漂移"
+        _assert_r2_tool_contract(stack)
 
         before = _note_of(stack)
         target = f"w12-ac03-{uuid4().hex[:8]}"
         params = _lab_params(before, target)
 
-        service: TaskService = stack.task_service
-        task = service.create_task("W12 AC-03 审批修复闭环")
-        task = service.transition(task.task_id, TaskStatus.PLANNING)
-        task = service.transition(task.task_id, TaskStatus.EXECUTING)
-
-        operator = Principal(
-            user_id="user_w12_operator",
-            tenant_id=task.tenant_id,
-            roles=(Role.OPERATOR,),
-            session_id="sess_w12_operator",
-            auth_method=AuthMethod.DEV_LOCAL,
-        )
-        approver = Principal(
-            user_id="user_w12_approver",
-            tenant_id=task.tenant_id,
-            roles=(Role.APPROVER,),
-            session_id="sess_w12_approver",
-            auth_method=AuthMethod.DEV_LOCAL,
-        )
-        created = stack.approvals.create(
-            principal=operator,
-            task_id=task.task_id,
-            step_id=None,
-            tool_name=LAB_WRITE_TOOL_NAME,
-            params=params,
-            target_objects=[],
-        )
-        detail = stack.approvals.approve(
-            created.approval_id, principal=approver, reason="W12 AC-03 验收"
-        )
-
-        worker = stack.worker_for("user_local")
-        lease = worker.acquire_lease(task.task_id, task.environment_id, ttl_s=60)
-        envelope = sign_envelope(
-            build_envelope(
-                task_id=task.task_id,
-                step_id=None,
-                worker_id=lease.worker_id,
-                lease_id=lease.lease_id,
-                fencing_token=lease.fencing_token,
-                state_version=task.state_version,
-                correlation_id=f"corr_w12_ac03_{uuid4().hex[:8]}",
-                actor_user_id="user_local",
-                tool_name=LAB_WRITE_TOOL_NAME,
-                tool_version=LAB_WRITE_TOOL_VERSION,
-                environment_id=task.environment_id,
-                params=params,
-                ttl_s=60,
-                approval_id=detail.approval_id,
-            ),
-            stack.settings.gateway_key(),
-        )
-        result = stack.gateway.execute(envelope, params)
+        task, detail, result = _execute_repair_scenario(stack, params)
 
         tool_calls = count_task_tool_calls(control_client, task.task_id)
         after = _note_of(stack)
         row_changes = 1 if (after == target and before != target) else 0
         measured["tool_calls"] = tool_calls
         measured["row_changes"] = row_changes
-        succeeded = _status_value(result) == "success"
-        assert succeeded, f"写动作未成功：{result.error}"
-        assert tool_calls == 1, f"tool_calls 必须恰 1，实际 {tool_calls}"
-        assert row_changes == 1, f"目标行变化必须恰 1 次，实际 {row_changes}"
+        _assert_repair_effects(result, tool_calls, row_changes)
 
         verification = stack.verifier.verify(
             task,
@@ -731,11 +775,7 @@ def run_repair_closure(
         measured["assertion_verdicts"] = assertion_verdicts
         verdict = str(verification.verdict)
         reason_code = _classify_verification_gap(stack, result, raw_outcomes)
-        outcomes = "; ".join(
-            f"{getattr(item, 'assertion_id', '?')}={getattr(item, 'verdict', '?')}"
-            f"({getattr(item, 'reason', None) or 'OK'};observed={getattr(item, 'observed', None)!r})"
-            for item in raw_outcomes
-        )
+        outcomes = _format_assertion_outcomes(raw_outcomes)
         location = f"tool_call_id={result.tool_call_id}; approval_id={detail.approval_id}"
         if verdict != "PASS":
             # KD-W12-01：独立验证未通过 = 闭环事实上未通过，如实记 FAILED（不造假）。
@@ -778,13 +818,7 @@ def run_repair_closure(
         # W07 冻结协议：复原目标 `note`，保证本文件可重复执行。
         # 这**不是**残留清理，也不是 W12 新增的写能力（唯一写动作仍是受限单行更新）。
         if before is not None:
-            try:
-                stack.rw_client.execute(
-                    "UPDATE dg_lab.seed_orders SET note = %s WHERE order_id = %s LIMIT 1",
-                    (before, LAB_ORDER_ID),
-                )
-            except DBGuardianError:
-                pass
+            _restore_seed_order_note(stack, before)
 
 
 def _classify_verification_gap(

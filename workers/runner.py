@@ -704,11 +704,9 @@ class WorkerRunner:
             )
 
     # ---- single candidate ----------------------------------------------
-    def _execute(
-        self, candidate: Candidate, *, preacquired_lease: Any | None = None
-    ) -> str:
+    def _load_candidate_task(self, candidate: Candidate) -> Task | None:
+        """读取候选任务并做状态/暂停取消拦截；返回 None 表示跳过。"""
         stack = self._stack
-        settings = self._settings
         try:
             task = stack.repository.get_task(
                 candidate.task_id, tenant_id=stack.tenant_id
@@ -722,7 +720,7 @@ class WorkerRunner:
                     "code": exc.code.value,
                 },
             )
-            return OUTCOME_SKIPPED
+            return None
         if task.status not in CANDIDATE_TASK_STATUSES:
             logger.info(
                 "候选任务状态已变化，跳过",
@@ -732,7 +730,7 @@ class WorkerRunner:
                     "approval_id": candidate.approval_id,
                 },
             )
-            return OUTCOME_SKIPPED
+            return None
         if task.cancel_requested or task.pause_requested:
             # PAUSE/CANCEL 只置标记不改状态，必须在这里显式拦住。
             logger.info(
@@ -744,16 +742,18 @@ class WorkerRunner:
                     "cancel_requested": task.cancel_requested,
                 },
             )
-            return OUTCOME_SKIPPED
+            return None
+        return task
 
-        # ① 先迁移到 EXECUTING（WAITING_APPROVAL → EXECUTING），
-        # ② 迁移会 +1 state_version，必须重新读取后再建信封。
-        task = self._ensure_executing(task)
-        if task is None:
-            return OUTCOME_SKIPPED
-
-        actor_user_id = candidate.requested_by or str(settings.worker_actor_user_id)
-        worker = stack.worker_for(actor_user_id)
+    def _bind_or_acquire_lease(
+        self,
+        candidate: Candidate,
+        task: Task,
+        worker: Any,
+        preacquired_lease: Any | None,
+    ) -> bool:
+        """绑定预领取租约或现场申请租约；False 表示跳过该候选。"""
+        settings = self._settings
         if preacquired_lease is not None:
             # FIX-07：队列已在 worker_leases 写入 ACTIVE 行，直接绑定它。
             # 绝不再调 acquire_lease()，否则 LeaseService 会把自己的租约判成冲突。
@@ -766,7 +766,7 @@ class WorkerRunner:
                         "reason": "PREACQUIRED_LEASE_TASK_MISMATCH",
                     },
                 )
-                return OUTCOME_SKIPPED
+                return False
             try:
                 worker.attach_lease(preacquired_lease)
             except WorkerLeaseInvalidError as exc:
@@ -779,27 +779,53 @@ class WorkerRunner:
                         "reason": "PREACQUIRED_LEASE_INVALID",
                     },
                 )
-                return OUTCOME_SKIPPED
-        else:
-            try:
-                worker.acquire_lease(
-                    task.task_id,
-                    task.environment_id,
-                    ttl_s=float(settings.worker_lease_ttl_s),
-                )
-            except WorkerConflictError as exc:
-                # 已有活动租约：跳过该候选，不延迟重试、不改换任务。
-                logger.info(
-                    "候选被其他 Worker 持有租约，跳过",
-                    extra={
-                        "task_id": task.task_id,
-                        "approval_id": candidate.approval_id,
-                        "reason": "LEASE_CONFLICT",
-                        "owner": exc.details.get("worker_id"),
-                    },
-                )
-                return OUTCOME_SKIPPED
+                return False
+            return True
 
+        try:
+            worker.acquire_lease(
+                task.task_id,
+                task.environment_id,
+                ttl_s=float(settings.worker_lease_ttl_s),
+            )
+        except WorkerConflictError as exc:
+            # 已有活动租约：跳过该候选，不延迟重试、不改换任务。
+            logger.info(
+                "候选被其他 Worker 持有租约，跳过",
+                extra={
+                    "task_id": task.task_id,
+                    "approval_id": candidate.approval_id,
+                    "reason": "LEASE_CONFLICT",
+                    "owner": exc.details.get("worker_id"),
+                },
+            )
+            return False
+        return True
+
+    def _release_lease_after_submit(
+        self, worker: Any, task_id: str, preacquired_lease: Any | None
+    ) -> None:
+        if preacquired_lease is not None:
+            # 数据库 RELEASED 只能由外层 ConcurrentWorkerPool 的
+            # queue.ack()/nack() 写；此处仅清内存引用，避免旧 token
+            # 在 ack 时被判成 StaleFencingToken。
+            detach = getattr(worker, "detach_lease", None)
+            if callable(detach):
+                detach()
+            elif hasattr(worker, "_lease"):
+                setattr(worker, "_lease", None)
+        else:
+            self._release_quietly(worker, task_id)
+
+    def _submit_candidate(
+        self,
+        candidate: Candidate,
+        task: Task,
+        worker: Any,
+        preacquired_lease: Any | None,
+    ) -> tuple[Any | None, str | None]:
+        """心跳保护下提交执行；返回 (result, 提前终止的 outcome)。"""
+        settings = self._settings
         heartbeat = self._heartbeat_factory(
             worker,
             interval_s=float(settings.worker_heartbeat_interval_s),
@@ -808,7 +834,7 @@ class WorkerRunner:
         heartbeat.start()
         try:
             if heartbeat.lost:
-                return OUTCOME_SKIPPED
+                return None, OUTCOME_SKIPPED
             result = worker.submit(
                 candidate.tool_name,
                 candidate.params,
@@ -817,8 +843,9 @@ class WorkerRunner:
                 ttl_s=float(settings.gateway_envelope_ttl_s),
                 approval_id=candidate.approval_id,
             )
+            return result, None
         except WorkerConflictError:
-            return OUTCOME_SKIPPED
+            return None, OUTCOME_SKIPPED
         except WorkerLeaseInvalidError as exc:
             logger.warning(
                 "租约在执行前失效，跳过（不重试）",
@@ -828,7 +855,7 @@ class WorkerRunner:
                     "code": exc.code.value,
                 },
             )
-            return OUTCOME_SKIPPED
+            return None, OUTCOME_SKIPPED
         except DBGuardianError as exc:
             # 不重试：写操作可能已经生效，重试会产生第二次写入。
             logger.error(
@@ -840,20 +867,36 @@ class WorkerRunner:
                     "reason": "SUBMIT_FAILED_NO_RETRY",
                 },
             )
-            return OUTCOME_FAILED
+            return None, OUTCOME_FAILED
         finally:
             heartbeat.stop(timeout_s=self._shutdown_grace_s)
-            if preacquired_lease is not None:
-                # 数据库 RELEASED 只能由外层 ConcurrentWorkerPool 的
-                # queue.ack()/nack() 写；此处仅清内存引用，避免旧 token
-                # 在 ack 时被判成 StaleFencingToken。
-                detach = getattr(worker, "detach_lease", None)
-                if callable(detach):
-                    detach()
-                elif hasattr(worker, "_lease"):
-                    setattr(worker, "_lease", None)
-            else:
-                self._release_quietly(worker, task.task_id)
+            self._release_lease_after_submit(worker, task.task_id, preacquired_lease)
+
+    def _execute(
+        self, candidate: Candidate, *, preacquired_lease: Any | None = None
+    ) -> str:
+        stack = self._stack
+        settings = self._settings
+        task = self._load_candidate_task(candidate)
+        if task is None:
+            return OUTCOME_SKIPPED
+
+        # ① 先迁移到 EXECUTING（WAITING_APPROVAL → EXECUTING），
+        # ② 迁移会 +1 state_version，必须重新读取后再建信封。
+        task = self._ensure_executing(task)
+        if task is None:
+            return OUTCOME_SKIPPED
+
+        actor_user_id = candidate.requested_by or str(settings.worker_actor_user_id)
+        worker = stack.worker_for(actor_user_id)
+        if not self._bind_or_acquire_lease(candidate, task, worker, preacquired_lease):
+            return OUTCOME_SKIPPED
+
+        result, early = self._submit_candidate(
+            candidate, task, worker, preacquired_lease
+        )
+        if early is not None:
+            return early
 
         outcome = _classify(result)
         logger.info(

@@ -1043,65 +1043,79 @@ def _root_blockers(root_payload: Any) -> set[str]:
     return roots
 
 
-def _collect_lock_facts(
-    edge_evidence: Sequence[Evidence],
-    detail_evidence: Sequence[Evidence],
-    transactions: Sequence[Evidence],
-) -> dict[str, Any]:
-    missing: list[str] = []
-    supporting: list[str] = []
-    assumptions = [
-        "阻塞树来自 performance_schema.data_lock_waits / pg_locks + pg_blocking_pids，"
-        "跨视图不一致时保留 PARTIAL",
-    ]
-    degraded = False
+@dataclass
+class _LockEdgeFacts:
+    """锁等待阻塞边（get_lock_wait_edges）采集结果。"""
 
-    normalized_edges: list[dict[str, Any]] = []
-    roots: set[str] = set()
-    edge_count = 0
+    normalized_edges: list[dict[str, Any]] = field(default_factory=list)
+    roots: set[str] = field(default_factory=set)
+    edge_count: int = 0
+    supporting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    assumptions: list[str] = field(default_factory=list)
+    degraded: bool = False
+
+
+@dataclass
+class _LockDetailFacts:
+    """锁明细（get_lock_details）采集结果。"""
+
+    detail_waiting: int | None = None
+    detail_evidence_ids: list[str] = field(default_factory=list)
+    supporting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
+
+
+def _collect_lock_edge_facts(edge_evidence: Sequence[Evidence]) -> _LockEdgeFacts:
+    """逐条阻塞边证据归一化边、汇总 root blockers 与锁视图限制说明。"""
+    facts = _LockEdgeFacts()
     for evidence in edge_evidence:
         if not _usable(evidence):
-            missing.append(
+            facts.missing.append(
                 f"锁等待阻塞边不可用（{evidence.collection_status.value}）：无法构建阻塞树"
             )
-            degraded = True
+            facts.degraded = True
             continue
         data = _data(evidence)
         edges = data.get("edges")
         edges = edges if isinstance(edges, list) else []
-        edge_count += len(edges)
-        roots = roots | _root_blockers(data.get("roots") or data.get("root_pids"))
+        facts.edge_count += len(edges)
+        facts.roots = facts.roots | _root_blockers(data.get("roots") or data.get("root_pids"))
         for edge in edges:
             if isinstance(edge, dict):
-                normalized_edges.append(_normalize_edge(edge, evidence.db_engine))
-        supporting.extend([evidence.evidence_id] if edges else [])
+                facts.normalized_edges.append(_normalize_edge(edge, evidence.db_engine))
+        facts.supporting.extend([evidence.evidence_id] if edges else [])
         if _truncated(evidence):
-            missing.append("锁等待阻塞边被截断，阻塞树不完整")
-            degraded = True
+            facts.missing.append("锁等待阻塞边被截断，阻塞树不完整")
+            facts.degraded = True
         for warning in _warnings(evidence):
             if "权限" in warning or "不可用" in warning or "未采集" in warning:
-                assumptions.append(f"锁视图限制：{warning}")
+                facts.assumptions.append(f"锁视图限制：{warning}")
 
     if not edge_evidence:
-        missing.append("未获得 get_lock_wait_edges 阻塞边")
-        degraded = True
+        facts.missing.append("未获得 get_lock_wait_edges 阻塞边")
+        facts.degraded = True
+    return facts
 
-    detail_waiting: int | None = None
-    detail_evidence_ids: list[str] = []
+
+def _collect_lock_detail_facts(detail_evidence: Sequence[Evidence]) -> _LockDetailFacts:
+    """逐条锁明细证据交叉核对等待锁数量（waiting_count 优先，否则数未授予行）。"""
+    facts = _LockDetailFacts()
     for evidence in detail_evidence:
         if not _usable(evidence):
-            missing.append(
+            facts.missing.append(
                 f"锁明细不可用（{evidence.collection_status.value}）：无法交叉核对等待锁"
             )
-            degraded = True
+            facts.degraded = True
             continue
         data = _data(evidence)
         waiting = data.get("waiting_count")
         if isinstance(waiting, (int, float)):
-            detail_waiting = int(waiting)
-            if detail_waiting > 0:
-                detail_evidence_ids.append(evidence.evidence_id)
-                supporting.append(evidence.evidence_id)
+            facts.detail_waiting = int(waiting)
+            if facts.detail_waiting > 0:
+                facts.detail_evidence_ids.append(evidence.evidence_id)
+                facts.supporting.append(evidence.evidence_id)
         elif isinstance(data.get("locks"), list):
             waiting_rows = [
                 row
@@ -1109,15 +1123,36 @@ def _collect_lock_facts(
                 if isinstance(row, dict) and not row.get("granted", True)
             ]
             if waiting_rows:
-                detail_waiting = len(waiting_rows)
-                detail_evidence_ids.append(evidence.evidence_id)
-                supporting.append(evidence.evidence_id)
+                facts.detail_waiting = len(waiting_rows)
+                facts.detail_evidence_ids.append(evidence.evidence_id)
+                facts.supporting.append(evidence.evidence_id)
         if _truncated(evidence):
-            missing.append("锁明细被截断，等待锁统计可能不完整")
-            degraded = True
+            facts.missing.append("锁明细被截断，等待锁统计可能不完整")
+            facts.degraded = True
 
     if not detail_evidence:
-        missing.append("未获得 get_lock_details 锁明细")
+        facts.missing.append("未获得 get_lock_details 锁明细")
+    return facts
+
+
+def _collect_lock_facts(
+    edge_evidence: Sequence[Evidence],
+    detail_evidence: Sequence[Evidence],
+    transactions: Sequence[Evidence],
+) -> dict[str, Any]:
+    edge_facts = _collect_lock_edge_facts(edge_evidence)
+    detail_facts = _collect_lock_detail_facts(detail_evidence)
+
+    missing: list[str] = [*edge_facts.missing, *detail_facts.missing]
+    supporting: list[str] = [*edge_facts.supporting, *detail_facts.supporting]
+    assumptions = [
+        "阻塞树来自 performance_schema.data_lock_waits / pg_locks + pg_blocking_pids，"
+        "跨视图不一致时保留 PARTIAL",
+        *edge_facts.assumptions,
+    ]
+    degraded = edge_facts.degraded or detail_facts.degraded
+    normalized_edges = edge_facts.normalized_edges
+    detail_waiting = detail_facts.detail_waiting
 
     age_map = _transaction_age_map(transactions)
     if not transactions:
@@ -1160,10 +1195,10 @@ def _collect_lock_facts(
         "assumptions": assumptions,
         "degraded": degraded,
         "normalized_edges": normalized_edges,
-        "roots": roots,
-        "edge_count": edge_count,
+        "roots": edge_facts.roots,
+        "edge_count": edge_facts.edge_count,
         "detail_waiting": detail_waiting,
-        "detail_evidence_ids": detail_evidence_ids,
+        "detail_evidence_ids": detail_facts.detail_evidence_ids,
     }
 
 
