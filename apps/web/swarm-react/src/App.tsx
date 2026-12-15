@@ -48,6 +48,7 @@ import {
 import { buildFlowGraph } from "./graph";
 import Topbar from "./components/Topbar";
 import RawSnapshotModal from "./components/RawSnapshotModal";
+import MissionAuthModal from "./components/MissionAuthModal";
 import {
   countPendingApprovals,
   countTasksByDomain,
@@ -1073,160 +1074,32 @@ export default function App() {
 
       {/* COMPACT MISSION / AUTH MODAL */}
       {modalMode !== "none" && (
-        <div className="modal-backdrop" onClick={() => setModalMode("none")}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="panel-head">
-              <div className="panel-title">
-                <span className="badge-num">{modalMode === "auth" ? "AUTH" : "SWARM"}</span>
-                <span>
-                  {modalMode === "auth"
-                    ? "COOKIE SESSION AUTHENTICATION"
-                    : "MISSION CONTROL & LAUNCHER"}
-                </span>
-              </div>
-              <button type="button" onClick={() => setModalMode("none")}>
-                CLOSE
-              </button>
-            </div>
-
-            {modalMode === "auth" ? (
-              <div className="modal-body">
-                <p className="hint-line">
-                  当前主体：
-                  {principal
-                    ? `${String(principal.user_id ?? "-")}@${String(
-                        principal.tenant_id ?? "-"
-                      )} (${String(principal.auth_method ?? "-")})`
-                    : "未登录"}
-                </p>
-                <div className="form-grid">
-                  <input
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="用户名"
-                    autoComplete="username"
-                  />
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="密码"
-                    autoComplete="current-password"
-                  />
-                  <input
-                    value={tenantId}
-                    onChange={(e) => setTenantId(e.target.value)}
-                    placeholder="租户 ID（可选）"
-                  />
-                  <input
-                    value={otp}
-                    onChange={(e) => setOtp(e.target.value)}
-                    placeholder="OTP 动态码（可选）"
-                  />
-                </div>
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="btn-cta-sm"
-                    onClick={() => void handleLogin()}
-                  >
-                    COOKIE LOGIN
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => void handleLogout()}
-                  >
-                    LOGOUT
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="modal-body">
-                <div className="form-grid">
-                  <input
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Mission 名称"
-                  />
-                  <input
-                    value={newDomains}
-                    onChange={(e) => setNewDomains(e.target.value)}
-                    placeholder="域（逗号分隔，如 database,appsec）"
-                  />
-                  <input
-                    value={newAssets}
-                    onChange={(e) => setNewAssets(e.target.value)}
-                    placeholder="资产（如 lab_mysql_01）"
-                  />
-                </div>
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="btn-cta-sm"
-                    onClick={() => void handleCreateAndRunMission(true)}
-                  >
-                    CREATE &amp; RUN
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCreateAndRunMission(false)}
-                  >
-                    CREATE ONLY
-                  </button>
-                </div>
-
-                <div className="sub-list-title">EXISTING MISSIONS ({missions.length})</div>
-                <ul className="modal-mission-list">
-                  {missions.map((m) => {
-                    const id = String(m.mission_id ?? "");
-                    return (
-                      <li
-                        key={id}
-                        className={id === selectedMission ? "active" : ""}
-                        onClick={() => setSelectedMission(id)}
-                      >
-                        <span>{String(m.name ?? id)}</span>
-                        <span>{String(m.status ?? "")}</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    disabled={!selectedMission}
-                    onClick={() => void handleMissionAction("run")}
-                  >
-                    RUN
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!selectedMission}
-                    onClick={() => void handleMissionAction("pause")}
-                  >
-                    PAUSE
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!selectedMission}
-                    onClick={() => void handleMissionAction("resume")}
-                  >
-                    RESUME
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={!selectedMission}
-                    onClick={() => void handleMissionAction("delete")}
-                  >
-                    DELETE
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <MissionAuthModal
+          modalMode={modalMode}
+          onClose={() => setModalMode("none")}
+          principal={principal}
+          username={username}
+          setUsername={setUsername}
+          password={password}
+          setPassword={setPassword}
+          tenantId={tenantId}
+          setTenantId={setTenantId}
+          otp={otp}
+          setOtp={setOtp}
+          onLogin={() => void handleLogin()}
+          onLogout={() => void handleLogout()}
+          newName={newName}
+          setNewName={setNewName}
+          newDomains={newDomains}
+          setNewDomains={setNewDomains}
+          newAssets={newAssets}
+          setNewAssets={setNewAssets}
+          onCreateMission={(alsoRun) => void handleCreateAndRunMission(alsoRun)}
+          missions={missions}
+          selectedMission={selectedMission}
+          onSelectMission={setSelectedMission}
+          onMissionAction={(kind) => void handleMissionAction(kind)}
+        />
       )}
 
       {/* APPROVAL RAW SNAPSHOT MODAL */}
