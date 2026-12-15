@@ -666,6 +666,131 @@ def _gate_verdict_state(
     return blocked, verdict, exit_code, shadow_would_block
 
 
+def _write_sarif_artifact(
+    sarif_out: Path,
+    *,
+    root: Path,
+    result: Any,
+    proposals: Sequence[Any],
+    effective_findings: Sequence[Any],
+    scan: Any,
+    verdict: str,
+    highest: str,
+    threshold: str,
+    sandbox_failures: Sequence[str],
+    fullstack_review: Any,
+) -> str:
+    """写出 SARIF 产物（含脱敏断言）并返回路径。"""
+    reporter = CrossStackSarifReporter(
+        tool_version=TOOL_VERSION, tool_name="AegisForge CI Gate"
+    )
+    payload = reporter.build(
+        findings=result.findings,
+        proposals={item.finding_id: item for item in proposals},
+        run_properties={
+            "workflowRunId": scan.workflow_run_id,
+            "repoRoot": str(root),
+            "failOn": threshold,
+            "verdict": verdict,
+            "highestPriority": highest,
+            "maskedEvidenceCount": len(scan.masked),
+            "baselineFilteredCount": scan.baseline_filtered_count,
+            "newFindingCount": len(effective_findings),
+            "sandboxFailures": sandbox_failures,
+            "fullstackVerdict": fullstack_review.verdict,
+            "reviewCompleteness": fullstack_review.completeness,
+        },
+    )
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    _assert_no_plaintext(serialized, result.findings)
+    target = Path(sarif_out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(serialized, encoding="utf-8")
+    return str(target)
+
+
+def _write_patch_artifact(
+    patch_out: Path,
+    *,
+    proposals: Sequence[Any],
+    inventory_paths: Any,
+    findings: Sequence[Any],
+) -> str:
+    """写出补丁文本产物（含脱敏断言）并返回路径。"""
+    patch_text = _build_patch_text(proposals, inventory_paths=inventory_paths)
+    _assert_no_plaintext(patch_text, findings)
+    target = Path(patch_out)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(patch_text, encoding="utf-8")
+    return str(target)
+
+
+def _write_markdown_artifact(
+    markdown_summary: Path,
+    *,
+    root: Path,
+    threshold: str,
+    result: Any,
+    verdict: str,
+    blocked: bool,
+    proposals: Sequence[Any],
+    sandbox_failures: Sequence[str],
+    scan: Any,
+    run_agents: bool,
+    fullstack_review: Any,
+) -> str:
+    """写出 Markdown 摘要产物（含脱敏断言）并返回路径。"""
+    text = _markdown_summary(
+        repo_root=root,
+        fail_on=threshold,
+        result=result,
+        verdict=verdict,
+        blocked=blocked,
+        proposals=len(proposals),
+        sandbox_failures=sandbox_failures,
+        warnings=list(result.warnings) + scan.mask_warnings,
+        run_agents=run_agents,
+        fullstack_summary=fullstack_review.summary or None,
+    )
+    _assert_no_plaintext(text, result.findings)
+    target = Path(markdown_summary)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return str(target)
+
+
+def _build_scan_summary(
+    *,
+    result: Any,
+    scan: Any,
+    effective_findings: Sequence[Any],
+    sandbox_notes: Any,
+    orchestration: dict[str, Any],
+    baseline_sarif: Path | None,
+    shadow_mode: bool,
+    shadow_would_block: bool,
+    fullstack_review: Any,
+) -> dict[str, Any]:
+    """组装 GateOutcome.scan 摘要字典。"""
+    scan_summary = result.to_summary()
+    scan_summary["sandbox"] = sandbox_notes
+    scan_summary["orchestration"] = orchestration
+    scan_summary["baseline"] = {
+        "source": str(baseline_sarif) if baseline_sarif is not None else "",
+        "filtered": scan.baseline_filtered_count,
+        "new_findings": len(effective_findings),
+    }
+    if shadow_mode:
+        scan_summary["shadow"] = {
+            "mode": "SHADOW_MODE_OBSERVED",
+            "would_block": shadow_would_block,
+            "would_block_findings": len(effective_findings),
+        }
+    if fullstack_review.effective:
+        scan_summary["fullstack"] = fullstack_review.summary
+    return scan_summary
+
+
 def run_gate(
     *,
     repo_root: Path,
@@ -750,81 +875,66 @@ def run_gate(
     )
 
     # -- 产物 --------------------------------------------------------------
-    sarif_path = str(sarif_out) if sarif_out else ""
-    if sarif_out is not None:
-        reporter = CrossStackSarifReporter(
-            tool_version=TOOL_VERSION, tool_name="AegisForge CI Gate"
+    sarif_path = (
+        _write_sarif_artifact(
+            sarif_out,
+            root=root,
+            result=result,
+            proposals=proposals,
+            effective_findings=effective_findings,
+            scan=scan,
+            verdict=verdict,
+            highest=highest,
+            threshold=threshold,
+            sandbox_failures=sandbox_failures,
+            fullstack_review=fullstack_review,
         )
-        payload = reporter.build(
+        if sarif_out is not None
+        else ""
+    )
+
+    patch_path = (
+        _write_patch_artifact(
+            patch_out,
+            proposals=proposals,
+            inventory_paths=inventory_paths,
             findings=result.findings,
-            proposals={item.finding_id: item for item in proposals},
-            run_properties={
-                "workflowRunId": scan.workflow_run_id,
-                "repoRoot": str(root),
-                "failOn": threshold,
-                "verdict": verdict,
-                "highestPriority": highest,
-                "maskedEvidenceCount": len(scan.masked),
-                "baselineFilteredCount": scan.baseline_filtered_count,
-                "newFindingCount": len(effective_findings),
-                "sandboxFailures": sandbox_failures,
-                "fullstackVerdict": fullstack_review.verdict,
-                "reviewCompleteness": fullstack_review.completeness,
-            },
         )
-        serialized = json.dumps(payload, ensure_ascii=False, indent=2)
-        _assert_no_plaintext(serialized, result.findings)
-        target = Path(sarif_out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(serialized, encoding="utf-8")
+        if patch_out is not None
+        else ""
+    )
 
-    patch_path = ""
-    if patch_out is not None:
-        patch_text = _build_patch_text(proposals, inventory_paths=inventory_paths)
-        _assert_no_plaintext(patch_text, result.findings)
-        target = Path(patch_out)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(patch_text, encoding="utf-8")
-        patch_path = str(target)
-
-    markdown_path = ""
-    if markdown_summary is not None:
-        text = _markdown_summary(
-            repo_root=root,
-            fail_on=threshold,
+    markdown_path = (
+        _write_markdown_artifact(
+            markdown_summary,
+            root=root,
+            threshold=threshold,
             result=result,
             verdict=verdict,
             blocked=blocked,
-            proposals=len(proposals),
+            proposals=proposals,
             sandbox_failures=sandbox_failures,
-            warnings=list(result.warnings) + scan.mask_warnings,
+            scan=scan,
             run_agents=run_agents,
-            fullstack_summary=fullstack_review.summary or None,
+            fullstack_review=fullstack_review,
         )
-        _assert_no_plaintext(text, result.findings)
-        target = Path(markdown_summary)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
-        markdown_path = str(target)
+        if markdown_summary is not None
+        else ""
+    )
 
     scan.gateway.close(scan.workflow_run_id, reason="GATE_COMPLETED")
 
-    scan_summary = result.to_summary()
-    scan_summary["sandbox"] = sandbox_notes
-    scan_summary["orchestration"] = orchestration
-    scan_summary["baseline"] = {
-        "source": str(baseline_sarif) if baseline_sarif is not None else "",
-        "filtered": scan.baseline_filtered_count,
-        "new_findings": len(effective_findings),
-    }
-    if shadow_mode:
-        scan_summary["shadow"] = {
-            "mode": "SHADOW_MODE_OBSERVED",
-            "would_block": shadow_would_block,
-            "would_block_findings": len(effective_findings),
-        }
-    if fullstack_review.effective:
-        scan_summary["fullstack"] = fullstack_review.summary
+    scan_summary = _build_scan_summary(
+        result=result,
+        scan=scan,
+        effective_findings=effective_findings,
+        sandbox_notes=sandbox_notes,
+        orchestration=orchestration,
+        baseline_sarif=baseline_sarif,
+        shadow_mode=shadow_mode,
+        shadow_would_block=shadow_would_block,
+        fullstack_review=fullstack_review,
+    )
     return GateOutcome(
         exit_code=exit_code,
         verdict=verdict,
