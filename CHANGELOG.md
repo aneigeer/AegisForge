@@ -10,7 +10,7 @@
 - CI 新增 `docker-image-build` job：真实构建 API/Worker 镜像并断言 `/swarm-next` 的 `dist/index.html` 存在、`.env` 与 `node_modules` 不入镜像（`.dockerignore` 实效验证）。
 - CI `unit-python-floor` 接入 `pytest tests/property`，补齐属性测试盲区。
 - `postgres-integration` 扩面：新增 `test_adapter_api.py -k postgres` 与 `test_fault_injection.py -k pg_slow_query`。
-- 前端拆分：`apps/web/swarm-react/src/lib/derive.ts`（纯派生计算）、`components/Topbar.tsx`、`components/RawSnapshotModal.tsx`、`components/MissionAuthModal.tsx` 及对应 Vitest 单测（前端累计 17 个，含 7 个 RTL + jsdom 组件级用例）；`App.tsx` 由 1384 行降至 1115 行。
+- 前端拆分：`apps/web/swarm-react/src/lib/derive.ts`（纯派生计算）、`components/Topbar.tsx`、`components/RawSnapshotModal.tsx`、`components/MissionAuthModal.tsx`、`components/BillingPanel.tsx` 及对应 Vitest 单测（前端累计 19 个，含 10 个 RTL + jsdom 组件级用例）；`App.tsx` 由 1384 行降至 1069 行。
 - `.gitattributes` 行尾规则：文本统一 LF、`*.ps1/*.bat/*.cmd` 保持 CRLF、二进制不做转换。
 - CI `frontend-build-check` 新增 `npm audit --omit=dev --audit-level=high` 生产依赖门禁（开发链漏洞不阻断）。
 
@@ -20,6 +20,8 @@
 - `dev` 依赖接入 `httpx2>=2.18`（`requirements.lock.txt` 同步 httpcore2/httpx2/truststore），消除 `StarletteDeprecationWarning`。
 - 继续拆解 `_collect_connection_facts`（三采集器 + 汇总）与 `build_worker_stack`（身份解析/客户端/上下文工厂/队列装配）。
 - 再拆三处热点：`_collect_lock_facts` 122 → 65 行（阻塞边/锁明细两采集器）、`workers/runner._execute` 173 → 48 行（取任务/租约/提交/释放四阶段方法）、`run_repair_closure` 179 → 111 行（契约断言/场景执行/效果断言/断言格式化/note 复原）。
+- `run_gate` 185 → 170 行（SARIF/补丁/Markdown 三个产物写出与 scan 摘要独立成函数）；`run_agent_eval_suite` 151 → 127 行（单用例判定提取 `_run_agent_eval_case`）。
+- CI `unit-and-config`（3.13）同步执行 `tests/property`，属性测试形成 3.12/3.13 双版本覆盖。
 - 本地开发虚拟环境由 Python 3.14.7 切换为 3.12.10（`uv venv --python 3.12`），`check_python_env` 状态 WARN → OK。
 - `README.md` / `README.en.md` 测试数口径校正为 `2,580+`；原 `[V8.4]` 条目并入 `[Unreleased]`（不新增无规范文档的里程碑号）。
 - 修复 `ModelProviderRegistry._now()` 在 Windows 粗时钟粒度下可能返回相同时间戳、导致 `list()` 排序按随机 `root_id` 抖动的问题，改为进程内严格单调递增。
