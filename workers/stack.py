@@ -191,29 +191,25 @@ def _mysql_client(settings: Settings, dsn: Any, *, database_id: str, read_only: 
     )
 
 
-def build_worker_stack(
+def _resolve_worker_identity(
     settings: Settings,
-    *,
-    worker_id: str | None = None,
-    tenant_id: str | None = None,
-) -> WorkerStack:
-    """装配独立 Worker 执行栈（唯一组合入口）。
-
-    Args:
-        settings: 已校验的进程配置（含控制库/LAB 读写 DSN）。
-        worker_id: 覆盖 `settings.worker_id`；供 `--worker-id` 使用。
-        tenant_id: 覆盖 `settings.default_tenant_id`；供 `--tenant` 使用。
-
-    Raises:
-        ConfigError: 控制库缺少环境事实、或控制库账号未配置时（fail closed）。
-    """
+    worker_id: str | None,
+    tenant_id: str | None,
+) -> tuple[str, str]:
+    """解析并校验 Worker 身份与租户（空值 fail closed）。"""
     resolved_worker_id = (worker_id or settings.worker_id).strip()
     if not resolved_worker_id:
         raise ConfigError("Worker 身份不能为空", details={"field": "worker_id"})
     resolved_tenant = (tenant_id or settings.default_tenant_id).strip()
     if not resolved_tenant:
         raise ConfigError("Worker 租户不能为空", details={"field": "tenant_id"})
+    return resolved_worker_id, resolved_tenant
 
+
+def _build_worker_clients(
+    settings: Settings,
+) -> tuple[MysqlClient, MysqlClient, MysqlClient]:
+    """构造控制库 / LAB 只读 / LAB 读写三个 MySQL 客户端。"""
     control_client = _mysql_client(
         settings,
         settings.control_mysql_dsn(),
@@ -232,6 +228,66 @@ def build_worker_stack(
         database_id=settings.database_id,
         read_only=False,
     )
+    return control_client, ro_client, rw_client
+
+
+def _make_context_factory(
+    registry: ToolRegistry,
+    ro_client: MysqlClient,
+    rw_client: MysqlClient,
+) -> Callable[[ExecutionEnvelope, Task], ToolContext]:
+    """按工具声明的副作用选择连接：写工具用 rw，其余用 ro。
+
+    工具实现（如 `adapters/mysql/lab_repair.py`）会自行断言
+    `context.client.read_only is False`，因此这里的选择不是"优化"而是契约。
+    """
+
+    def context_factory(envelope: ExecutionEnvelope, task: Task) -> ToolContext:
+        tool = registry.get(envelope.tool_name)
+        definition = getattr(tool, "definition")
+        client = rw_client if definition.side_effect == "write" else ro_client
+        return ToolContext(client=client, task_id=task.task_id, run_id=task.run_id)
+
+    return context_factory
+
+
+def _maybe_control_db_queue(
+    settings: Settings,
+    control_client: MysqlClient,
+    repository: TaskRepository,
+) -> TaskQueuePort | None:
+    """仅在受控多并发开关打开且并发>1 时装配跨进程安全队列，否则保持 None。"""
+    if not (
+        settings.worker_multi_concurrency_enabled
+        and settings.worker_max_concurrency > 1
+    ):
+        return None
+    from workers.queue import ControlDbTaskQueue
+
+    return ControlDbTaskQueue(control_client, repository=repository)
+
+
+def build_worker_stack(
+    settings: Settings,
+    *,
+    worker_id: str | None = None,
+    tenant_id: str | None = None,
+) -> WorkerStack:
+    """装配独立 Worker 执行栈（唯一组合入口）。
+
+    Args:
+        settings: 已校验的进程配置（含控制库/LAB 读写 DSN）。
+        worker_id: 覆盖 `settings.worker_id`；供 `--worker-id` 使用。
+        tenant_id: 覆盖 `settings.default_tenant_id`；供 `--tenant` 使用。
+
+    Raises:
+        ConfigError: 控制库缺少环境事实、或控制库账号未配置时（fail closed）。
+    """
+    resolved_worker_id, resolved_tenant = _resolve_worker_identity(
+        settings, worker_id, tenant_id
+    )
+
+    control_client, ro_client, rw_client = _build_worker_clients(settings)
 
     repository = TaskRepository(control_client)
     environment_id = settings.default_environment_id
@@ -271,16 +327,7 @@ def build_worker_stack(
     task_service = TaskService(repository, registry)
     principal_resolver = _principal_resolver(resolved_tenant)
 
-    def context_factory(envelope: ExecutionEnvelope, task: Task) -> ToolContext:
-        """按工具声明的副作用选择连接：写工具用 rw，其余用 ro。
-
-        工具实现（如 `adapters/mysql/lab_repair.py`）会自行断言
-        `context.client.read_only is False`，因此这里的选择不是"优化"而是契约。
-        """
-        tool = registry.get(envelope.tool_name)
-        definition = getattr(tool, "definition")
-        client = rw_client if definition.side_effect == "write" else ro_client
-        return ToolContext(client=client, task_id=task.task_id, run_id=task.run_id)
+    context_factory = _make_context_factory(registry, ro_client, rw_client)
 
     gateway = ToolGateway(
         registry,
@@ -348,14 +395,7 @@ def build_worker_stack(
 
     # V7.2 / C-RUNNER-CONCURRENCY@1：仅在受控多并发开关打开且并发>1 时装配
     # 跨进程安全的 ControlDbTaskQueue，否则保持 None（走单并发原路径）。
-    task_queue: TaskQueuePort | None = None
-    if (
-        settings.worker_multi_concurrency_enabled
-        and settings.worker_max_concurrency > 1
-    ):
-        from workers.queue import ControlDbTaskQueue
-
-        task_queue = ControlDbTaskQueue(control_client, repository=repository)
+    task_queue = _maybe_control_db_queue(settings, control_client, repository)
 
     return WorkerStack(
         settings=settings,

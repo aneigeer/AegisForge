@@ -628,43 +628,65 @@ def _app_pool_confirmed(evidence: Evidence) -> bool:
     return False
 
 
-def _collect_connection_facts(
-    snapshots: Sequence[Evidence],
-    transactions: Sequence[Evidence],
-    query_stats: Sequence[Evidence],
-) -> dict[str, Any]:
-    missing: list[str] = []
-    supporting: list[str] = []
-    assumptions = [THRESHOLD_DISCLAIMER]
-    degraded = False
+@dataclass
+class _SessionFacts:
+    """连接快照（get_connection_snapshot）采集结果。"""
 
-    counts: list[int] = []
-    idle_count = 0
-    idle_tx_count = 0
-    long_tx_count = 0
+    counts: list[int] = field(default_factory=list)
+    idle_count: int = 0
+    idle_tx_count: int = 0
     max_connections: int | None = None
-    app_pool_confirmed = False
+    app_pool_confirmed: bool = False
     snapshot_evidence: Evidence | None = None
-    session_age_max = 0.0
-    unobservable_state = 0
+    session_age_max: float = 0.0
+    unobservable_state: int = 0
+    supporting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
 
+
+@dataclass
+class _TransactionFacts:
+    """事务快照（get_transaction_metadata）采集结果。"""
+
+    idle_tx_count: int = 0
+    long_tx_count: int = 0
+    session_age_max: float = 0.0
+    supporting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
+
+
+@dataclass
+class _ErrorFacts:
+    """语句错误统计（get_query_stats）采集结果。"""
+
+    connection_errors: int | None = None
+    supporting: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    degraded: bool = False
+
+
+def _collect_session_facts(snapshots: Sequence[Evidence]) -> _SessionFacts:
+    """逐条连接快照统计会话数、空闲/空闲事务会话、最大连接上限与可见性受限标记。"""
+    facts = _SessionFacts()
     for evidence in snapshots:
         if not _usable(evidence):
-            missing.append(
+            facts.missing.append(
                 f"连接快照不可用（{evidence.collection_status.value}）：无法确认会话数"
             )
-            degraded = True
+            facts.degraded = True
             continue
         data = _data(evidence)
         sessions = data.get("sessions")
         sessions = sessions if isinstance(sessions, list) else []
         count = _session_count(data, sessions)
-        counts.append(count)
-        snapshot_evidence = evidence
-        supporting.append(evidence.evidence_id)
-        app_pool_confirmed = app_pool_confirmed or _app_pool_confirmed(evidence)
-        if max_connections is None:
-            max_connections = _max_connections(evidence)
+        facts.counts.append(count)
+        facts.snapshot_evidence = evidence
+        facts.supporting.append(evidence.evidence_id)
+        facts.app_pool_confirmed = facts.app_pool_confirmed or _app_pool_confirmed(evidence)
+        if facts.max_connections is None:
+            facts.max_connections = _max_connections(evidence)
         for session in sessions:
             if not isinstance(session, dict):
                 continue
@@ -673,107 +695,144 @@ def _collect_connection_facts(
                 and session.get("command") is None
                 and session.get("database")
             ):
-                unobservable_state += 1
+                facts.unobservable_state += 1
             if _is_idle_session(session):
-                idle_count += 1
+                facts.idle_count += 1
             if _is_idle_in_transaction_session(session):
-                idle_tx_count += 1
+                facts.idle_tx_count += 1
             age = _row_age(session)
             if not isinstance(age, (int, float)):
                 age = session.get("time_seconds")
             if isinstance(age, (int, float)):
-                session_age_max = max(session_age_max, float(age))
+                facts.session_age_max = max(facts.session_age_max, float(age))
         if _truncated(evidence):
-            missing.append("会话快照被截断，会话数与空闲会话数可能不完整")
-            degraded = True
+            facts.missing.append("会话快照被截断，会话数与空闲会话数可能不完整")
+            facts.degraded = True
 
-    if unobservable_state > 0:
-        missing.append(
+    if facts.unobservable_state > 0:
+        facts.missing.append(
             "会话状态可见性受限（只读账号可能缺少 pg_read_all_stats），"
             "空闲会话/idle in transaction 判定不完整"
         )
-        degraded = True
+        facts.degraded = True
     if not snapshots:
-        missing.append("未获得 get_connection_snapshot 会话快照")
-        degraded = True
+        facts.missing.append("未获得 get_connection_snapshot 会话快照")
+        facts.degraded = True
+    return facts
 
+
+def _collect_transaction_facts(transactions: Sequence[Evidence]) -> _TransactionFacts:
+    """逐条事务快照统计 idle-in-transaction 与超过建议阈值的长事务。"""
+    facts = _TransactionFacts()
     if not transactions:
-        missing.append("未获得 get_transaction_metadata 事务快照")
-        degraded = True
-    else:
-        for evidence in transactions:
-            if not _usable(evidence):
-                missing.append(
-                    f"事务快照不可用（{evidence.collection_status.value}）："
-                    "idle in transaction/长事务状态未确认"
-                )
-                degraded = True
-                continue
-            data = _data(evidence)
-            rows = data.get("transactions")
-            rows = rows if isinstance(rows, list) else []
-            observed = False
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                observed = True
-                if row.get("idle_in_transaction") or _is_idle_in_transaction_session(row):
-                    idle_tx_count += 1
-                age = _row_age(row)
-                if (
-                    isinstance(age, (int, float))
-                    and float(age) >= SUGGESTED_LONG_TRANSACTION_SECONDS
-                ):
-                    long_tx_count += 1
-                    session_age_max = max(session_age_max, float(age))
-            if observed:
-                supporting.append(evidence.evidence_id)
-            if _truncated(evidence):
-                missing.append("事务快照被截断，长事务统计可能不完整")
-                degraded = True
-
-    connection_errors: int | None = None
-    if not query_stats:
-        missing.append("未获得 get_query_stats：连接/语句错误统计未确认")
-    else:
-        for evidence in query_stats:
-            if not _usable(evidence):
-                missing.append(
-                    f"query_stats 不可用（{evidence.collection_status.value}）："
-                    "连接/语句错误统计未确认"
-                )
-                degraded = True
-                continue
-            data = _data(evidence)
-            statements = data.get("statements")
-            if not isinstance(statements, list) or not statements:
-                missing.append("query_stats 采样不足：连接/语句错误统计未确认")
-                degraded = True
-                continue
-            errors = sum(
-                int(item.get("errors") or 0)
-                for item in statements
-                if isinstance(item, dict)
+        facts.missing.append("未获得 get_transaction_metadata 事务快照")
+        facts.degraded = True
+        return facts
+    for evidence in transactions:
+        if not _usable(evidence):
+            facts.missing.append(
+                f"事务快照不可用（{evidence.collection_status.value}）："
+                "idle in transaction/长事务状态未确认"
             )
-            connection_errors = (connection_errors or 0) + errors
-            if errors > 0:
-                supporting.append(evidence.evidence_id)
-            if _truncated(evidence):
-                missing.append("query_stats 结果被截断，连接/语句错误统计不完整")
-                degraded = True
+            facts.degraded = True
+            continue
+        data = _data(evidence)
+        rows = data.get("transactions")
+        rows = rows if isinstance(rows, list) else []
+        observed = False
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            observed = True
+            if row.get("idle_in_transaction") or _is_idle_in_transaction_session(row):
+                facts.idle_tx_count += 1
+            age = _row_age(row)
+            if (
+                isinstance(age, (int, float))
+                and float(age) >= SUGGESTED_LONG_TRANSACTION_SECONDS
+            ):
+                facts.long_tx_count += 1
+                facts.session_age_max = max(facts.session_age_max, float(age))
+        if observed:
+            facts.supporting.append(evidence.evidence_id)
+        if _truncated(evidence):
+            facts.missing.append("事务快照被截断，长事务统计可能不完整")
+            facts.degraded = True
+    return facts
 
-    if long_tx_count > 0:
+
+def _collect_error_facts(query_stats: Sequence[Evidence]) -> _ErrorFacts:
+    """逐条 query_stats 汇总连接/语句错误数。"""
+    facts = _ErrorFacts()
+    if not query_stats:
+        facts.missing.append("未获得 get_query_stats：连接/语句错误统计未确认")
+        return facts
+    for evidence in query_stats:
+        if not _usable(evidence):
+            facts.missing.append(
+                f"query_stats 不可用（{evidence.collection_status.value}）："
+                "连接/语句错误统计未确认"
+            )
+            facts.degraded = True
+            continue
+        data = _data(evidence)
+        statements = data.get("statements")
+        if not isinstance(statements, list) or not statements:
+            facts.missing.append("query_stats 采样不足：连接/语句错误统计未确认")
+            facts.degraded = True
+            continue
+        errors = sum(
+            int(item.get("errors") or 0)
+            for item in statements
+            if isinstance(item, dict)
+        )
+        facts.connection_errors = (facts.connection_errors or 0) + errors
+        if errors > 0:
+            facts.supporting.append(evidence.evidence_id)
+        if _truncated(evidence):
+            facts.missing.append("query_stats 结果被截断，连接/语句错误统计不完整")
+            facts.degraded = True
+    return facts
+
+
+def _collect_connection_facts(
+    snapshots: Sequence[Evidence],
+    transactions: Sequence[Evidence],
+    query_stats: Sequence[Evidence],
+) -> dict[str, Any]:
+    session_facts = _collect_session_facts(snapshots)
+    tx_facts = _collect_transaction_facts(transactions)
+    err_facts = _collect_error_facts(query_stats)
+
+    missing: list[str] = [
+        *session_facts.missing,
+        *tx_facts.missing,
+        *err_facts.missing,
+    ]
+    supporting: list[str] = [
+        *session_facts.supporting,
+        *tx_facts.supporting,
+        *err_facts.supporting,
+    ]
+    degraded = (
+        session_facts.degraded or tx_facts.degraded or err_facts.degraded
+    )
+    assumptions = [THRESHOLD_DISCLAIMER]
+    idle_tx_count = session_facts.idle_tx_count + tx_facts.idle_tx_count
+    session_age_max = max(session_facts.session_age_max, tx_facts.session_age_max)
+
+    if tx_facts.long_tx_count > 0:
         assumptions.append(
-            f"观察到 {long_tx_count} 个超过建议阈值 "
+            f"观察到 {tx_facts.long_tx_count} 个超过建议阈值 "
             f"{SUGGESTED_LONG_TRANSACTION_SECONDS}s 的事务（建议值/未实测）"
         )
-    if connection_errors is not None:
+    if err_facts.connection_errors is not None:
         assumptions.append(
-            f"累计语句错误数 {connection_errors}（累计统计，不代表当前窗口）"
+            f"累计语句错误数 {err_facts.connection_errors}（累计统计，不代表当前窗口）"
         )
-    if not app_pool_confirmed:
+    if not session_facts.app_pool_confirmed:
         missing.append(APP_POOL_MISSING)
-    if max_connections is None:
+    if session_facts.max_connections is None:
         missing.append("max_connections 上限未确认（无法计算连接使用率）")
 
     return {
@@ -781,16 +840,16 @@ def _collect_connection_facts(
         "supporting": supporting,
         "assumptions": assumptions,
         "degraded": degraded,
-        "counts": counts,
-        "idle_count": idle_count,
+        "counts": session_facts.counts,
+        "idle_count": session_facts.idle_count,
         "idle_tx_count": idle_tx_count,
-        "long_tx_count": long_tx_count,
-        "max_connections": max_connections,
-        "app_pool_confirmed": app_pool_confirmed,
-        "snapshot_evidence": snapshot_evidence,
+        "long_tx_count": tx_facts.long_tx_count,
+        "max_connections": session_facts.max_connections,
+        "app_pool_confirmed": session_facts.app_pool_confirmed,
+        "snapshot_evidence": session_facts.snapshot_evidence,
         "session_age_max": session_age_max,
-        "unobservable_state": unobservable_state,
-        "connection_errors": connection_errors,
+        "unobservable_state": session_facts.unobservable_state,
+        "connection_errors": err_facts.connection_errors,
     }
 
 
