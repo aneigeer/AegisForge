@@ -18,8 +18,9 @@ import hashlib
 import json
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
+import threading
 
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -137,8 +138,26 @@ def validate_timeout(value: int) -> int:
     return int(value)
 
 
+_NOW_LOCK = threading.Lock()
+_LAST_CREATED_AT = ""
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ", timespec="microseconds")
+    """返回严格单调递增的微秒时间戳字符串。
+
+    Windows 上 ``datetime.now()`` 的实际时钟粒度可能粗于微秒，同一毫秒内连续写入会得到
+    相同时间戳；``list()`` 随即退化为按随机 ``root_id`` 排序，导致列表顺序不稳定。
+    这里用进程级锁保证严格递增，使 created_at 可稳定作为排序依据。
+    """
+    global _LAST_CREATED_AT
+    with _NOW_LOCK:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        if _LAST_CREATED_AT:
+            last = datetime.fromisoformat(_LAST_CREATED_AT)
+            if now <= last:
+                now = last + timedelta(microseconds=1)
+        _LAST_CREATED_AT = now.isoformat(sep=" ", timespec="microseconds")
+        return _LAST_CREATED_AT
 
 
 def _row_to_record(row: Mapping[str, Any]) -> ModelProviderRecord:
