@@ -10,11 +10,18 @@
 - CI 新增 `docker-image-build` job：真实构建 API/Worker 镜像并断言 `/swarm-next` 的 `dist/index.html` 存在、`.env` 与 `node_modules` 不入镜像（`.dockerignore` 实效验证）。
 - CI `unit-python-floor` 接入 `pytest tests/property`，补齐属性测试盲区。
 - `postgres-integration` 扩面：新增 `test_adapter_api.py -k postgres` 与 `test_fault_injection.py -k pg_slow_query`。
-- 前端拆分：`apps/web/swarm-react/src/lib/derive.ts`（纯派生计算）、`components/Topbar.tsx` 及 `lib/derive.test.ts`（Vitest 5 用例，前端单测累计 10 个）。
+- 前端拆分：`apps/web/swarm-react/src/lib/derive.ts`（纯派生计算）、`components/Topbar.tsx`、`components/RawSnapshotModal.tsx` 及对应 Vitest 单测（前端累计 14 个，含 4 个 RTL + jsdom 组件级用例）。
 - `.gitattributes` 行尾规则：文本统一 LF、`*.ps1/*.bat/*.cmd` 保持 CRLF、二进制不做转换。
+- CI `frontend-build-check` 新增 `npm audit --omit=dev --audit-level=high` 生产依赖门禁（开发链漏洞不阻断）。
 
 ### Changed
 
+- 前端工具链升级：Vite `8.4.3`、Vitest `5.1.2`、`@vitejs/plugin-react` `6.3.1`，CI Node 由 20 升至 22；`npm audit`（含 dev）归零。构建产物由 376.43 kB 降至 368.9 kB。
+- `dev` 依赖接入 `httpx2>=2.18`（`requirements.lock.txt` 同步 httpcore2/httpx2/truststore），消除 `StarletteDeprecationWarning`。
+- 继续拆解 `_collect_connection_facts`（三采集器 + 汇总）与 `build_worker_stack`（身份解析/客户端/上下文工厂/队列装配）。
+- 本地开发虚拟环境由 Python 3.14.7 切换为 3.12.10（`uv venv --python 3.12`），`check_python_env` 状态 WARN → OK。
+- `README.md` / `README.en.md` 测试数口径校正为 `2,580+`；原 `[V8.4]` 条目并入 `[Unreleased]`（不新增无规范文档的里程碑号）。
+- 修复 `ModelProviderRegistry._now()` 在 Windows 粗时钟粒度下可能返回相同时间戳、导致 `list()` 排序按随机 `root_id` 抖动的问题，改为进程内严格单调递增。
 - 统一 CI Python 矩阵为 3.12 / 3.13（`mysql-integration`、`postgres-integration` 的 3.14 → 3.12），并新增契约断言。
 - 拆解五个高复杂度热点函数并保持行为等价：`run_bounded_rsi_loop`、`AgentRuntime.run_task`、`ApprovalService.create`、`analyze_slow_query`、`AgentLoop.run`。
 - `pyproject.toml` 明确 `sandbox/otel/worm/kms` 四个空 extra 为纯标准库兼容别名。
