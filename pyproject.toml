@@ -58,6 +58,8 @@ dev = [
     # 属性测试（tests/property）。3.14 下需以 -p no:hypothesispytest 关闭其 pytest 插件，
     # 否则 pytest 的 assert 重写在改写该插件时会触发 stdlib AST 缺陷。
     "hypothesis>=6.100",
+    # starlette 1.10+ 的 TestClient 已迁移到 httpx2，保留 httpx 会触发 StarletteDeprecationWarning。
+    "httpx2>=2.18",
 ]
 
 [project.scripts]
