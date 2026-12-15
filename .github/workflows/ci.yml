@@ -34,6 +34,9 @@ jobs:
       - name: Unit tests
         run: python -m pytest tests/unit -q
 
+      - name: Property tests
+        run: python -m pytest tests/property -q
+
       - name: Compose config validation
         env:
           DG_CONTROL_ROOT_PASSWORD: ci_control_root

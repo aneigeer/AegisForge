@@ -200,7 +200,7 @@ def test_ci_frontend_runs_npm_test_and_dockerignore_protects_secrets() -> None:
 
 
 def test_ci_unifies_python_versions_and_runs_property_tests() -> None:
-    """CI 所有 job 的 Python 版本须收敛为 3.12/3.13 双版本，且下界 job 执行 tests/property。"""
+    """CI 所有 job 的 Python 版本须收敛为 3.12/3.13 双版本，且两个单测 job 均执行 tests/property。"""
     jobs = load_ci_workflow()["jobs"]
     seen_versions: set[str] = set()
     for job_name, job in jobs.items():
@@ -213,8 +213,11 @@ def test_ci_unifies_python_versions_and_runs_property_tests() -> None:
                 )
     assert seen_versions == {"3.12", "3.13"}, f"CI Python 版本矩阵漂移: {seen_versions}"
 
-    floor_run = _run_text(jobs["unit-python-floor"])
-    assert "pytest tests/property" in floor_run, "unit-python-floor 必须执行 tests/property"
+    for job_name in ("unit-and-config", "unit-python-floor"):
+        run_text = _run_text(jobs[job_name])
+        assert "pytest tests/property" in run_text, (
+            f"{job_name} 必须执行 tests/property（双版本覆盖）"
+        )
 
 
 def test_ci_builds_docker_images_and_asserts_dist_and_secret_boundaries() -> None:
