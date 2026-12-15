@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import RawSnapshotModal from "./RawSnapshotModal";
 import Topbar from "./Topbar";
+import BillingPanel from "./BillingPanel";
 import type { Row } from "../api";
 
 afterEach(() => {
@@ -66,6 +67,31 @@ describe("Topbar", () => {
     expect(screen.getByText("LOGIN")).toBeTruthy();
     expect(screen.getAllByText("0 MISSIONS · + LAUNCH")).toHaveLength(1);
     expect(screen.getByText("0 active")).toBeTruthy();
+  });
+});
+
+describe("BillingPanel", () => {
+  it("空数据时展示占位文案并标记 UNPRICED", () => {
+    render(<BillingPanel items={[]} totals={{}} />);
+    expect(screen.getByText("BILLING & USAGE-30D")).toBeTruthy();
+    expect(screen.getByText("近 30 天无 Run 记录")).toBeTruthy();
+    expect(screen.getByText("UNPRICED")).toBeTruthy();
+  });
+
+  it("有数据时展示 KPI、PRICED 状态与导出链接", () => {
+    render(
+      <BillingPanel
+        items={[{ day: "2026-12-14", runs: 3, tokens_used: 900 }]}
+        totals={{ runs: 7, tokens_used: 1200, tool_calls_used: 42, cost_usd: 0.42, cost_known_runs: 2 }}
+      />
+    );
+    expect(screen.getByText("PRICED")).toBeTruthy();
+    expect(screen.getByText("7")).toBeTruthy();
+    expect(screen.getByText("$0.4200")).toBeTruthy();
+    expect(screen.getByText("2 runs")).toBeTruthy();
+    const link = screen.getByText("$ export swarm-daily.csv") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/v1/swarm/reports/daily.csv");
+    expect(link.getAttribute("download")).toBe("");
   });
 });
 
