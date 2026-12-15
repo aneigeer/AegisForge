@@ -71,13 +71,13 @@ def test_ci_postgres_job_covers_pg_adapter_and_health_checks() -> None:
 
 
 def test_ci_frontend_build_check_guards_dist_sync() -> None:
-    """frontend-build-check 须在 Node 20 + npm 缓存下执行 tsc/build 并校验 dist 不漂移。"""
+    """frontend-build-check 须在 Node 22 + npm 缓存下执行 tsc/build 并校验 dist 不漂移。"""
     job = load_ci_workflow()["jobs"]["frontend-build-check"]
     steps = _steps(job)
     node_steps = [s for s in steps if str(s.get("uses", "")).startswith("actions/setup-node@")]
     assert node_steps, "缺少 actions/setup-node 步骤"
     with_ = node_steps[0]["with"]
-    assert str(with_["node-version"]) == "20"
+    assert str(with_["node-version"]) == "22"
     assert with_["cache"] == "npm", "必须启用 npm 依赖缓存缩短 Runner 时间"
     assert with_["cache-dependency-path"] == "apps/web/swarm-react/package-lock.json"
     frontend_steps = [s for s in steps if s.get("working-directory") == "apps/web/swarm-react"]
