@@ -47,6 +47,7 @@ import {
 } from "./components/TelemetryWidgets";
 import { buildFlowGraph } from "./graph";
 import Topbar from "./components/Topbar";
+import RawSnapshotModal from "./components/RawSnapshotModal";
 import {
   countPendingApprovals,
   countTasksByDomain,
@@ -1230,42 +1231,11 @@ export default function App() {
 
       {/* APPROVAL RAW SNAPSHOT MODAL */}
       {rawModal && (
-        <div className="modal-backdrop" onClick={() => setRawModal(null)}>
-          <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
-            <div className="panel-head">
-              <div className="panel-title">
-                <span className="badge-num">07</span>
-                <span>SERVER DISCLOSURE SNAPSHOT · {String(rawModal.approval_id ?? "")}</span>
-              </div>
-              <button type="button" onClick={() => setRawModal(null)}>
-                CLOSE
-              </button>
-            </div>
-            <pre className="raw-json">
-              {JSON.stringify(rawModal.disclosure ?? rawModal, null, 2)}
-            </pre>
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn-cta-sm"
-                onClick={() =>
-                  void decideApproval(String(rawModal.approval_id), "approve")
-                }
-              >
-                APPROVE
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={() =>
-                  void decideApproval(String(rawModal.approval_id), "reject")
-                }
-              >
-                REJECT
-              </button>
-            </div>
-          </div>
-        </div>
+        <RawSnapshotModal
+          rawModal={rawModal}
+          onClose={() => setRawModal(null)}
+          onDecide={decideApproval}
+        />
       )}
     </div>
   );
