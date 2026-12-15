@@ -180,6 +180,10 @@ jobs:
         working-directory: apps/web/swarm-react
         run: npm ci
 
+      - name: Audit production dependencies
+        working-directory: apps/web/swarm-react
+        run: npm audit --omit=dev --audit-level=high
+
       - name: TypeScript type check
         working-directory: apps/web/swarm-react
         run: npx tsc --noEmit

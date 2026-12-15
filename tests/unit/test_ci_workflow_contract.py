@@ -240,3 +240,17 @@ def test_ci_postgres_job_expands_pg_only_coverage() -> None:
         "tests/integration/test_fault_injection.py -k pg_slow_query",
     ):
         assert expected in run, f"postgres-integration 缺少新增 PG-only 覆盖: {expected}"
+
+
+def test_ci_frontend_audits_production_dependencies() -> None:
+    """frontend-build-check 须对生产依赖执行 npm audit 门禁（开发链告警不阻断）。"""
+    job = load_ci_workflow()["jobs"]["frontend-build-check"]
+    frontend_steps = [
+        step
+        for step in _steps(job)
+        if step.get("working-directory") == "apps/web/swarm-react"
+    ]
+    frontend_run = "\n".join(str(step.get("run", "")) for step in frontend_steps)
+    assert "npm audit --omit=dev --audit-level=high" in frontend_run, (
+        "frontend-build-check 必须对生产依赖执行 npm audit 门禁"
+    )

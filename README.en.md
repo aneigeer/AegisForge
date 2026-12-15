@@ -4,7 +4,7 @@
 
 [中文](README.md) | English
 
-[![AegisForge](https://img.shields.io/badge/AegisForge-V8.2-8b5cf6.svg)](docs/v8.2-ci-quality-closure-spec.json) [![Tests](https://img.shields.io/badge/Unit_Tests-2%2C573_passed-10b981.svg)](#viii-measured-baselines-and-honest-boundaries) [![Python](https://img.shields.io/badge/Python-3.12_%7C_3.13%2B-38bdf8.svg)](#vii-tests-and-ci) [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#iii-six-core-capabilities) [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins-f59e0b.svg)](docs/architecture-and-specs.md) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![AegisForge](https://img.shields.io/badge/AegisForge-V8.2-8b5cf6.svg)](docs/v8.2-ci-quality-closure-spec.json) [![Tests](https://img.shields.io/badge/Unit_Tests-2%2C580%2B_passed-10b981.svg)](#viii-measured-baselines-and-honest-boundaries) [![Python](https://img.shields.io/badge/Python-3.12_%7C_3.13%2B-38bdf8.svg)](#vii-tests-and-ci) [![Zero-Deps Core](https://img.shields.io/badge/Zero--Deps_Core_SDK-stdlib_only-6366f1.svg)](#iii-six-core-capabilities) [![Architecture](https://img.shields.io/badge/Architecture-StateGraph_%C2%B7_4_Plugins-f59e0b.svg)](docs/architecture-and-specs.md) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 > A zero-trust autonomous SecOps platform for **databases (MySQL 8 / PostgreSQL 16 measured)** and **backend source /
 > cloud-native manifests (K8s and Host offline read-only observation wired in)**: deterministic **StateGraph**
@@ -138,7 +138,7 @@ GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers th
 
 | Item | Measured | Notes / evidence |
 | --- | --- | --- |
-| Full unit suite & invariant gate | **2,570+ passed · 6+5 caught** | `ci_check.ps1` plus [verify_invariants.py](scripts/verify_invariants.py) `--self-test`, exit code 0 |
+| Full unit suite & invariant gate | **2,580+ passed · 6+5 caught** | `ci_check.ps1` plus [verify_invariants.py](scripts/verify_invariants.py) `--self-test`, exit code 0 |
 | Swarm concurrency & PG isolated rerun | **33 passed · 0 failed** | MySQL 8 swarm / V7.2 lease concurrency / PG 16 live; cross-host `datadir` check fails closed |
 | Zero-extra venv smoke | **passes** | Fresh venv, `pip install --no-deps .`; all four CLI entries run |
 | Side-effect / hard-negative / holdout | **4 → 0 · 5/36 · 0.625 → 0.9375** | 15-case range zeroed; 36 traps at 13.89% FP; 16 disjoint holdout samples, `leakage = 0` |

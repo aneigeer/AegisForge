@@ -5,10 +5,6 @@
 
 ## [Unreleased]
 
-（暂无待归档变更）
-
-## [V8.4] - 2026-12-15
-
 ### Added
 
 - CI 新增 `docker-image-build` job：真实构建 API/Worker 镜像并断言 `/swarm-next` 的 `dist/index.html` 存在、`.env` 与 `node_modules` 不入镜像（`.dockerignore` 实效验证）。
@@ -23,7 +19,7 @@
 - 拆解五个高复杂度热点函数并保持行为等价：`run_bounded_rsi_loop`、`AgentRuntime.run_task`、`ApprovalService.create`、`analyze_slow_query`、`AgentLoop.run`。
 - `pyproject.toml` 明确 `sandbox/otel/worm/kms` 四个空 extra 为纯标准库兼容别名。
 - `.gitignore` 为 `apps/web/swarm-react/dist/` 增加反向例外，确保前端构建产物可随仓库提交。
-- `CHANGELOG.md` 按 V8.x 里程碑归档 V8.0–V8.4，合并重复 Security 小节；中文 `README.md` 同步至 V8.3。
+- `CHANGELOG.md` 按 V8.x 里程碑归档 V8.0–V8.3，合并重复 Security 小节；中文 `README.md` 同步至 V8.3。
 
 ### Security
 

@@ -118,7 +118,7 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：覆盖
 
 | 项目 | 实测值 | 说明 / 证据 |
 | --- | --- | --- |
-| 全量单元测试 & 不变量门禁 | **2,570+ passed · 6+5 全捕获** | `ci_check.ps1` + [verify_invariants.py](scripts/verify_invariants.py) `--self-test` 退出码 0 |
+| 全量单元测试 & 不变量门禁 | **2,580+ passed · 6+5 全捕获** | `ci_check.ps1` + [verify_invariants.py](scripts/verify_invariants.py) `--self-test` 退出码 0 |
 | 蜂群并发 + PG 隔离集成复测 | **33 passed · 0 failed** | MySQL 8 蜂群 / V7.2 租约并发 / PG 16 实跑通过；离线非同机 `datadir` 检查严格 fail-closed |
 | 零额外依赖 venv 冒烟 | **通过** | `pip install --no-deps .` 下四个 CLI 入口全部跑通 |
 | Side-Effect / Hard-Negative / Holdout | **4 → 0 · 5/36 · 0.625 → 0.9375** | 15 条靶场副作用清零；36 条陷阱误报 13.89%；16 条零重叠 Holdout `leakage = 0` |
