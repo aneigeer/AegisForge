@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 from uuid import uuid4
 
@@ -26,10 +27,10 @@ from core.approval.models import ApprovalDetail, ApprovalStatus
 from core.gateway.envelope import build_envelope, sign_envelope
 from core.gateway.leases import LeaseRepository, LeaseService
 from core.gateway.tool_gateway import ToolGateway
-from core.security.models import AuthMethod, Principal
+from core.security.models import AuthMethod, Principal, WorkerLease
 from core.security.policy import PolicyEngine
 from core.security.roles import Role
-from core.tasks.models import TaskStatus
+from core.tasks.models import Task, TaskStatus
 from core.tasks.repository import TaskRepository
 from core.tasks.service import TaskService
 from core.tools.contracts import ToolContext, ToolStatus
@@ -186,8 +187,9 @@ def _execute(
     return stack["gateway"].execute(envelope, params)
 
 
-def test_advance_then_revert_with_independent_approvals(stack, rw_client) -> None:
-    _reset(rw_client, "pending")
+@pytest.fixture
+def leased_task(stack: dict[str, Any]) -> Iterator[tuple[Task, WorkerLease]]:
+    """释放当前用例的租约，避免占用后续队列测试所需的环境锁。"""
     task = _executing_task(stack)
     lease = stack["lease_service"].acquire(
         worker_id="worker_p2_status",
@@ -196,6 +198,15 @@ def test_advance_then_revert_with_independent_approvals(stack, rw_client) -> Non
         environment_id=task.environment_id,
         ttl_s=60,
     )
+    try:
+        yield task, lease
+    finally:
+        stack["lease_service"].release(lease.lease_id, lease.worker_id, lease.fencing_token)
+
+
+def test_advance_then_revert_with_independent_approvals(stack, rw_client, leased_task) -> None:
+    _reset(rw_client, "pending")
+    task, lease = leased_task
 
     forward = _params("pending", "paid")
     forward_approval = _approved(stack, task, tool_name=ADVANCE_TOOL_NAME, params=forward)
@@ -234,16 +245,9 @@ def test_advance_then_revert_with_independent_approvals(stack, rw_client) -> Non
     assert _status(rw_client) == "pending", "补偿必须把状态写回执行前"
 
 
-def test_revert_with_original_approval_is_denied(stack, rw_client) -> None:
+def test_revert_with_original_approval_is_denied(stack, rw_client, leased_task) -> None:
     _reset(rw_client, "pending")
-    task = _executing_task(stack)
-    lease = stack["lease_service"].acquire(
-        worker_id="worker_p2_status",
-        task_id=task.task_id,
-        tenant_id=TENANT_ID,
-        environment_id=task.environment_id,
-        ttl_s=60,
-    )
+    task, lease = leased_task
     forward = _params("pending", "paid")
     approval = _approved(stack, task, tool_name=ADVANCE_TOOL_NAME, params=forward)
     assert (
@@ -273,16 +277,9 @@ def test_revert_with_original_approval_is_denied(stack, rw_client) -> None:
     assert _status(rw_client) == "paid", "被拒的补偿不得改动目标行"
 
 
-def test_preflight_denial_does_not_consume_approval(stack, rw_client) -> None:
+def test_preflight_denial_does_not_consume_approval(stack, rw_client, leased_task) -> None:
     _reset(rw_client, "cancelled")
-    task = _executing_task(stack)
-    lease = stack["lease_service"].acquire(
-        worker_id="worker_p2_status",
-        task_id=task.task_id,
-        tenant_id=TENANT_ID,
-        environment_id=task.environment_id,
-        ttl_s=60,
-    )
+    task, lease = leased_task
     # 审批针对 pending→paid，但库里已是 cancelled → preflight 命中 0 行。
     approval = _approved(
         stack, task, tool_name=ADVANCE_TOOL_NAME, params=_params("pending", "paid")

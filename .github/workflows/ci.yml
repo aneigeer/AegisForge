@@ -127,6 +127,16 @@ jobs:
   postgres-integration:
     runs-on: ubuntu-latest
     services:
+      # PostgreSQL adapter API requests use the MySQL control database.
+      mysql:
+        image: mysql:8.0.46
+        env:
+          MYSQL_ROOT_PASSWORD: CHANGE_ME_CI_ROOT
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=TCP -h 127.0.0.1 --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=20
       postgres:
         image: postgres:16
         env:
@@ -156,6 +166,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+      - name: Bootstrap MySQL control database
+        env:
+          DG_ADMIN_DSN: mysql://root:CHANGE_ME_CI_ROOT@127.0.0.1:3306/mysql?charset=utf8mb4
+          DG_RO_PASSWORD: CHANGE_ME_CI_RO
+          DG_RW_PASSWORD: CHANGE_ME_CI_RW
+          DG_CONTROL_PASSWORD: CHANGE_ME_CI_CONTROL
+        run: python scripts/bootstrap_mysql.py
       - name: Bootstrap PostgreSQL lab
         run: python scripts/bootstrap_pg_lab.py
       - name: Run PostgreSQL integration tests

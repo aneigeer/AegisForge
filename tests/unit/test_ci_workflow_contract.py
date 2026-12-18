@@ -55,6 +55,14 @@ def test_ci_unit_jobs_cover_distinct_python_versions() -> None:
         assert "docker compose config" in text, f"{name} 必须保留 compose 静态校验"
 
 
+def test_ci_postgres_api_has_mysql_control_database() -> None:
+    """PG 工具通过真实 API 调用，需要先初始化 MySQL 控制库。"""
+    job = load_ci_workflow()["jobs"]["postgres-integration"]
+    assert job["services"]["mysql"]["image"].startswith("mysql:")
+    run = _run_text(job)
+    assert run.index("python scripts/bootstrap_mysql.py") < run.index("test_adapter_api.py")
+
+
 def test_ci_postgres_job_covers_pg_adapter_and_health_checks() -> None:
     """postgres-integration 末步须同时覆盖 PG 连接/MCP/适配器注册表/健康检查四类用例。"""
     job = load_ci_workflow()["jobs"]["postgres-integration"]
