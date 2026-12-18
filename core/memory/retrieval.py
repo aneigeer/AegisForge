@@ -1,4 +1,4 @@
-"""P3-T2：Hybrid 检索（结构化硬过滤 + 词法打分），只吐出"可被诊断引用"的知识。
+"""P3-T2：Hybrid 检索（结构化硬过滤 + BM25 词法打分 + 可选语义融合）。
 
 为什么不是向量检索：本环境**没有** embedding 传输（`model_role_models` 的
 `embedding` 角色在注册期即被拒绝），凭空造一个"语义相似度"就是伪能力（INV-06）。
@@ -6,9 +6,11 @@
 
 1. **结构化先筛**（交给 `MemoryConflictResolver`）：租户 / 引擎 / 版本 / Adapter /
    能力 / 环境指纹 / 风险 / 可索引 / 有效期，任一不符即出局；冲突条目同样出局；
-2. **词法再排**：把查询 `text` 与条目 `content` 展开成 token 集合，按重叠率打分
-   （ASCII 词 + 中文 2-gram），同分按 `validation_level` → `revision` → `knowledge_id`
-   确定排序，**不用随机、不用时钟**；
+2. **BM25 再排**：确定性 Okapi BM25（k1=1.5, b=0.75），对查询与条目 `content`
+   的分词（ASCII 词 + 中文 2-gram）按词频、文档长度与逆文档频率打分；支持可选注入
+   `semantic_scorer`，得分钳位到 [0.0, 1.0] 后按 `semantic_weight` 线性融合。
+   无随机、无系统时钟、无外部网络、无跨调用可变缓存；同分按 `validation_level` →
+   `revision` → `knowledge_id` 确定排序；
 3. **防守复核**：即使上游过滤有漏，也再次校验租户/引擎/状态/两级确认，
    不满足直接以 `RETRIEVER_GUARD_*` 出局（纵深防御，不依赖单一层）。
 
@@ -18,8 +20,9 @@
 
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -38,16 +41,28 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 #: 停用词极少：只去掉明显无信息量的英文词，避免把查询打成碎片。
 _STOPWORDS = frozenset({"the", "and", "for", "with", "from", "that", "this", "is", "of"})
 
+_BM25_K1 = 1.5
+_BM25_B = 0.75
+
+
+def _token_frequencies(text: str) -> dict[str, int]:
+    """确定性词频统计：ASCII 词（≥2 字符）+ 中文 2-gram，计数保留重复出现。"""
+    lowered = str(text or "").lower()
+    counts: dict[str, int] = {}
+    for token in _ASCII_RE.findall(lowered):
+        if token in _STOPWORDS:
+            continue
+        counts[token] = counts.get(token, 0) + 1
+    cjk = _CJK_RE.findall(lowered)
+    for index in range(len(cjk) - 1):
+        gram = cjk[index] + cjk[index + 1]
+        counts[gram] = counts.get(gram, 0) + 1
+    return counts
+
 
 def tokenize(text: str) -> frozenset[str]:
     """确定性分词：ASCII 词（≥2 字符）+ 中文 2-gram。"""
-    lowered = str(text or "").lower()
-    tokens = {token for token in _ASCII_RE.findall(lowered) if token not in _STOPWORDS}
-    cjk = _CJK_RE.findall(lowered)
-    tokens.update(
-        "".join(cjk[index : index + 2]) for index in range(len(cjk) - 1)
-    )
-    return frozenset(tokens)
+    return frozenset(_token_frequencies(text))
 
 
 def _flatten(value: Any) -> str:
@@ -56,6 +71,46 @@ def _flatten(value: Any) -> str:
     if isinstance(value, (list, tuple, set)):
         return " ".join(_flatten(item) for item in value)
     return str(value)
+
+
+def _clamp_weight(value: object) -> float:
+    try:
+        weight = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(weight):
+        return 0.0
+    return max(0.0, min(1.0, weight))
+
+
+def _clamp_semantic(value: object) -> float:
+    try:
+        score = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(score):
+        return 0.0
+    return max(0.0, min(1.0, score))
+
+
+def _bm25_score(
+    matched_terms: tuple[str, ...],
+    term_counts: dict[str, int],
+    doc_len: int,
+    idf: dict[str, float],
+    avgdl: float,
+) -> float:
+    """标准 Okapi BM25 线性累加；空匹配/空文档直接 0.0。"""
+    if not matched_terms or doc_len <= 0 or avgdl <= 0.0:
+        return 0.0
+    norm = _BM25_K1 * (1.0 - _BM25_B + _BM25_B * (doc_len / avgdl))
+    score = 0.0
+    for term in matched_terms:
+        tf = term_counts.get(term, 0)
+        if tf <= 0:
+            continue
+        score += idf.get(term, 0.0) * (tf * (_BM25_K1 + 1.0)) / (tf + norm)
+    return score
 
 
 @dataclass(frozen=True)
@@ -93,7 +148,7 @@ class RetrievalOutcome:
 
 @dataclass(frozen=True)
 class HybridRetriever:
-    """结构化过滤 + 词法打分；无随机、无系统时钟（`now` 由调用方注入）。"""
+    """结构化过滤 + BM25 打分；无随机、无系统时钟（`now` 由调用方注入）。"""
 
     max_hits: int = 5
     min_score: float = 0.0
@@ -109,21 +164,61 @@ class HybridRetriever:
         query: MemoryQuery,
         entries: Sequence[KnowledgeEntry],
         now: datetime | None = None,
+        semantic_scorer: Callable[[str, KnowledgeEntry], float] | None = None,
+        semantic_weight: float = 0.0,
     ) -> RetrievalOutcome:
         resolution = self.resolver.resolve(query=query, entries=list(entries), now=now)
         excluded: list[tuple[str, str]] = list(resolution.excluded)
 
         query_terms = tokenize(query.text)
-        scored: list[RetrievalHit] = []
+        # 先完成防守复核并在本地构建候选语料（不跨调用缓存，保证无全局可变状态）。
+        candidates: list[tuple[KnowledgeEntry, dict[str, int], int]] = []
         for entry in resolution.available:
             guard = self._guard(entry, query)
             if guard is not None:
                 excluded.append((entry.knowledge_id, guard))
                 continue
-            doc_terms = tokenize(_flatten(entry.content))
-            matched = tuple(sorted(query_terms & doc_terms))
-            score = (len(matched) / len(query_terms)) if query_terms else 0.0
-            if query_terms and score < self.min_score:
+            term_counts = _token_frequencies(_flatten(entry.content))
+            candidates.append((entry, term_counts, sum(term_counts.values())))
+
+        corpus_size = len(candidates)
+        avgdl = (
+            sum(doc_len for _, _, doc_len in candidates) / corpus_size
+            if corpus_size
+            else 0.0
+        )
+        # 文档频率与 IDF 仅按查询词计算；排序遍历保证浮点累加顺序确定。
+        doc_freq: dict[str, int] = {}
+        for _, term_counts, _ in candidates:
+            for term in term_counts:
+                doc_freq[term] = doc_freq.get(term, 0) + 1
+        idf: dict[str, float] = {}
+        for term in sorted(query_terms):
+            frequency = doc_freq.get(term, 0)
+            if frequency > 0:
+                idf[term] = math.log(
+                    1.0 + (corpus_size - frequency + 0.5) / (frequency + 0.5)
+                )
+            else:
+                idf[term] = 0.0
+
+        weight = _clamp_weight(semantic_weight)
+        use_semantic = semantic_scorer is not None and weight > 0.0
+
+        scored: list[RetrievalHit] = []
+        for entry, term_counts, doc_len in candidates:
+            matched = tuple(sorted(term for term in query_terms if term in term_counts))
+            lexical = _bm25_score(matched, term_counts, doc_len, idf, avgdl)
+            if use_semantic:
+                try:
+                    raw_semantic = semantic_scorer(query.text, entry)
+                except Exception:  # noqa: BLE001 - 外部打分器异常按 0 处理，不阻断检索
+                    raw_semantic = 0.0
+                semantic = _clamp_semantic(raw_semantic)
+                score = (1.0 - weight) * lexical + weight * semantic
+            else:
+                score = lexical
+            if (query_terms or use_semantic) and score < self.min_score:
                 excluded.append((entry.knowledge_id, "BELOW_MIN_SCORE"))
                 continue
             scored.append(

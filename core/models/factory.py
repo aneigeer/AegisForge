@@ -17,12 +17,20 @@ def build_model_gateway(
 ) -> ModelGateway | DisabledModelGateway:
     provider = settings.model_provider
     role_models = dict(getattr(settings, "model_role_models", None) or {})
-    role_models = dict(getattr(settings, "model_role_models", None) or {})
     if provider == "disabled":
         # A9（设计 §6.5）：provider=disabled 必须可构造，返回占位网关而不是
         # 装配期抛 ConfigError；所有调用抛 ModelUnavailableError，由降级路径兜住。
         return DisabledModelGateway()
     if provider == "fake":
+        if str(getattr(settings, "env", "") or "").strip().lower() == "prod":
+            raise ConfigError(
+                "生产环境禁止加载 fake 测试模型适配器（FAKE_PROVIDER_FORBIDDEN_IN_PROD）",
+                details={
+                    "reason": "FAKE_PROVIDER_FORBIDDEN_IN_PROD",
+                    "env": "prod",
+                    "model_provider": provider,
+                },
+            )
         if role_models:
             raise ConfigError(
                 "角色路由仅支持 openai_compat：fake 为单桩适配器，无法按角色区分模型",

@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from core.errors import QuotaExceededError
+from core.primitives import QuotaGuardProtocol
 
 
 @dataclass
@@ -28,7 +29,7 @@ class QuotaState:
 
 
 @dataclass
-class TenantQuota:
+class TenantQuota(QuotaGuardProtocol):
     """租户配额守卫；`max_calls`/`max_tokens` 为 ``None`` 表示该维度不限。"""
 
     tenant_id: str
@@ -63,6 +64,16 @@ class TenantQuota:
                 self._state.exhausted = True
                 self._reject("CALL_BUDGET_EXCEEDED")
             self._state.calls += 1
+
+    def rollback_call(self) -> None:
+        """撤销一次尚未真正发起调用的记数（供 CompositeQuotaGuard 失败回滚）。
+
+        仅在 `CompositeQuotaGuard` 组合调用中由前序守卫拒绝时使用；不会触碰
+        `exhausted`/`last_reason`，也不会把计数减到负数。
+        """
+        with self._lock:
+            if self._state.calls > 0:
+                self._state.calls -= 1
 
     def record_tokens(self, tokens: int) -> None:
         """调用后累加实测 token；超额只标记耗尽，不回滚已完成的调用。"""

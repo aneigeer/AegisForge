@@ -8,8 +8,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -74,10 +75,77 @@ class DatabaseAdapter(Protocol):
     ) -> ToolResult: ...
 
 
+@runtime_checkable
+class McpToolBridgeProtocol(Protocol):
+    """MCP 风格只读工具桥接统一契约（MySQL / PostgreSQL 对称）。"""
+
+    engine: DbEngine
+
+    def list_tools(self) -> list[dict[str, Any]]: ...
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        context: ToolContext,
+    ) -> ToolResult: ...
+
+
+def verify_adapter_contract(adapter: DatabaseAdapter) -> list[str]:
+    """机械核验数据库适配器是否满足 DatabaseAdapter 契约。
+
+    核验项：`engine` 为 `DbEngine` 枚举、`adapter_version` / `database_id` 非空、
+    `probe_capabilities` / `tool_specs` / `call_tool` 可调用，且 `tool_specs()`
+    暴露的全部工具 `side_effect == "read"`。返回空列表表示合规；否则返回逐条违规说明。
+    """
+    violations: list[str] = []
+    engine = getattr(adapter, "engine", None)
+    if not isinstance(engine, DbEngine):
+        violations.append("engine 缺失或不是 DbEngine 枚举")
+
+    for attr in ("adapter_version", "database_id"):
+        try:
+            value = getattr(adapter, attr, None)
+        except Exception as exc:  # noqa: BLE001 - 契约核验不得因属性异常中断
+            violations.append(f"{attr} 读取失败：{type(exc).__name__}")
+            continue
+        if not isinstance(value, str) or not value.strip():
+            violations.append(f"{attr} 缺失或不是非空字符串")
+
+    for method_name in ("probe_capabilities", "tool_specs", "call_tool"):
+        if not callable(getattr(adapter, method_name, None)):
+            violations.append(f"缺少可调用方法 {method_name}")
+
+    specs_method = getattr(adapter, "tool_specs", None)
+    if callable(specs_method):
+        try:
+            specs = list(specs_method())
+        except Exception as exc:  # noqa: BLE001 - 返回违规说明而不是抛出
+            violations.append(
+                f"tool_specs() 调用失败：{type(exc).__name__}: {exc}"
+            )
+        else:
+            for index, spec in enumerate(specs):
+                definition = getattr(spec, "definition", None)
+                if definition is None:
+                    violations.append(f"工具规格第 {index} 项缺少 definition")
+                    continue
+                name = str(getattr(definition, "name", f"#{index}"))
+                side_effect = getattr(definition, "side_effect", None)
+                if side_effect != "read":
+                    violations.append(
+                        f"工具 {name} 的 side_effect={side_effect!r}，必须为 'read'"
+                    )
+    return violations
+
+
 __all__ = [
     "AdapterToolSpec",
     "CapabilityReport",
     "CapabilityStatus",
     "DatabaseAdapter",
     "DbEngine",
+    "McpToolBridgeProtocol",
+    "verify_adapter_contract",
 ]

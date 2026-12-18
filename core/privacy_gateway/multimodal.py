@@ -45,6 +45,56 @@ _SQL_HINT_RE = re.compile(
 )
 _SQL_STRUCTURE_RE = re.compile(r"\b(?:FROM|WHERE|JOIN|INTO|TABLE|DATABASE|USER|ROLE)\b", re.IGNORECASE)
 _PII_TOKEN_PREFIX = "__PII_"
+_CREDENTIAL_PLACEHOLDER = "<key>"
+# 截断 / 未闭合 PEM 头（rules.PRIVATE_KEY_RE 要求完整 END 标记，这里做兜底）。
+_TRUNCATED_PEM_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE)-----[\s\S]*"
+)
+
+
+def _mask_credential_group(match: re.Match[str], group_index: int) -> str:
+    """保留键名前缀（如 ``password:``），仅把值替换为占位符。"""
+    offset = match.start(group_index) - match.start(0)
+    return match.group(0)[:offset] + _CREDENTIAL_PLACEHOLDER
+
+
+def _scrub_residual_credentials(text: str) -> str:
+    """高危凭据二次兜底扫描：与主脱敏引擎共用 `core.redaction.rules` 规则源。
+
+    只用于自由文本模态的 mask 出口：命中即不可逆地替换为 ``<key>``，
+    不写入映射表（凭据永不还原为明文）。掩码令牌（``__IDENT_*`` / ``__PII_*``）
+    不匹配这些凭据正则，保持可逆还原语义不受影响。
+
+    延迟导入 `core.redaction.rules`：本模块会被 `core.guardrails` 间接引入，
+    顶层导入 `core.redaction` 包会连带 pydantic，破坏 INV-01 的纯标准库隔离链。
+    """
+    if not text:
+        return text
+    try:
+        from core.redaction import rules
+    except ImportError:
+        # 最小 -S 运行时（未安装 pydantic 等第三方依赖）退回既有可逆脱敏结果，
+        # 不破坏 verify_invariants.py 的零依赖独立导入门禁；正常运行时始终走权威规则。
+        return text
+
+    full_jwt = re.compile(rules.JWT_RE.pattern + r"[A-Za-z0-9_\-]*")
+    redacted = rules.CONNECTION_STRING_RE.sub(_CREDENTIAL_PLACEHOLDER, text)
+    redacted = rules.PRIVATE_KEY_RE.sub(_CREDENTIAL_PLACEHOLDER, redacted)
+    redacted = rules.CERTIFICATE_RE.sub(_CREDENTIAL_PLACEHOLDER, redacted)
+    redacted = _TRUNCATED_PEM_RE.sub(_CREDENTIAL_PLACEHOLDER, redacted)
+    redacted = full_jwt.sub(_CREDENTIAL_PLACEHOLDER, redacted)
+    redacted = rules.JWT_RE.sub(_CREDENTIAL_PLACEHOLDER, redacted)
+    redacted = rules.BEARER_TOKEN_RE.sub(_CREDENTIAL_PLACEHOLDER, redacted)
+    redacted = rules.API_KEY_ASSIGN_RE.sub(
+        lambda match: _mask_credential_group(match, 2), redacted
+    )
+    redacted = rules.PASSWORD_ASSIGN_RE.sub(
+        lambda match: _mask_credential_group(match, 2), redacted
+    )
+    redacted = rules.TOKEN_ASSIGN_RE.sub(
+        lambda match: _mask_credential_group(match, 2), redacted
+    )
+    return redacted
 
 
 class ModalityStructureError(ValueError):
@@ -119,8 +169,10 @@ class TextModalityHandler:
         return 0.1
 
     def mask(self, payload: str) -> tuple[str, dict[str, str]]:
-        # 显式 TEXT 模态走纯自由文本脱敏，避免英文缩写撇号+SQL动词触发 SqlSyntaxValidationError
-        return self._redactor.redact_free_text(payload)
+        # 显式 TEXT 模态走纯自由文本脱敏，避免英文缩写撇号+SQL动词触发 SqlSyntaxValidationError；
+        # 之后复用 rules.py 做高危凭据二次兜底扫描（JWT/PEM/Bearer/DSN/口令赋值等）。
+        masked, mapping = self._redactor.redact_free_text(payload)
+        return _scrub_residual_credentials(masked), mapping
 
     def unmask(self, payload: str, mapping: Mapping[str, str]) -> str:
         return self._redactor.restore_inbound(payload, dict(mapping))

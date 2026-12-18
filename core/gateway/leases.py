@@ -17,6 +17,7 @@ from core.errors import (
     WorkerConflictError,
     WorkerLeaseInvalidError,
 )
+from core.primitives import is_lease_expired, validate_fencing_token
 from core.security.models import LeaseStatus, WorkerLease
 from core.tasks.models import new_id, utc_now
 from database.mysql.connection import MysqlClient
@@ -36,12 +37,6 @@ def _from_db(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value.replace(tzinfo=timezone.utc)
-
-
-def _normalize_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 class LeaseRepository:
@@ -184,7 +179,7 @@ class LeaseService:
         now = utc_now()
         active = self._repository.get_active(task_id)
         if active is not None:
-            if _normalize_utc(active.expires_at) > now:
+            if not is_lease_expired(active.expires_at, now):
                 raise WorkerConflictError(
                     "任务已有活动 Worker 租约",
                     details={
@@ -292,20 +287,16 @@ class LeaseService:
                 "租约不是活动状态",
                 details={"lease_id": lease_id, "status": lease.status.value},
             )
-        if _normalize_utc(lease.expires_at) <= now:
+        if is_lease_expired(lease.expires_at, now):
             raise WorkerLeaseInvalidError(
                 "租约已过期", details={"lease_id": lease_id}
             )
         max_token = self._repository.max_fencing_token(task_id)
-        if fencing_token < max_token:
-            raise FencingTokenStaleError(
-                "fencing token 已过期",
-                details={
-                    "lease_id": lease_id,
-                    "fencing_token": fencing_token,
-                    "current_max_token": max_token,
-                },
-            )
+        validate_fencing_token(
+            current_token=max_token,
+            incoming_token=fencing_token,
+            resource_id=lease_id,
+        )
         if fencing_token != lease.fencing_token:
             # 防御伪造的更高 token：必须与当前活动租约完全一致。
             raise FencingTokenStaleError(
@@ -320,7 +311,7 @@ class LeaseService:
 
     # ---- maintenance ---------------------------------------------------
     def expire_stale(self, now: datetime | None = None) -> int:
-        return self._repository.expire_stale(_normalize_utc(now or utc_now()))
+        return self._repository.expire_stale(now or utc_now())
 
     # ---- internals -----------------------------------------------------
     def _raise_invalid_or_stale(
@@ -341,20 +332,16 @@ class LeaseService:
                 "租约不属于该 Worker",
                 details={"lease_id": lease_id, "worker_id": worker_id},
             )
-        if _normalize_utc(lease.expires_at) <= now:
+        if is_lease_expired(lease.expires_at, now):
             raise WorkerLeaseInvalidError(
                 "租约已过期", details={"lease_id": lease_id}
             )
         max_token = self._repository.max_fencing_token(lease.task_id)
-        if fencing_token < max_token:
-            raise FencingTokenStaleError(
-                "fencing token 已过期",
-                details={
-                    "lease_id": lease_id,
-                    "fencing_token": fencing_token,
-                    "current_max_token": max_token,
-                },
-            )
+        validate_fencing_token(
+            current_token=max_token,
+            incoming_token=fencing_token,
+            resource_id=lease_id,
+        )
         if fencing_token != lease.fencing_token:
             raise WorkerLeaseInvalidError(
                 "fencing token 与租约不匹配",

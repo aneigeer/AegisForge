@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import pymysql
 
 from core.errors import FencingTokenStaleError, StateConflictError, TaskNotFoundError
+from core.primitives import FencingLeaseProtocol, is_lease_expired
 from core.swarm.models import db_now
 from core.tasks.models import new_id
 from database.mysql.connection import MysqlClient
@@ -19,7 +20,7 @@ _SCHED = "dg_system.swarm_scheduler_leases"
 
 
 @dataclass(frozen=True)
-class LeaseHandle:
+class LeaseHandle(FencingLeaseProtocol):
     lease_id: str
     tenant_id: str
     run_id: str
@@ -311,7 +312,9 @@ class SchedulerLease:
                     )
                     conn.commit()
                     return SchedulerLeaseHandle(lock_name, holder_id, 1, expires)
-                if str(row["holder_id"]) != holder_id and row["expires_at"] > now:
+                if str(row["holder_id"]) != holder_id and not is_lease_expired(
+                    row["expires_at"], now
+                ):
                     conn.rollback()
                     return None
                 generation = int(row["fencing_gen"]) + 1

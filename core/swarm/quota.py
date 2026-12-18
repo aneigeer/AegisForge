@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from core.errors import QuotaExceededError
+from core.primitives import QuotaGuardProtocol
 from core.swarm.models import db_now
 
 _RUNS = "dg_system.swarm_runs"
@@ -28,7 +29,7 @@ def _day_start(now: datetime) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-class SwarmDailyQuota:
+class SwarmDailyQuota(QuotaGuardProtocol):
     """按租户当日累计用量阻断模型调用。"""
 
     def __init__(

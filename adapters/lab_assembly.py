@@ -33,6 +33,7 @@ from core.approval.repository import ApprovalRepository
 from core.approval.service import ApprovalService
 from core.audit.service import AuditService
 from core.config import Settings
+from core.errors import ConfigError
 from core.execution.step_records import StepRecordRepository
 from core.tasks.repository import TaskRepository
 from core.tools.executor import ToolExecutor
@@ -55,21 +56,45 @@ def is_lab_mysql_target(
     return status == LAB_ENVIRONMENT_STATUS and engine == LAB_WRITE_ENGINE
 
 
+def _is_prod_env(app_env: str | None) -> bool:
+    return str(app_env or "").strip().lower() == "prod"
+
+
+def _is_lab_write_tool(name: str, side_effect: str) -> bool:
+    if side_effect != "write":
+        return False
+    if name in {LAB_WRITE_TOOL_NAME, ADVANCE_TOOL_NAME, REVERT_TOOL_NAME}:
+        return True
+    return name.startswith("lab_") or "_lab_" in name
+
+
 def build_lab_registry(
     base: ToolRegistry | None = None,
     environment_row: Mapping[str, Any] | None = None,
     db_engine: str | None = None,
+    *,
+    app_env: str | None = None,
 ) -> ToolRegistry:
     """复制 `base` 并把**受控写工具集合**注册进 LAB+mysql 的注册表。
 
     - `base` 为 None 时以只读观察器集合为底。
     - 非 LAB / 非 mysql / 未给环境事实 → 不注册写工具（fail closed）。
+    - `app_env == "prod"` → 拒绝注册任何 lab 写工具（即使目标行标记为 LAB）。
     """
+    prod = _is_prod_env(app_env)
     registry = ToolRegistry()
     origin = base if base is not None else build_observer_registry()
     for name in origin.names():
-        registry.register(origin.get(name))
-    if is_lab_mysql_target(environment_row, db_engine):
+        tool = origin.get(name)
+        definition = getattr(tool, "definition", None)
+        if (
+            prod
+            and definition is not None
+            and _is_lab_write_tool(definition.name, definition.side_effect)
+        ):
+            continue
+        registry.register(tool)
+    if not prod and is_lab_mysql_target(environment_row, db_engine):
         # P2-T3：三个写工具各管一件事，且都带 preflight/爆炸半径/补偿声明：
         # note 单列更新、状态前进、状态回退（补偿专用，必须新审批）。
         for name, factory in (
@@ -98,11 +123,18 @@ def build_lab_stack(
     `registry` / `prepare_probe` / `repository` / `audit` / `step_records` /
     `approvals` / `executor` / `environment_row` / `db_engine` / `archive`。
     """
+    app_env = str(getattr(settings, "env", "") or "").strip()
+    if app_env.lower() == "prod":
+        raise ConfigError(
+            "生产环境禁止装配 LAB 靶场写工具执行栈（LAB_STACK_FORBIDDEN_IN_PROD）",
+            details={"reason": "LAB_STACK_FORBIDDEN_IN_PROD", "env": "prod"},
+        )
     db_engine = str(environment_row.get("db_engine") or "")
     registry = build_lab_registry(
         base_registry if base_registry is not None else build_observer_registry(),
         environment_row,
         db_engine,
+        app_env=app_env or None,
     )
     repository = TaskRepository(control_client)
     audit = AuditService(repository, archive=archive)
