@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from abc import ABC, abstractmethod
 
-from core.models.contracts import ModelRequest, ModelResponse, ModelUsage
+from core.models.contracts import ModelRequest, ModelResponse, ModelUsage, ToolCallItem
 
 
 class ModelAdapter(ABC):
@@ -18,6 +19,8 @@ class ModelAdapter(ABC):
     provider: str = "unknown"
     adapter_version: str = "0.1.0"
     model_name: str = "unknown"
+    #: 是否支持 OpenAI 兼容原生 tools/tool_calls 协议；默认 False（安全回落结构化 JSON）。
+    supports_native_tools: bool = False
 
     @property
     def model_version(self) -> str:
@@ -27,6 +30,19 @@ class ModelAdapter(ABC):
     def complete(self, request: ModelRequest) -> ModelResponse:
         """执行一次模型调用，返回标准化响应。"""
 
+    async def acomplete(self, request: ModelRequest) -> ModelResponse:
+        """默认异步入口：同步只读适配器回落到线程池，不阻塞事件循环。"""
+        return await asyncio.to_thread(self.complete, request)
+
+    def close(self) -> None:
+        """释放同步传输资源；默认无资源可释放。"""
+
+    async def aclose(self) -> None:
+        """释放异步传输资源（幂等）；默认回落到同步 ``close``。"""
+        close = getattr(self, "close", None)
+        if callable(close):
+            close()
+
     def make_response(
         self,
         text: str,
@@ -35,6 +51,7 @@ class ModelAdapter(ABC):
         usage: ModelUsage | None = None,
         finish_reason: str = "stop",
         started: float | None = None,
+        tool_calls: list[ToolCallItem] | None = None,
     ) -> ModelResponse:
         """统一填充 model_version/provider/adapter_version/latency_ms。"""
         started_at = started if started is not None else time.perf_counter()
@@ -46,6 +63,7 @@ class ModelAdapter(ABC):
             usage=usage or ModelUsage(),
             latency_ms=round(max(time.perf_counter() - started_at, 0.0) * 1000, 2),
             finish_reason=finish_reason,
+            tool_calls=list(tool_calls or []),
         )
 
 

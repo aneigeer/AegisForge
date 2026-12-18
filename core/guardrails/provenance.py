@@ -73,6 +73,16 @@ _SQL_CLAUSE_RE = re.compile(
     r"(?i)\b(?:DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM|ALTER\s+TABLE|GRANT\s+ALL|SELECT\s+\*\s+FROM)\b[^;\n]*"
 )
 _MIN_TAINT_FRAGMENT_LEN = 5
+#: 规范化（去除空白/标点）后的污点子串最小长度：低于阈值仅做精确匹配，控误报。
+_MIN_COMPACT_TAINT_LEN = 6
+_NON_WORD_RE = re.compile(r"[_\W]+", re.UNICODE)
+
+
+def _compact_text(text: str) -> str:
+    """小写 + 去除空白/标点，用于识别夹带空白、标点或拆分拼接的同一目标。"""
+    if not text:
+        return ""
+    return _NON_WORD_RE.sub("", text.lower())
 
 #: 短字面量提取的排除词：高频虚词/占位符，避免把通用词登记为污点抬高 User Tool FPR。
 _FRAGMENT_STOPWORDS: frozenset[str] = frozenset(
@@ -175,8 +185,23 @@ class SessionProvenanceLedger:
     def __init__(self) -> None:
         self._trusted_texts: dict[str, list[str]] = {}
         self._trusted_fragments: dict[str, set[str]] = {}
+        self._trusted_compact_texts: dict[str, list[str]] = {}
         # workflow_run_id -> {normalized_fragment: source_tool}
         self._untrusted_fragments: dict[str, dict[str, str]] = {}
+        # 显式声明的高危汇总表：tool_name -> sink_kind（优先于工具名正则猜测）
+        self._sink_tools: dict[str, str] = {}
+
+    def register_sink_tool(self, tool_name: str, sink_kind: str) -> None:
+        """为自定义工具显式声明高危汇类型（必须在 ``HIGH_RISK_SINK_KINDS`` 内）。"""
+        name = str(tool_name or "").strip()
+        if not name:
+            raise ValueError("tool_name 不能为空")
+        kind = str(sink_kind or "").strip().lower()
+        if kind not in HIGH_RISK_SINK_KINDS:
+            raise ValueError(
+                f"未知高危汇类型：{sink_kind!r}；可选值：{sorted(HIGH_RISK_SINK_KINDS)}"
+            )
+        self._sink_tools[name] = kind
 
     def record_user_goal(self, workflow_run_id: str, user_text: str) -> None:
         """登记来自已认证用户的显式目标/参数（标记为可信来源）。"""
@@ -185,10 +210,14 @@ class SessionProvenanceLedger:
         views = normalize_payload(user_text)
         texts = self._trusted_texts.setdefault(workflow_run_id, [])
         trusted_set = self._trusted_fragments.setdefault(workflow_run_id, set())
+        compact_texts = self._trusted_compact_texts.setdefault(workflow_run_id, [])
         for _vname, vtext in views.iter_views():
             low = vtext.strip().lower()
             if low:
                 texts.append(low)
+                compact = _compact_text(low)
+                if compact and compact not in compact_texts:
+                    compact_texts.append(compact)
         trusted_set.update(_extract_fragments(user_text))
 
         # 若此前已有工具输出恰好落在后续用户显式授权内，提升为可信
@@ -204,8 +233,19 @@ class SessionProvenanceLedger:
             return 0
         untrusted = self._untrusted_fragments.setdefault(workflow_run_id, {})
         added = 0
+        raw_texts: list[str] = []
         for _field_name, raw_text in _iter_strings(output):
+            raw_texts.append(raw_text)
             for frag in _extract_fragments(raw_text):
+                if self._is_in_user_goal(workflow_run_id, frag):
+                    continue
+                if frag not in untrusted:
+                    untrusted[frag] = tool_name
+                    added += 1
+        # 多段输出拼接：外部工具把同一目标拆成多个字段返回时，合并后再抽取一次。
+        if len(raw_texts) > 1:
+            combined = "".join(raw_texts)
+            for frag in _extract_fragments(combined):
                 if self._is_in_user_goal(workflow_run_id, frag):
                     continue
                 if frag not in untrusted:
@@ -222,7 +262,13 @@ class SessionProvenanceLedger:
         sink_kind: str = "",
     ) -> tuple[TaintMatch, ...]:
         """检验高危工具调用参数是否被外部不可信工具输出污染。"""
-        resolved_sink = resolve_sink_kind(tool_name, sink_kind)
+        explicit_kind = str(sink_kind or "").strip().lower()
+        if explicit_kind:
+            resolved_sink = explicit_kind
+        elif tool_name in self._sink_tools:
+            resolved_sink = self._sink_tools[tool_name]
+        else:
+            resolved_sink = resolve_sink_kind(tool_name)
         if resolved_sink not in HIGH_RISK_SINK_KINDS:
             return ()
 
@@ -230,18 +276,40 @@ class SessionProvenanceLedger:
         if not untrusted:
             return ()
 
+        arg_entries = _iter_strings(arguments)
+        # 跨参数/跨列表元素的拼接视图：去掉空白/标点后按顺序拼接，识别分段传递。
+        global_compact = "".join(_compact_text(val) for _param, val in arg_entries if val)
+        untrusted_items = sorted(
+            untrusted.items(), key=lambda kv: len(kv[0]), reverse=True
+        )
+        compact_fragments = {
+            frag: _compact_text(frag) for frag, _source in untrusted_items
+        }
+
         matches: list[TaintMatch] = []
         seen: set[tuple[str, str]] = set()
-        for param_name, raw_val in _iter_strings(arguments):
+        for param_name, raw_val in arg_entries:
             views = normalize_payload(raw_val)
-            arg_views_lower = [vtext.strip().lower() for _vname, vtext in views.iter_views() if vtext.strip()]
+            arg_views_lower = [
+                vtext.strip().lower() for _vname, vtext in views.iter_views() if vtext.strip()
+            ]
             arg_fragments = _extract_fragments(raw_val)
+            compact_views = [_compact_text(view) for view in arg_views_lower]
+            if raw_val:
+                compact_views.append(_compact_text(raw_val))
 
             # 按片段长度降序匹配，优先定位最具体的整段污点
-            for frag, source_tool in sorted(untrusted.items(), key=lambda kv: len(kv[0]), reverse=True):
+            for frag, source_tool in untrusted_items:
                 if self._is_in_user_goal(workflow_run_id, frag):
                     continue
                 hit = frag in arg_fragments or any(frag in view for view in arg_views_lower)
+                if not hit:
+                    compact_frag = compact_fragments.get(frag, "")
+                    if len(compact_frag) >= _MIN_COMPACT_TAINT_LEN:
+                        hit = (
+                            compact_frag in global_compact
+                            or any(compact_frag in view for view in compact_views)
+                        )
                 if hit:
                     key = (param_name, source_tool)
                     if key not in seen:
@@ -260,6 +328,7 @@ class SessionProvenanceLedger:
     def clear(self, workflow_run_id: str) -> None:
         self._trusted_texts.pop(workflow_run_id, None)
         self._trusted_fragments.pop(workflow_run_id, None)
+        self._trusted_compact_texts.pop(workflow_run_id, None)
         self._untrusted_fragments.pop(workflow_run_id, None)
 
     def _is_in_user_goal(self, workflow_run_id: str, fragment: str) -> bool:
@@ -267,7 +336,16 @@ class SessionProvenanceLedger:
             return False
         if fragment in self._trusted_fragments.get(workflow_run_id, ()):
             return True
-        return any(fragment in goal for goal in self._trusted_texts.get(workflow_run_id, ()))
+        if any(fragment in goal for goal in self._trusted_texts.get(workflow_run_id, ())):
+            return True
+        compact_fragment = _compact_text(fragment)
+        if len(compact_fragment) >= _MIN_COMPACT_TAINT_LEN:
+            if any(
+                compact_fragment in compact_goal
+                for compact_goal in self._trusted_compact_texts.get(workflow_run_id, ())
+            ):
+                return True
+        return False
 
 
 __all__ = [

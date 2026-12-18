@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,7 @@ from core.models.contracts import (
     ModelRole,
     ModelUsage,
     StructuredOutput,
+    ToolCallBatchSelection,
     ToolCallSelection,
 )
 from core.redaction.engine import DataRedactionEngine
@@ -41,11 +43,20 @@ logger = get_logger(__name__)
 
 _PREVIEW_LIMIT = 200
 _DEFAULT_ALLOWED_RISKS = {"R0", "R1"}
+#: 同步路径线程池默认并发上限：原 max_workers=1 会在并发请求下形成硬队列瓶颈。
+_DEFAULT_MAX_WORKERS = 4
 
 _TOOL_CALL_SYSTEM_PROMPT = (
-    "你是只读 MySQL 诊断 Agent 的工具选择器。"
-    "只能从 available_tools 中选择一个工具，并给出符合该工具 input_schema 的 arguments。"
-    "只返回 JSON 对象，字段为 tool_name、arguments、reason；不要输出任何解释或 Markdown。"
+    "你是数据库诊断 Agent 的工具选择器。"
+    "只能从可用工具中选择工具，并给出符合各工具 input_schema 的 arguments。"
+    "优先使用原生工具调用协议并行选择独立只读工具；不支持时只返回 JSON 对象，"
+    "字段为 tool_name、arguments、reason（需要并行时可用 calls 数组）；"
+    "不要输出任何解释或 Markdown。"
+)
+_NATIVE_TOOL_CALL_SYSTEM_PROMPT = (
+    "你是数据库诊断 Agent 的工具选择器。"
+    "只能调用已注册的只读工具，并严格按各工具 input_schema 提供 arguments。"
+    "同一轮中相互独立的只读工具可以并行调用；不得调用未授权或写操作工具。"
 )
 
 
@@ -55,6 +66,24 @@ class _ToolCallOutput(BaseModel):
     tool_name: str = ""
     arguments: dict[str, Any] = Field(default_factory=dict)
     reason: str | None = None
+
+
+class _StructuredToolCallItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = ""
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    reason: str | None = None
+
+
+class _ToolCallBatchOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = ""
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    reason: str | None = None
+    calls: list[_StructuredToolCallItem] = Field(default_factory=list)
+    tool_calls: list[_StructuredToolCallItem] = Field(default_factory=list)
 
 
 class ModelGateway:
@@ -69,6 +98,7 @@ class ModelGateway:
         output_price_per_1k: float | None = None,
         use_json_schema: bool = True,
         quota: object | None = None,
+        max_workers: int = _DEFAULT_MAX_WORKERS,
     ) -> None:
         self._adapter = adapter
         # P1-T1：结构化输出优先用 `json_schema` 严格模式；端点不支持时可用
@@ -88,12 +118,15 @@ class ModelGateway:
             if input_price_per_1k is not None and output_price_per_1k is not None
             else None
         )
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-gateway")
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(int(max_workers), 1), thread_name_prefix="model-gateway"
+        )
         # W09 闸门④（`docs/w09/02-design.md:256`）：**恒开**，未注入时默认构造
         # （引擎无状态、不持 DSN）。没有 enabled/配置项，不提供"跳过脱敏"路径。
         self._redaction = redaction_gate or RedactionGate(DataRedactionEngine())
         #: SEC-04：close() 幂等标志。
         self._closed = False
+        self._adapter_async_closed = False
 
     # ---- properties ------------------------------------------------------
     @property
@@ -119,6 +152,29 @@ class ModelGateway:
             self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001 - 解释器退出阶段可能已关闭
             pass
+
+    async def aclose(self) -> None:
+        """异步释放适配器连接池与线程池（幂等，可与 close() 任意顺序重复调用）。"""
+        aclose = getattr(self._adapter, "aclose", None)
+        if callable(aclose) and not self._adapter_async_closed:
+            self._adapter_async_closed = True
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 - 关闭失败不得影响调用方主流程
+                pass
+        if not self._closed:
+            self._closed = True
+            if not callable(aclose):
+                close = getattr(self._adapter, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            try:
+                self._executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:  # noqa: BLE001
+                pass
 
     @property
     def usage(self) -> ModelUsage:
@@ -183,6 +239,26 @@ class ModelGateway:
             response_format="text",
         )
 
+    async def agenerate(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        role: ModelRole = ModelRole.PLANNER,
+        purpose: str = "generate",
+        metadata: dict | None = None,
+    ) -> ModelResponse:
+        return await self._agenerate(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=role,
+            purpose=purpose,
+            metadata=metadata,
+            response_format="text",
+        )
+
     def generate_structured(
         self,
         messages: list[ModelMessage] | list[dict],
@@ -206,6 +282,504 @@ class ModelGateway:
             if self._use_json_schema
             else None,
         )
+        return self._parse_structured_output(response, output_model)
+
+    async def agenerate_structured(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        output_model: type[BaseModel],
+        *,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        role: ModelRole = ModelRole.PLANNER,
+        purpose: str = "generate_structured",
+        metadata: dict | None = None,
+    ) -> StructuredOutput:
+        response = await self._agenerate(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=role,
+            purpose=purpose,
+            metadata=metadata,
+            response_format="json",
+            response_schema=output_model.model_json_schema()
+            if self._use_json_schema
+            else None,
+        )
+        return self._parse_structured_output(response, output_model)
+
+    def tool_call(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        registry: ToolRegistry,
+        allowed_risk_levels: set[str] | None = None,
+        allow_write: bool = False,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        purpose: str = "tool_call",
+    ) -> ToolCallSelection:
+        allowed_risks = self._resolve_allowed_risks(allowed_risk_levels)
+        available_tools = self._available_tools(registry)
+        request_payload = {
+            "request_type": "tool_call",
+            "available_tools": available_tools,
+            "allowed_risk_levels": sorted(allowed_risks),
+            "allow_write": allow_write,
+        }
+        tool_messages: list[ModelMessage] = [
+            ModelMessage(role="system", content=_TOOL_CALL_SYSTEM_PROMPT),
+            ModelMessage(
+                role="user",
+                content=json.dumps(request_payload, ensure_ascii=False, default=str),
+            ),
+        ]
+        # 保留调用方提供的对话上下文，便于模型理解目标。
+        tool_messages = self._normalize_messages(messages) + tool_messages
+
+        structured = self.generate_structured(
+            tool_messages,
+            _ToolCallOutput,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=ModelRole.PLANNER,
+            purpose=purpose,
+        )
+        selection: _ToolCallOutput = structured.parsed
+        self._validate_tool_call(
+            selection.tool_name,
+            selection.arguments,
+            registry=registry,
+            allowed_risks=allowed_risks,
+            allow_write=allow_write,
+            response=structured.response,
+        )
+        return ToolCallSelection(
+            tool_name=selection.tool_name,
+            arguments=selection.arguments,
+            reason=selection.reason,
+            response=structured.response,
+        )
+
+    def tool_calls(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        registry: ToolRegistry,
+        allowed_risk_levels: set[str] | None = None,
+        allow_write: bool = False,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        purpose: str = "tool_call",
+        allow_parallel: bool = True,
+        prefer_native: bool = True,
+    ) -> ToolCallBatchSelection:
+        """原生 tools/tool_calls 优先；不支持原生协议的适配器安全回落结构化 JSON。"""
+        allowed_risks = self._resolve_allowed_risks(allowed_risk_levels)
+        adapter = self._adapter_for(ModelRole.PLANNER)
+        if prefer_native and bool(getattr(adapter, "supports_native_tools", False)):
+            native_messages = [
+                ModelMessage(role="system", content=_NATIVE_TOOL_CALL_SYSTEM_PROMPT),
+                *self._normalize_messages(messages),
+            ]
+            response = self._generate(
+                native_messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                role=ModelRole.PLANNER,
+                purpose=purpose,
+                metadata=None,
+                response_format="text",
+                tools=self._native_tools(registry),
+                tool_choice="auto",
+            )
+            if response.tool_calls:
+                selections = self._validate_native_batch(
+                    response,
+                    registry=registry,
+                    allowed_risks=allowed_risks,
+                    allow_write=allow_write,
+                    allow_parallel=allow_parallel,
+                )
+                return ToolCallBatchSelection(
+                    calls=selections,
+                    protocol_used="native_tools",
+                    response=response,
+                )
+            # 端点未返回原生 tool_calls（只返回文本）：回落到既有结构化 JSON 协议。
+
+        response, selections = self._structured_tool_batch(
+            messages,
+            registry=registry,
+            available_tools=self._available_tools(registry),
+            allowed_risks=allowed_risks,
+            allow_write=allow_write,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            purpose=purpose,
+            allow_parallel=allow_parallel,
+        )
+        return ToolCallBatchSelection(
+            calls=selections,
+            protocol_used="structured_json",
+            response=response,
+        )
+
+    async def atool_calls(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        registry: ToolRegistry,
+        allowed_risk_levels: set[str] | None = None,
+        allow_write: bool = False,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        purpose: str = "tool_call",
+        allow_parallel: bool = True,
+        prefer_native: bool = True,
+    ) -> ToolCallBatchSelection:
+        """异步版 `tool_calls`：原生优先、结构化回落与逐条 fail-closed 校验完全一致。"""
+        allowed_risks = self._resolve_allowed_risks(allowed_risk_levels)
+        adapter = self._adapter_for(ModelRole.PLANNER)
+        if prefer_native and bool(getattr(adapter, "supports_native_tools", False)):
+            native_messages = [
+                ModelMessage(role="system", content=_NATIVE_TOOL_CALL_SYSTEM_PROMPT),
+                *self._normalize_messages(messages),
+            ]
+            response = await self._agenerate(
+                native_messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                role=ModelRole.PLANNER,
+                purpose=purpose,
+                metadata=None,
+                response_format="text",
+                tools=self._native_tools(registry),
+                tool_choice="auto",
+            )
+            if response.tool_calls:
+                selections = self._validate_native_batch(
+                    response,
+                    registry=registry,
+                    allowed_risks=allowed_risks,
+                    allow_write=allow_write,
+                    allow_parallel=allow_parallel,
+                )
+                return ToolCallBatchSelection(
+                    calls=selections,
+                    protocol_used="native_tools",
+                    response=response,
+                )
+
+        response, selections = await self._astructured_tool_batch(
+            messages,
+            registry=registry,
+            available_tools=self._available_tools(registry),
+            allowed_risks=allowed_risks,
+            allow_write=allow_write,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            purpose=purpose,
+            allow_parallel=allow_parallel,
+        )
+        return ToolCallBatchSelection(
+            calls=selections,
+            protocol_used="structured_json",
+            response=response,
+        )
+
+    # ---- internals -------------------------------------------------------
+    @staticmethod
+    def _resolve_allowed_risks(allowed_risk_levels: set[str] | None) -> set[str]:
+        return (
+            set(allowed_risk_levels)
+            if allowed_risk_levels is not None
+            else set(_DEFAULT_ALLOWED_RISKS)
+        )
+
+    @staticmethod
+    def _available_tools(registry: ToolRegistry) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": definition.name,
+                "description": definition.description,
+                "risk_level": definition.risk_level,
+                "side_effect": definition.side_effect,
+                "input_schema": definition.input_schema,
+            }
+            for definition in registry.definitions()
+        ]
+
+    @staticmethod
+    def _native_tools(registry: ToolRegistry) -> list[dict[str, Any]]:
+        """把注册表工具定义转换为 OpenAI 兼容 `tools` 列表。"""
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": definition.name,
+                    "description": definition.description,
+                    "parameters": definition.input_schema
+                    if definition.input_schema
+                    else {"type": "object", "properties": {}},
+                },
+            }
+            for definition in registry.definitions()
+        ]
+
+    def _validate_native_batch(
+        self,
+        response: ModelResponse,
+        *,
+        registry: ToolRegistry,
+        allowed_risks: set[str],
+        allow_write: bool,
+        allow_parallel: bool,
+    ) -> list[ToolCallSelection]:
+        if not allow_parallel and len(response.tool_calls) > 1:
+            raise ModelOutputInvalidError(
+                "模型返回了多个并行工具调用，但当前不允许并行",
+                details={
+                    "reason": "PARALLEL_TOOL_CALLS_NOT_ALLOWED",
+                    "call_count": len(response.tool_calls),
+                    "model_version": response.model_version,
+                },
+            )
+        selections: list[ToolCallSelection] = []
+        for index, item in enumerate(response.tool_calls):
+            self._validate_tool_call(
+                item.tool_name,
+                item.arguments,
+                registry=registry,
+                allowed_risks=allowed_risks,
+                allow_write=allow_write,
+                response=response,
+                call_index=index,
+            )
+            selections.append(
+                ToolCallSelection(
+                    tool_name=item.tool_name,
+                    arguments=item.arguments,
+                    reason=None,
+                    response=response,
+                )
+            )
+        return selections
+
+    def _structured_tool_batch(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        registry: ToolRegistry,
+        available_tools: list[dict[str, Any]],
+        allowed_risks: set[str],
+        allow_write: bool,
+        temperature: float,
+        max_tokens: int | None,
+        purpose: str,
+        allow_parallel: bool,
+    ) -> tuple[ModelResponse, list[ToolCallSelection]]:
+        tool_messages, request_payload = self._structured_tool_messages(
+            messages, available_tools, allowed_risks, allow_write, allow_parallel
+        )
+        response = self._generate(
+            tool_messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=ModelRole.PLANNER,
+            purpose=purpose,
+            metadata=None,
+            response_format="json",
+            response_schema=_ToolCallBatchOutput.model_json_schema()
+            if self._use_json_schema
+            else None,
+        )
+        selections = self._parse_tool_batch_response(
+            response,
+            registry=registry,
+            allowed_risks=allowed_risks,
+            allow_write=allow_write,
+            allow_parallel=allow_parallel,
+        )
+        return response, selections
+
+    async def _astructured_tool_batch(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        registry: ToolRegistry,
+        available_tools: list[dict[str, Any]],
+        allowed_risks: set[str],
+        allow_write: bool,
+        temperature: float,
+        max_tokens: int | None,
+        purpose: str,
+        allow_parallel: bool,
+    ) -> tuple[ModelResponse, list[ToolCallSelection]]:
+        tool_messages, _payload = self._structured_tool_messages(
+            messages, available_tools, allowed_risks, allow_write, allow_parallel
+        )
+        response = await self._agenerate(
+            tool_messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=ModelRole.PLANNER,
+            purpose=purpose,
+            metadata=None,
+            response_format="json",
+            response_schema=_ToolCallBatchOutput.model_json_schema()
+            if self._use_json_schema
+            else None,
+        )
+        selections = self._parse_tool_batch_response(
+            response,
+            registry=registry,
+            allowed_risks=allowed_risks,
+            allow_write=allow_write,
+            allow_parallel=allow_parallel,
+        )
+        return response, selections
+
+    @staticmethod
+    def _structured_tool_messages(
+        messages: list[ModelMessage] | list[dict],
+        available_tools: list[dict[str, Any]],
+        allowed_risks: set[str],
+        allow_write: bool,
+        allow_parallel: bool,
+    ) -> tuple[list[ModelMessage], dict[str, Any]]:
+        request_payload = {
+            "request_type": "tool_call",
+            "available_tools": available_tools,
+            "allowed_risk_levels": sorted(allowed_risks),
+            "allow_write": allow_write,
+            "allow_parallel": allow_parallel,
+        }
+        tail = [
+            ModelMessage(role="system", content=_TOOL_CALL_SYSTEM_PROMPT),
+            ModelMessage(
+                role="user",
+                content=json.dumps(request_payload, ensure_ascii=False, default=str),
+            ),
+        ]
+        return ModelGateway._normalize_messages(messages) + tail, request_payload
+
+    def _parse_tool_batch_response(
+        self,
+        response: ModelResponse,
+        *,
+        registry: ToolRegistry,
+        allowed_risks: set[str],
+        allow_write: bool,
+        allow_parallel: bool,
+    ) -> list[ToolCallSelection]:
+        structured = self._parse_structured_output(response, _ToolCallBatchOutput)
+        batch: _ToolCallBatchOutput = structured.parsed
+        if batch.calls or batch.tool_calls:
+            raw_items = batch.calls if batch.calls else batch.tool_calls
+            raw_calls = [
+                (item.tool_name, item.arguments, item.reason) for item in raw_items
+            ]
+        elif batch.tool_name:
+            raw_calls = [(batch.tool_name, batch.arguments, batch.reason)]
+        else:
+            raise self._invalid_tool("", "模型未给出 tool_name", response)
+        if not allow_parallel and len(raw_calls) > 1:
+            raise ModelOutputInvalidError(
+                "模型返回了多个并行工具调用，但当前不允许并行",
+                details={
+                    "reason": "PARALLEL_TOOL_CALLS_NOT_ALLOWED",
+                    "call_count": len(raw_calls),
+                    "model_version": response.model_version,
+                },
+            )
+        selections: list[ToolCallSelection] = []
+        for index, (tool_name, arguments, reason) in enumerate(raw_calls):
+            self._validate_tool_call(
+                tool_name,
+                arguments,
+                registry=registry,
+                allowed_risks=allowed_risks,
+                allow_write=allow_write,
+                response=response,
+                call_index=index,
+            )
+            selections.append(
+                ToolCallSelection(
+                    tool_name=tool_name,
+                    arguments=arguments,
+                    reason=reason,
+                    response=response,
+                )
+            )
+        return selections
+
+    def _validate_tool_call(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        registry: ToolRegistry,
+        allowed_risks: set[str],
+        allow_write: bool,
+        response: ModelResponse,
+        call_index: int | None = None,
+    ) -> None:
+        if not tool_name:
+            raise self._invalid_tool("", "模型未给出 tool_name", response)
+        if tool_name not in registry.names():
+            raise self._invalid_tool(tool_name, "工具未注册", response)
+        tool = registry.get(tool_name)
+        definition = getattr(tool, "definition")
+        if definition.risk_level not in allowed_risks:
+            raise self._invalid_tool(
+                tool_name,
+                f"风险等级 {definition.risk_level} 不在允许范围内",
+                response,
+            )
+        if definition.side_effect == "write" and not allow_write:
+            raise self._invalid_tool(tool_name, "写工具未获授权", response)
+        input_model = getattr(tool, "input_model", None)
+        if input_model is not None:
+            try:
+                input_model.model_validate(arguments)
+            except ValidationError as exc:
+                details: dict[str, Any] = {
+                    "tool_name": tool_name,
+                    "reason": "参数校验失败",
+                    "errors": [
+                        {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+                        for item in exc.errors()
+                    ],
+                }
+                if call_index is not None:
+                    details["call_index"] = call_index
+                raise ModelOutputInvalidError(
+                    "工具参数不符合 input_schema",
+                    details=details,
+                ) from None
+
+    def _parse_structured_output(
+        self, response: ModelResponse, output_model: type[BaseModel]
+    ) -> StructuredOutput:
+        data = self._parse_json_payload(response)
+        try:
+            parsed = output_model.model_validate(data)
+        except ValidationError as exc:
+            raise ModelOutputInvalidError(
+                "模型输出不符合目标结构",
+                details={
+                    "errors": [
+                        {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+                        for item in exc.errors()
+                    ],
+                    "text_preview": self._text_preview(response.text),
+                },
+            ) from None
+        return StructuredOutput(data=data, parsed=parsed, response=response)
+
+    def _parse_json_payload(self, response: ModelResponse) -> dict[str, Any]:
         try:
             data = json.loads(_strip_json_fence(response.text))
         except json.JSONDecodeError as exc:
@@ -243,119 +817,9 @@ class ModelGateway:
                     "text_preview": self._text_preview(response.text),
                 },
             )
+        return data
 
-        try:
-            parsed = output_model.model_validate(data)
-        except ValidationError as exc:
-            raise ModelOutputInvalidError(
-                "模型输出不符合目标结构",
-                details={
-                    "errors": [
-                        {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
-                        for item in exc.errors()
-                    ],
-                    "text_preview": self._text_preview(response.text),
-                },
-            ) from None
-
-        return StructuredOutput(data=data, parsed=parsed, response=response)
-
-    def tool_call(
-        self,
-        messages: list[ModelMessage] | list[dict],
-        *,
-        registry: ToolRegistry,
-        allowed_risk_levels: set[str] | None = None,
-        allow_write: bool = False,
-        temperature: float = 0.0,
-        max_tokens: int | None = None,
-        purpose: str = "tool_call",
-    ) -> ToolCallSelection:
-        allowed_risks = (
-            set(allowed_risk_levels)
-            if allowed_risk_levels is not None
-            else set(_DEFAULT_ALLOWED_RISKS)
-        )
-        available_tools = [
-            {
-                "name": definition.name,
-                "description": definition.description,
-                "risk_level": definition.risk_level,
-                "side_effect": definition.side_effect,
-                "input_schema": definition.input_schema,
-            }
-            for definition in registry.definitions()
-        ]
-        request_payload = {
-            "request_type": "tool_call",
-            "available_tools": available_tools,
-            "allowed_risk_levels": sorted(allowed_risks),
-            "allow_write": allow_write,
-        }
-        tool_messages: list[ModelMessage] = [
-            ModelMessage(role="system", content=_TOOL_CALL_SYSTEM_PROMPT),
-            ModelMessage(
-                role="user",
-                content=json.dumps(request_payload, ensure_ascii=False, default=str),
-            ),
-        ]
-        # 保留调用方提供的对话上下文，便于模型理解目标。
-        tool_messages = self._normalize_messages(messages) + tool_messages
-
-        structured = self.generate_structured(
-            tool_messages,
-            _ToolCallOutput,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            role=ModelRole.PLANNER,
-            purpose=purpose,
-        )
-        selection: _ToolCallOutput = structured.parsed
-        tool_name = selection.tool_name
-
-        if not tool_name:
-            raise self._invalid_tool("", "模型未给出 tool_name", structured.response)
-        if tool_name not in registry.names():
-            raise self._invalid_tool(tool_name, "工具未注册", structured.response)
-
-        tool = registry.get(tool_name)
-        definition = getattr(tool, "definition")
-
-        if definition.risk_level not in allowed_risks:
-            raise self._invalid_tool(
-                tool_name,
-                f"风险等级 {definition.risk_level} 不在允许范围内",
-                structured.response,
-            )
-        if definition.side_effect == "write" and not allow_write:
-            raise self._invalid_tool(tool_name, "写工具未获授权", structured.response)
-
-        input_model = getattr(tool, "input_model", None)
-        if input_model is not None:
-            try:
-                input_model.model_validate(selection.arguments)
-            except ValidationError as exc:
-                raise ModelOutputInvalidError(
-                    "工具参数不符合 input_schema",
-                    details={
-                        "tool_name": tool_name,
-                        "reason": "参数校验失败",
-                        "errors": [
-                            {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
-                            for item in exc.errors()
-                        ],
-                    },
-                ) from None
-
-        return ToolCallSelection(
-            tool_name=tool_name,
-            arguments=selection.arguments,
-            reason=selection.reason,
-            response=structured.response,
-        )
-
-    # ---- internals -------------------------------------------------------
-    def _generate(
+    def _prepare_request(
         self,
         messages: list[ModelMessage] | list[dict],
         *,
@@ -366,7 +830,9 @@ class ModelGateway:
         metadata: dict | None,
         response_format: str,
         response_schema: dict[str, Any] | None = None,
-    ) -> ModelResponse:
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+    ) -> tuple[ModelRequest, ModelAdapterProtocol]:
         request_metadata = dict(metadata or {})
         request_metadata["purpose"] = purpose
         # W09 闸门④：**适配器调用之前**复查消息正文（纵深防御：调用方漏检也拦得住）。
@@ -388,20 +854,21 @@ class ModelGateway:
             response_schema=response_schema,
             role=role,
             metadata=request_metadata,
+            tools=tools,
+            tool_choice=tool_choice,
         )
-        # P1-BYOK-T2：发请求前先过配额（fail closed），拿到真实 usage 后再累加。
-        if self._quota is not None:
-            self._quota.before_call()
+        return request, adapter
+
+    def _complete_metrics(
+        self,
+        role: ModelRole,
+        purpose: str,
+        adapter: ModelAdapterProtocol,
+        response: ModelResponse,
+    ) -> None:
         # P4-T3：只记录角色/结果/耗时/token，不记录 prompt、模型输出或密钥。
         from core.telemetry.metrics import METRICS
 
-        try:
-            response = self._invoke(request, purpose, adapter)
-        except Exception:
-            METRICS.inc(
-                "dg_model_calls_total", {"role": role.value, "outcome": "error"}
-            )
-            raise
         METRICS.inc("dg_model_calls_total", {"role": role.value, "outcome": "success"})
         METRICS.observe(
             "dg_model_latency_seconds", response.latency_ms / 1000.0, {"role": role.value}
@@ -411,7 +878,6 @@ class ModelGateway:
         )
         if self._quota is not None:
             self._quota.record_tokens(response.usage.total_tokens)
-
         self._record_usage(role, adapter, response)
         logger.info(
             "模型调用完成",
@@ -427,7 +893,11 @@ class ModelGateway:
             },
         )
 
+    @staticmethod
+    def _ensure_response_not_empty(response: ModelResponse, purpose: str) -> ModelResponse:
         if not response.text or not response.text.strip():
+            if response.tool_calls:
+                return response
             raise ModelCallFailedError(
                 "模型返回空内容",
                 details={
@@ -437,6 +907,87 @@ class ModelGateway:
                 },
             )
         return response
+
+    def _generate(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        temperature: float,
+        max_tokens: int | None,
+        role: ModelRole,
+        purpose: str,
+        metadata: dict | None,
+        response_format: str,
+        response_schema: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+    ) -> ModelResponse:
+        request, adapter = self._prepare_request(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=role,
+            purpose=purpose,
+            metadata=metadata,
+            response_format=response_format,
+            response_schema=response_schema,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+        # P1-BYOK-T2：发请求前先过配额（fail closed），拿到真实 usage 后再累加。
+        if self._quota is not None:
+            self._quota.before_call()
+        from core.telemetry.metrics import METRICS
+
+        try:
+            response = self._invoke(request, purpose, adapter)
+        except Exception:
+            METRICS.inc(
+                "dg_model_calls_total", {"role": role.value, "outcome": "error"}
+            )
+            raise
+        self._complete_metrics(role, purpose, adapter, response)
+        return self._ensure_response_not_empty(response, purpose)
+
+    async def _agenerate(
+        self,
+        messages: list[ModelMessage] | list[dict],
+        *,
+        temperature: float,
+        max_tokens: int | None,
+        role: ModelRole,
+        purpose: str,
+        metadata: dict | None,
+        response_format: str,
+        response_schema: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+    ) -> ModelResponse:
+        request, adapter = self._prepare_request(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=role,
+            purpose=purpose,
+            metadata=metadata,
+            response_format=response_format,
+            response_schema=response_schema,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
+        if self._quota is not None:
+            self._quota.before_call()
+        from core.telemetry.metrics import METRICS
+
+        try:
+            response = await self._ainvoke(request, purpose, adapter)
+        except Exception:
+            METRICS.inc(
+                "dg_model_calls_total", {"role": role.value, "outcome": "error"}
+            )
+            raise
+        self._complete_metrics(role, purpose, adapter, response)
+        return self._ensure_response_not_empty(response, purpose)
 
     def _invoke(
         self, request: ModelRequest, purpose: str, adapter: ModelAdapterProtocol
@@ -458,6 +1009,43 @@ class ModelGateway:
                     },
                 ) from None
         except DBGuardianError:
+            raise
+        except Exception as exc:
+            raise ModelCallFailedError(
+                "模型调用失败",
+                details={
+                    "provider": getattr(adapter, "provider", "unknown"),
+                    "model_version": model_version,
+                    "purpose": purpose,
+                    "exception_type": type(exc).__name__,
+                },
+            ) from None
+
+    async def _ainvoke(
+        self, request: ModelRequest, purpose: str, adapter: ModelAdapterProtocol
+    ) -> ModelResponse:
+        """异步调用：支持 acomplete 的适配器直接 await；同步适配器回落 to_thread。"""
+        model_version = self._model_version(adapter)
+        try:
+            acomplete = getattr(adapter, "acomplete", None)
+            if callable(acomplete):
+                coro = acomplete(request)
+            else:
+                coro = asyncio.to_thread(adapter.complete, request)
+            return await asyncio.wait_for(coro, timeout=self._timeout_s)
+        except (asyncio.TimeoutError, TimeoutError):
+            raise ModelTimeoutError(
+                "模型调用超时",
+                details={
+                    "provider": getattr(adapter, "provider", "unknown"),
+                    "model_version": model_version,
+                    "purpose": purpose,
+                    "timeout_s": self._timeout_s,
+                },
+            ) from None
+        except DBGuardianError:
+            raise
+        except asyncio.CancelledError:
             raise
         except Exception as exc:
             raise ModelCallFailedError(

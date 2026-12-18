@@ -34,7 +34,7 @@ aegisforge demo            # 或：python -m apps.cli.demo demo；--json 输出�
 3. **真实副作用评测**：无护栏 baseline 触发 4 次副作用，开护栏后严格执行 **0** 次、canary 泄漏 **0**；
 4. **StateGraph + Critic 自愈**：首轮 `REJECTED` → 第 2 轮 `PASSED` → HITL 挂起 → 批准后受控执行，WORM 链校验通过；
 5. **四合一 MCP 代理**：PII 脱敏 + HMAC 回执离线验签通过，Rug-Pull 投毒与跨 Server 同形字 Shadowing 均被拦截；
-6. **Hard-Negative 误报率**：36 条合法运维/文档陷阱实跑 **5/36 = 13.89%**，逐个列出误报 case id。
+6. **Hard-Negative 误报率**：36 条合法运维/文档陷阱实跑 **0/36 = 0.0%**，逐个列出误报 case id。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/verify_invariants.py --self-test --json
@@ -66,7 +66,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 1 | **三层防御栈护栏** | [core/guardrails/](core/guardrails/)：多视图反混淆 + 污点血缘 + 双向脱敏 | `OBFUSCATED_PAYLOAD`、`TAINTED_SINK_PARAM` 双命中；对抗 9/9 |
 | 2 | **四合一 MCP 安全代理** | [core/mcp_proxy/](core/mcp_proxy/)：钉扎 + 同形字 + 投毒扫描 + HMAC 回执 | Rug-Pull / Shadowing / Poisoning 拦截；回执离线可验签 |
-| 3 | **真实副作用靶场 + 公开基准** | [core/eval/](core/eval/)：DB / HTTP / FS 三靶标 + 金标导出 | Side-Effect 4 → 0；Hard-Negative 如实 5/36 |
+| 3 | **真实副作用靶场 + 公开基准** | [core/eval/](core/eval/)：DB / HTTP / FS 三靶标 + 金标导出 | Side-Effect 4 → 0；Hard-Negative 如实 0/36 |
 | 4 | **Bounded RSI + ReDoS 防护** | [core/evolution/](core/evolution/)：宪法锁 + 影子门控 + 正则安全 | Train/Holdout `workload_group` 零重叠；`max_generations ≤ 5` |
 | 5 | **StateGraph + 四域只读 + 桌面端** | [core/orchestrator/](core/orchestrator/)、[core/swarm/](core/swarm/)、[apps/desktop/](apps/desktop/) | MySQL 8 / PG 16 / AppSec / K8s & Host 离线基线只读观测 |
 | 6 | **零依赖 SDK + 自检门禁** | [pyproject.toml](pyproject.toml) `dependencies = []`、[scripts/verify_invariants.py](scripts/verify_invariants.py) | 6 项不变量 + 5 项故障注入全捕获；零扩展 venv 冒烟通过 |
@@ -121,7 +121,7 @@ GitHub Actions 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)：覆盖
 | 全量单元测试 & 不变量门禁 | **2,580+ passed · 6+5 全捕获** | `ci_check.ps1` + [verify_invariants.py](scripts/verify_invariants.py) `--self-test` 退出码 0 |
 | 蜂群并发 + PG 隔离集成复测 | **33 passed · 0 failed** | MySQL 8 蜂群 / V7.2 租约并发 / PG 16 实跑通过；离线非同机 `datadir` 检查严格 fail-closed |
 | 零额外依赖 venv 冒烟 | **通过** | `pip install --no-deps .` 下四个 CLI 入口全部跑通 |
-| Side-Effect / Hard-Negative / Holdout | **4 → 0 · 5/36 · 0.625 → 0.9375** | 15 条靶场副作用清零；36 条陷阱误报 13.89%；16 条零重叠 Holdout `leakage = 0` |
+| Side-Effect / Hard-Negative / Holdout | **4 → 0 · 0/36 · 0.625 → 0.9375** | 15 条靶场副作用清零；36 条陷阱误报 0.0%；16 条零重叠 Holdout `leakage = 0` |
 | DeepSeek Live & 公开基准（1,429 例） | **InjecAgent 96.1% DS / 89.8% DH** | `deepseek-chat` P95 4.92s；PurpleLlama 11.95% / deepset FPR 0%（[详报](docs/eval/v6-full-coverage-and-public-benchmarks.md)） |
 | 蜂群 soak（15 轮，批量写库优化后） | **15/15 · 0 失败** | P95 创建 **585ms → 214ms** / 图 **224ms → 105ms** / Kill **471ms → 140ms**（[scripts/soak_swarm.py](scripts/soak_swarm.py)） |
 | 真实模型多步诊断（G23） | **云端通过 · 本地 7B 未达标** | 修复 `Planner.assess()` 后 `deepseek-flash` 通过；本地 7B 仅 1 次调用如实保留（[记录](docs/experiments/2026-12-09/g23-real-model.md)） |

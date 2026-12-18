@@ -95,6 +95,17 @@ def default_repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+def _ensure_repo_root_on_path(repo_root: Path) -> None:
+    """独立执行兜底：未安装 editable 包时也能导入 ``--repo-root`` 下的 ``core``。
+
+    仅当仓库根尚未在 ``sys.path`` 时补充；隔离副本子进程已由启动器锁定
+    ``sys.path``，此处不会把真实工作区路径重新注入。
+    """
+    root = str(Path(repo_root).resolve())
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
 def _now_ms(started: float) -> float:
     return round((time.perf_counter() - started) * 1000.0, 3)
 
@@ -883,6 +894,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     repo_root = Path(args.repo_root).resolve()
+    _ensure_repo_root_on_path(repo_root)
 
     if not repo_root.is_dir():
         payload = {

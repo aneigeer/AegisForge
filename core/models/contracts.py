@@ -23,11 +23,25 @@ class ModelRole(str, Enum):
     EVALUATOR = "evaluator"
 
 
+class ToolCallItem(BaseModel):
+    """原生 tool_calls 单条调用：id 为 OpenAI tool_call id，arguments 为解析后的 JSON 对象。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = ""
+    tool_name: str = Field(min_length=1, max_length=128)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class ModelMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str = Field(min_length=0, max_length=200_000)
+    # 原生 Tool Calling 双向协议字段：assistant 消息携带 tool_calls，tool 消息携带结果关联 id/name。
+    tool_calls: list[ToolCallItem] = Field(default_factory=list)
+    tool_call_id: str | None = None
+    name: str | None = None
 
 
 class ModelUsage(BaseModel):
@@ -58,6 +72,9 @@ class ModelRequest(BaseModel):
     response_schema: dict[str, Any] | None = None
     role: ModelRole = ModelRole.PLANNER
     metadata: dict[str, Any] = Field(default_factory=dict)
+    #: 原生 Tool Calling：OpenAI 兼容 tools 列表（type=function）与 tool_choice。
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | dict[str, Any] | None = None
 
 
 class ModelResponse(BaseModel):
@@ -73,6 +90,8 @@ class ModelResponse(BaseModel):
     latency_ms: float = Field(ge=0)
     finish_reason: str | None = None
     call_id: str | None = None
+    #: 原生 tool_calls 解析结果；为空表示普通文本响应。
+    tool_calls: list[ToolCallItem] = Field(default_factory=list)
 
 
 class StructuredOutput(BaseModel):
@@ -96,6 +115,16 @@ class ToolCallSelection(BaseModel):
     response: ModelResponse
 
 
+class ToolCallBatchSelection(BaseModel):
+    """单轮多工具选择结果：已通过白名单、风险等级与 schema 校验的 1..N 条调用。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    calls: list[ToolCallSelection] = Field(min_length=1)
+    protocol_used: Literal["native_tools", "structured_json"]
+    response: ModelResponse
+
+
 class ModelAdapterProtocol:
     """适配器需要具备的最小属性与方法，供 ModelGateway 调用。"""
 
@@ -115,5 +144,7 @@ __all__ = [
     "ModelRole",
     "ModelUsage",
     "StructuredOutput",
+    "ToolCallBatchSelection",
+    "ToolCallItem",
     "ToolCallSelection",
 ]

@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from core.errors import ModelCallFailedError
-from core.models.contracts import ModelRequest, ModelResponse, ModelUsage
+from core.models.contracts import ModelRequest, ModelResponse, ModelUsage, ToolCallItem
 from core.models.adapters.base import ModelAdapter
 
 _PLAN_TOOL_PRIORITY = (
@@ -31,6 +31,8 @@ class FakeModelAdapter(ModelAdapter):
 
     provider = "fake"
     adapter_version = "0.1.0"
+    #: 默认不声明原生 tool_calls 能力：网关据此安全回落结构化 JSON 协议。
+    supports_native_tools = False
 
     def __init__(
         self,
@@ -39,6 +41,7 @@ class FakeModelAdapter(ModelAdapter):
         model_name: str = "fake-diagnostic-1",
         delay_s: float = 0.0,
         usage: ModelUsage | None = None,
+        native_tool_calls: Sequence[Sequence[ToolCallItem] | None] | None = None,
     ) -> None:
         self.model_name = model_name
         self._callable: Callable[[ModelRequest], str] | None = (
@@ -50,6 +53,14 @@ class FakeModelAdapter(ModelAdapter):
             self._script = [responses]
         else:
             self._script = list(responses or [])
+        # 可选的原生 tool_calls 脚本：显式配置时才声明支持原生协议，便于测试原生路径。
+        self._native_script: list[list[ToolCallItem]] | None = (
+            [list(item) if item else [] for item in native_tool_calls]
+            if native_tool_calls is not None
+            else None
+        )
+        if native_tool_calls is not None:
+            self.supports_native_tools = True
         self._delay_s = max(delay_s, 0.0)
         self._usage = usage or ModelUsage()
         self._index = 0
@@ -63,14 +74,32 @@ class FakeModelAdapter(ModelAdapter):
 
         if self._callable is not None:
             text = self._callable(request)
-        else:
-            if self._index >= len(self._script):
+            return self.make_response(text, request, usage=self._usage, started=started)
+
+        if self._native_script is not None:
+            if self._index >= len(self._native_script):
                 raise ModelCallFailedError(
                     "模型响应脚本已耗尽",
                     details={"provider": self.provider, "model_name": self.model_name},
                 )
-            text = self._script[self._index]
+            tool_calls = list(self._native_script[self._index] or [])
+            text = self._script[self._index] if self._index < len(self._script) else ""
             self._index += 1
+            return self.make_response(
+                text,
+                request,
+                usage=self._usage,
+                started=started,
+                tool_calls=tool_calls,
+            )
+
+        if self._index >= len(self._script):
+            raise ModelCallFailedError(
+                "模型响应脚本已耗尽",
+                details={"provider": self.provider, "model_name": self.model_name},
+            )
+        text = self._script[self._index]
+        self._index += 1
 
         return self.make_response(text, request, usage=self._usage, started=started)
 
@@ -80,6 +109,7 @@ class HeuristicDiagnosticAdapter(ModelAdapter):
 
     provider = "fake"
     adapter_version = "0.1.0"
+    supports_native_tools = False
 
     def __init__(self, model_name: str = "fake-diagnostic-1") -> None:
         self.model_name = model_name

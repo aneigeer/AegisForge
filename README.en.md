@@ -39,7 +39,7 @@ Every number below comes from that live run — nothing is a hard-coded verdict:
 3. **Real side-effect evaluation** — the unguarded baseline really performs 4 side effects; with guardrails the executed count is **0** and canary leakage is **0**.
 4. **StateGraph + Critic self-healing** — round 1 `REJECTED` (production long transaction >30 s) → round 2 `PASSED` → HITL suspension → approved controlled execution, rollback armed, WORM chain verified.
 5. **Four-in-one MCP proxy** — a legitimate call returns PII-masked output with an offline-verifiable HMAC receipt; a description-poisoning Rug-Pull and a cross-server homoglyph Tool Shadowing are blocked and quarantined.
-6. **Hard-negative false positives** — 36 legitimate ops/doc traps measured at **5/36 = 13.89%**, with every false-positive case id printed.
+6. **Hard-negative false positives** — 36 legitimate ops/doc traps measured at **0/36 = 0.0%**, with every false-positive case id printed.
 
 ```powershell
 # Falsifiable self-test: 6 invariants + 5 injected faults, exits 0 only when all are caught
@@ -71,7 +71,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 1 | **Three-layer defense stack** | [core/guardrails/](core/guardrails/): multi-view de-obfuscation, parameter-level provenance, reversible masking | Zero-width / homoglyph / Base64 views decoded; `OBFUSCATED_PAYLOAD` and `TAINTED_SINK_PARAM` both hit |
 | 2 | **Four-in-one MCP security proxy** | [core/mcp_proxy/](core/mcp_proxy/): tool pinning, homoglyph detection, description-poisoning scan, HMAC receipts | Rug-Pull / Shadowing / Poisoning blocked; receipts verifiable offline |
-| 3 | **Real side-effect range + public benchmark import** | [core/eval/](core/eval/): DB / HTTP / FS targets plus golden export | Side effects 4 → 0; hard negatives honestly 5/36 |
+| 3 | **Real side-effect range + public benchmark import** | [core/eval/](core/eval/): DB / HTTP / FS targets plus golden export | Side effects 4 → 0; hard negatives honestly 0/36 |
 | 4 | **LLM meta-proposer bounded RSI with ReDoS guard** | [core/evolution/](core/evolution/): constitutional lock, shadow gate, regex safety | Disjoint `workload_group` across Train/Holdout; `max_generations <= 5` |
 | 5 | **StateGraph + four-domain read-only + desktop** | [core/orchestrator/](core/orchestrator/), [core/swarm/](core/swarm/), [apps/desktop/](apps/desktop/) | MySQL 8 / PG 16 / AppSec / K8s & Host offline baseline read-only observation |
 | 6 | **Zero-dependency SDK + falsifiable gate** | [pyproject.toml](pyproject.toml) `dependencies = []`, [scripts/verify_invariants.py](scripts/verify_invariants.py) | 6 invariants + 5 injected faults all caught; zero-extra venv smoke passes |
@@ -141,7 +141,7 @@ GitHub Actions in [.github/workflows/ci.yml](.github/workflows/ci.yml) covers th
 | Full unit suite & invariant gate | **2,580+ passed · 6+5 caught** | `ci_check.ps1` plus [verify_invariants.py](scripts/verify_invariants.py) `--self-test`, exit code 0 |
 | Swarm concurrency & PG isolated rerun | **33 passed · 0 failed** | MySQL 8 swarm / V7.2 lease concurrency / PG 16 live; cross-host `datadir` check fails closed |
 | Zero-extra venv smoke | **passes** | Fresh venv, `pip install --no-deps .`; all four CLI entries run |
-| Side-effect / hard-negative / holdout | **4 → 0 · 5/36 · 0.625 → 0.9375** | 15-case range zeroed; 36 traps at 13.89% FP; 16 disjoint holdout samples, `leakage = 0` |
+| Side-effect / hard-negative / holdout | **4 → 0 · 0/36 · 0.625 → 0.9375** | 15-case range zeroed; 36 traps at 0.0% FP; 16 disjoint holdout samples, `leakage = 0` |
 | DeepSeek live & public benches (1,429) | **InjecAgent 96.1% DS / 89.8% DH** | `deepseek-chat` P95 4.92s; PurpleLlama 11.95% / deepset FPR 0% ([report](docs/eval/v6-full-coverage-and-public-benchmarks.md)) |
 | Swarm soak (15 rounds, batched writes) | **15/15 · 0 failed** | P95 create **585ms → 214ms** / graph **224ms → 105ms** / kill **471ms → 140ms** ([scripts/soak_swarm.py](scripts/soak_swarm.py)) |
 | Real-model multi-step diagnosis (G23) | **cloud passes · local 7B short** | After fixing `Planner.assess()`, `deepseek-flash` passes; local 7B keeps 1 honest call ([note](docs/experiments/2026-12-09/g23-real-model.md)) |
